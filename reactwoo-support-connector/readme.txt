@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.11
+Stable tag: 0.5.12
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.12 =
+* Security: remove the unused legacy v1 connect route. Enrolment uses the administrator-approved v2 bootstrap only.
+* The signed status response no longer includes the maintenance connection ID. It is returned only during enrolment.
 
 = 0.5.11 =
 * Version realigned with update catalog; no functional changes.

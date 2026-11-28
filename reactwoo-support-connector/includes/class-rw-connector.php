@@ -34,89 +34,11 @@ class RW_Connector {
 
 		register_rest_route(
 			'reactwoo-connector/v1',
-			'/connect',
-			array(
-				'methods'             => WP_REST_Server::CREATABLE,
-				'callback'            => array( __CLASS__, 'connect' ),
-				'permission_callback' => '__return_true',
-				'args'                => array(
-					'token'      => array(
-						'type'     => 'string',
-						'required' => true,
-					),
-					'portal_url' => array(
-						'type'     => 'string',
-						'required' => true,
-					),
-				),
-			)
-		);
-
-		register_rest_route(
-			'reactwoo-connector/v1',
 			'/status',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
 				'callback'            => array( __CLASS__, 'status' ),
 				'permission_callback' => '__return_true',
-			)
-		);
-	}
-
-	public static function connect( WP_REST_Request $request ) {
-		$token     = (string) $request->get_param( 'token' );
-		$portal_url = esc_url_raw( (string) $request->get_param( 'portal_url' ) );
-
-		if ( '' === $token || '' === $portal_url ) {
-			return new WP_Error( 'rw_connector_missing', 'Token and portal URL are required.', array( 'status' => 400 ) );
-		}
-
-		$verify_url = rtrim( $portal_url, '/' ) . '/index.php?rest_route=' . rawurlencode( '/reactwoo/v1/tokens/verify' );
-		$response   = wp_remote_post(
-			$verify_url,
-			array(
-				'timeout' => 20,
-				'headers' => array(
-					'Content-Type' => 'application/json',
-				),
-				'body'    => wp_json_encode(
-					array(
-						'token'    => $token,
-						'site_url' => home_url(),
-					)
-				),
-			)
-		);
-
-		if ( is_wp_error( $response ) ) {
-			return new WP_Error( 'rw_connector_portal_error', $response->get_error_message(), array( 'status' => 502 ) );
-		}
-
-		$code = wp_remote_retrieve_response_code( $response );
-		$body = json_decode( wp_remote_retrieve_body( $response ), true );
-
-		if ( 200 !== $code || ! is_array( $body ) ) {
-			return new WP_Error( 'rw_connector_portal_invalid', 'Unexpected response from portal.', array( 'status' => 502 ) );
-		}
-
-		if ( empty( $body['site_id'] ) || empty( $body['site_secret'] ) ) {
-			return new WP_Error( 'rw_connector_portal_missing', 'Portal response missing site details.', array( 'status' => 502 ) );
-		}
-
-		self::store_connection(
-			$portal_url,
-			(int) $body['site_id'],
-			sanitize_text_field( (string) $body['site_secret'] ),
-			isset( $body['maintenance_payload'] ) ? $body['maintenance_payload'] : array()
-		);
-
-		self::schedule_heartbeat();
-
-		return rest_ensure_response(
-			array(
-				'connected' => true,
-				'site_id'   => (int) $body['site_id'],
-				'payload'   => isset( $body['maintenance_payload'] ) ? $body['maintenance_payload'] : array(),
 			)
 		);
 	}

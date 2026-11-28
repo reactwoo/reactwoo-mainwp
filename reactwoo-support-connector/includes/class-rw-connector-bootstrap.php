@@ -66,11 +66,6 @@ class RW_Connector_Bootstrap {
 		}
 
 		$child_active = class_exists( 'RW_MainWP_Child_Adapter' ) && RW_MainWP_Child_Adapter::is_active();
-		$unique_id    = '';
-		if ( $child_active ) {
-			$raw       = get_option( RW_MainWP_Child_Adapter::UNIQUE_OPTION );
-			$unique_id = is_string( $raw ) ? trim( $raw ) : '';
-		}
 
 		$reports_file = 'mainwp-child-reports/mainwp-child-reports.php';
 
@@ -86,7 +81,6 @@ class RW_Connector_Bootstrap {
 				'child_version'     => $child_active && defined( 'MAINWP_CHILD_VERSION' ) ? (string) MAINWP_CHILD_VERSION : '',
 				'reports_active'    => self::plugin_is_active( $reports_file ),
 				'reports_version'   => class_exists( 'RW_Component_Installer' ) ? RW_Component_Installer::plugin_version( $reports_file ) : '',
-				'uniqueid'          => $unique_id,
 				'managed'           => '1' === (string) get_option( 'rw_connector_managed' ),
 			)
 		);

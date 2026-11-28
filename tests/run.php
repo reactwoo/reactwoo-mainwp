@@ -3432,6 +3432,50 @@ rw_test(
 		&& false !== strpos( $publish_workflow, 'steps.meta.outputs.version' )
 );
 
+// Connector routes: enrolment only through the administrator-approved v2 bootstrap.
+if ( ! class_exists( 'WP_REST_Server' ) ) {
+	class WP_REST_Server {
+		const READABLE  = 'GET';
+		const CREATABLE = 'POST';
+	}
+}
+if ( ! function_exists( 'register_rest_route' ) ) {
+	function register_rest_route( $namespace, $route, $args = array() ) {
+		$GLOBALS['rw_registered_routes'][ $namespace . $route ] = $args;
+		return true;
+	}
+}
+if ( ! defined( 'RW_CONNECTOR_DIR' ) ) {
+	define( 'RW_CONNECTOR_DIR', __DIR__ . '/../reactwoo-support-connector/' );
+}
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-mainwp-child-adapter.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-bootstrap.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector.php';
+$GLOBALS['rw_registered_routes'] = array();
+RW_Connector::register_routes();
+$connector_routes = $GLOBALS['rw_registered_routes'];
+rw_test( 'the legacy v1 connect route is not registered', ! isset( $connector_routes['reactwoo-connector/v1/connect'] ) );
+rw_test( 'v2 bootstrap is still registered', isset( $connector_routes['reactwoo-connector/v2/bootstrap'] ) );
+$open_writes = array();
+// v1/status is read-only and verifies the HMAC signature inside its handler.
+$handler_verified = array( 'reactwoo-connector/v1/status' );
+foreach ( $connector_routes as $route => $args ) {
+	if ( in_array( $route, $handler_verified, true ) ) {
+		continue;
+	}
+	$method = isset( $args['methods'] ) ? $args['methods'] : '';
+	if ( 'POST' === $method && isset( $args['permission_callback'] ) && '__return_true' === $args['permission_callback'] ) {
+		$open_writes[] = $route;
+	}
+}
+rw_test( 'no connector POST route is open to anonymous callers', array() === $open_writes );
+rw_test( 'the connector has no connect() handler left', ! method_exists( 'RW_Connector', 'connect' ) );
+
+$status_src = file_get_contents( __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-bootstrap.php' );
+$status_fn  = substr( $status_src, strpos( $status_src, 'public static function status()' ), 2000 );
+$status_fn  = substr( $status_fn, 0, strpos( $status_fn, 'public static function identity()' ) );
+rw_test( 'the signed status response does not include the connection id', false === strpos( $status_fn, "'uniqueid'" ) );
+
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );
 	exit( 1 );

@@ -73,7 +73,8 @@ class RW_Connector {
 			return;
 		}
 
-		$endpoint = trailingslashit( $portal_url ) . 'wp-json/reactwoo/v1/sites/heartbeat';
+		$route    = '/reactwoo/v1/sites/heartbeat';
+		$endpoint = rtrim( $portal_url, '/' ) . '/index.php?rest_route=' . rawurlencode( $route );
 		$timezone = function_exists( 'wp_timezone_string' ) ? (string) wp_timezone_string() : (string) get_option( 'timezone_string' );
 		$body     = wp_json_encode(
 			array(
@@ -85,15 +86,16 @@ class RW_Connector {
 			)
 		);
 
-		$headers = RW_Connector_Signing::build_headers( 'POST', $endpoint, $body, $site_id, $secret );
+		$headers = RW_Connector_Signing::build_route_headers( 'POST', $route, $body, $site_id, $secret );
 		$headers['Content-Type'] = 'application/json';
 
 		wp_remote_post(
 			$endpoint,
 			array(
-				'timeout' => 20,
-				'headers' => $headers,
-				'body'    => $body,
+				'timeout'     => 20,
+				'redirection' => 0,
+				'headers'     => $headers,
+				'body'        => $body,
 			)
 		);
 	}

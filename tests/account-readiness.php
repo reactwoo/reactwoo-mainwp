@@ -108,7 +108,7 @@ rw_test( 'a non-holder loses a pre-existing Maintenance item and keeps Hosting',
 
 $pending = rw_menu_subscription( 'pending', 3654 );
 $pending->id = 41;
-$paid_cancel = rw_menu_subscription( 'cancelled', 3657, $future );
+$paid_cancel = rw_menu_subscription( 'cancelled', 3657, time() + 86400 );
 $paid_cancel->id = 42;
 $ended = rw_menu_subscription( 'expired', 3660 );
 $ended->id = 43;

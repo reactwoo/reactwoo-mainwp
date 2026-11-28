@@ -3476,6 +3476,33 @@ $status_fn  = substr( $status_src, strpos( $status_src, 'public static function 
 $status_fn  = substr( $status_fn, 0, strpos( $status_fn, 'public static function identity()' ) );
 rw_test( 'the signed status response does not include the connection id', false === strpos( $status_fn, "'uniqueid'" ) );
 
+// Connector heartbeat: signed with the REST route so the portal verifier accepts it.
+if ( ! function_exists( 'get_bloginfo' ) ) {
+	function get_bloginfo( $show = '' ) {
+		unset( $show );
+		return '6.8';
+	}
+}
+if ( ! defined( 'RW_CONNECTOR_VERSION' ) ) {
+	define( 'RW_CONNECTOR_VERSION', '0.0.0-test' );
+}
+$GLOBALS['rw_options']['rw_connector_site_id']     = 4;
+$GLOBALS['rw_options']['rw_connector_site_secret'] = 'site-secret';
+$GLOBALS['rw_options']['rw_connector_portal_url']  = 'https://reactwoo.com/staging';
+$GLOBALS['rw_requests'] = array();
+RW_Connector::send_heartbeat();
+$hb = end( $GLOBALS['rw_requests'] );
+rw_test( 'heartbeat uses the query-style REST URL under the portal path', is_array( $hb ) && 'https://reactwoo.com/staging/index.php?rest_route=' . rawurlencode( '/reactwoo/v1/sites/heartbeat' ) === $hb['url'] );
+rw_test( 'heartbeat does not follow redirects', is_array( $hb ) && isset( $hb['args']['redirection'] ) && 0 === $hb['args']['redirection'] );
+$hb_request = new WP_REST_Request( $hb['args']['body'], $hb['args']['headers'], 'POST', '/reactwoo/v1/sites/heartbeat' );
+rw_test( 'the portal verifier accepts a connector heartbeat from a subdirectory portal', true === RW_Security::verify_signed_request( $hb_request, 4 ) );
+$tampered = new WP_REST_Request( $hb['args']['body'] . ' ', $hb['args']['headers'], 'POST', '/reactwoo/v1/sites/heartbeat' );
+rw_test( 'a heartbeat with a changed body is rejected', is_wp_error( RW_Security::verify_signed_request( $tampered, 4 ) ) );
+unset( $GLOBALS['rw_options']['rw_connector_site_id'], $GLOBALS['rw_options']['rw_connector_site_secret'], $GLOBALS['rw_options']['rw_connector_portal_url'] );
+
+rw_test( 'route_from_url reads rest_route', '/reactwoo/v1/sites/heartbeat' === RW_Connector_Signing::route_from_url( 'https://a.example/index.php?rest_route=%2Freactwoo%2Fv1%2Fsites%2Fheartbeat' ) );
+rw_test( 'route_from_url strips a subdirectory wp-json prefix', '/reactwoo/v1/x' === RW_Connector_Signing::route_from_url( 'https://a.example/shop/wp-json/reactwoo/v1/x' ) );
+
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );
 	exit( 1 );

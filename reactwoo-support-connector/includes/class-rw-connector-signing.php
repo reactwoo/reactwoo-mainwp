@@ -5,10 +5,23 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Connector_Signing {
-	public static function build_headers( $method, $url, $body, $site_id, $secret ) {
+	/**
+	 * Sign a request to a ReactWoo REST route. Every verifier (portal, bridge,
+	 * connector) checks the route from WP_REST_Request::get_route(), never the
+	 * URL path, so the signature is independent of pretty or query-style URLs
+	 * and of subdirectory installs.
+	 *
+	 * @param string $method  HTTP method.
+	 * @param string $route   REST route, e.g. /reactwoo/v1/sites/heartbeat.
+	 * @param string $body    Raw request body.
+	 * @param int    $site_id Portal site ID.
+	 * @param string $secret  Site secret.
+	 * @return array
+	 */
+	public static function build_route_headers( $method, $route, $body, $site_id, $secret ) {
 		$timestamp = (string) time();
 		$nonce     = self::random_nonce();
-		$path      = self::extract_path( $url );
+		$path      = '/' . ltrim( (string) $route, '/' );
 
 		$payload  = strtoupper( $method ) . '|' . $path . '|' . $timestamp . '|' . $nonce . '|' . hash( 'sha256', (string) $body );
 		$signature = hash_hmac( 'sha256', $payload, $secret );
@@ -19,6 +32,36 @@ class RW_Connector_Signing {
 			'X-RW-Nonce'     => $nonce,
 			'X-RW-Signature' => $signature,
 		);
+	}
+
+	/**
+	 * Back-compat wrapper: sign by URL. The route is read from `rest_route=`
+	 * or from the segment after `/wp-json`.
+	 */
+	public static function build_headers( $method, $url, $body, $site_id, $secret ) {
+		return self::build_route_headers( $method, self::route_from_url( $url ), $body, $site_id, $secret );
+	}
+
+	/**
+	 * @param string $url Request URL.
+	 * @return string REST route beginning with a slash.
+	 */
+	public static function route_from_url( $url ) {
+		$query = (string) wp_parse_url( (string) $url, PHP_URL_QUERY );
+		if ( '' !== $query ) {
+			parse_str( $query, $args );
+			if ( ! empty( $args['rest_route'] ) && is_string( $args['rest_route'] ) ) {
+				return '/' . ltrim( $args['rest_route'], '/' );
+			}
+		}
+
+		$path = (string) wp_parse_url( (string) $url, PHP_URL_PATH );
+		$pos  = strpos( $path, '/wp-json/' );
+		if ( false !== $pos ) {
+			return '/' . ltrim( substr( $path, $pos + strlen( '/wp-json/' ) ), '/' );
+		}
+
+		return '/' . ltrim( $path, '/' );
 	}
 
 	public static function verify_request( WP_REST_Request $request ) {
@@ -67,15 +110,6 @@ class RW_Connector_Signing {
 		set_transient( $nonce_key, 1, 5 * MINUTE_IN_SECONDS );
 
 		return true;
-	}
-
-	private static function extract_path( $url ) {
-		$path = wp_parse_url( $url, PHP_URL_PATH );
-		if ( ! $path ) {
-			$path = '/';
-		}
-
-		return $path;
 	}
 
 	private static function random_nonce() {

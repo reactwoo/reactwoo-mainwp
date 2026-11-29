@@ -665,8 +665,8 @@ class RW_Maint_MainWP_Client {
 	}
 
 	private static function auth_headers() {
-		$key    = (string) apply_filters( 'rw_maint_mainwp_key', get_option( 'rw_maint_mainwp_key', '' ) );
-		$secret = (string) apply_filters( 'rw_maint_mainwp_secret', get_option( 'rw_maint_mainwp_secret', '' ) );
+		$key    = (string) apply_filters( 'rw_maint_mainwp_key', self::stored_secret( 'rw_maint_mainwp_key' ) );
+		$secret = (string) apply_filters( 'rw_maint_mainwp_secret', self::stored_secret( 'rw_maint_mainwp_secret' ) );
 
 		$mode = self::get_auth_mode( $key );
 
@@ -694,8 +694,8 @@ class RW_Maint_MainWP_Client {
 	}
 
 	private static function apply_auth_query( $url ) {
-		$key    = (string) apply_filters( 'rw_maint_mainwp_key', get_option( 'rw_maint_mainwp_key', '' ) );
-		$secret = (string) apply_filters( 'rw_maint_mainwp_secret', get_option( 'rw_maint_mainwp_secret', '' ) );
+		$key    = (string) apply_filters( 'rw_maint_mainwp_key', self::stored_secret( 'rw_maint_mainwp_key' ) );
+		$secret = (string) apply_filters( 'rw_maint_mainwp_secret', self::stored_secret( 'rw_maint_mainwp_secret' ) );
 
 		if ( '' === $key || '' === $secret ) {
 			return $url;
@@ -1043,5 +1043,20 @@ class RW_Maint_MainWP_Client {
 		}
 
 		return array_keys( $value ) === range( 0, count( $value ) - 1 );
+	}
+
+	/**
+	 * Decrypted MainWP credential from the bridge settings.
+	 *
+	 * @param string $option Option name.
+	 * @return string
+	 */
+	private static function stored_secret( $option ) {
+		if ( ! class_exists( 'RW_Maint_Secret_Box' ) ) {
+			return (string) get_option( $option, '' );
+		}
+		$opened = RW_Maint_Secret_Box::read( $option );
+
+		return (string) $opened['value'];
 	}
 }

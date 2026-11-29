@@ -11,6 +11,7 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 = 0.5.11 =
 * Security: site connection secrets are encrypted in the database (XChaCha20-Poly1305). Existing secrets are encrypted on first use.
+* The maintenance hub shared secret is encrypted too. The settings screen no longer shows the saved value; leave the field blank to keep it.
 * Define RW_PORTAL_ENCRYPTION_KEY (32 bytes, hex or base64) in wp-config.php before upgrading. Without it the key is derived from the AUTH_KEY and SECURE_AUTH_KEY salts, and regenerating those salts would disconnect every managed site.
 
 = 0.5.10 =

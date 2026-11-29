@@ -103,7 +103,7 @@ class RW_Maint_Settings {
 			self::OPTION_MAINWP_KEY,
 			array(
 				'type'              => 'string',
-				'sanitize_callback' => 'sanitize_text_field',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_mainwp_key' ),
 				'default'           => '',
 			)
 		);
@@ -113,7 +113,7 @@ class RW_Maint_Settings {
 			self::OPTION_MAINWP_SECRET,
 			array(
 				'type'              => 'string',
-				'sanitize_callback' => 'sanitize_text_field',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_mainwp_secret' ),
 				'default'           => '',
 			)
 		);
@@ -186,19 +186,18 @@ class RW_Maint_Settings {
 	}
 
 	public static function render_secret_field() {
-		$value  = (string) get_option( self::OPTION_PORTAL_SECRET, '' );
 		$id     = 'rw-maint-portal-secret';
 		$nonce  = wp_create_nonce( 'rw_maint_generate_secret' );
 
 		printf(
-			'<input type="password" id="%s" name="%s" class="regular-text" value="%s" autocomplete="new-password" />',
+			'<input type="password" id="%s" name="%s" class="regular-text" value="" placeholder="%s" autocomplete="new-password" />',
 			esc_attr( $id ),
 			esc_attr( self::OPTION_PORTAL_SECRET ),
-			esc_attr( $value )
+			esc_attr( self::saved_placeholder( self::OPTION_PORTAL_SECRET ) )
 		);
 		echo ' <button type="button" class="button" id="rw-maint-generate-secret" data-nonce="' . esc_attr( $nonce ) . '">' . esc_html__( 'Generate', 'reactwoo-maint-bridge' ) . '</button>';
 		echo ' <button type="button" class="button" id="rw-maint-copy-secret">' . esc_html__( 'Copy', 'reactwoo-maint-bridge' ) . '</button>';
-		echo '<p class="description"><strong>Generate only here.</strong> Click Generate, save this page, then paste the same value into the Support Portal (selling site) under Support Portal → Settings → Shared Secret.</p>';
+		echo '<p class="description"><strong>Generate only here.</strong> Click Generate, copy the value, paste it into the Support Portal (selling site) under Support Portal → Settings → Shared Secret, then save this page. The saved secret is encrypted and not shown again; leave the field blank to keep it.</p>';
 		?>
 		<script>
 		(function() {
@@ -290,7 +289,6 @@ class RW_Maint_Settings {
 	}
 
 	public static function render_mainwp_key() {
-		$value = (string) get_option( self::OPTION_MAINWP_KEY, '' );
 		$auth  = (string) get_option( self::OPTION_MAINWP_AUTH, 'bearer' );
 		if ( 'bearer' === $auth ) {
 			$tip = __( 'In MainWP: go to Dashboard → REST API Credentials. Enable the API key, name it (e.g. MainWP Bridge), then copy the API key (Bearer token) and paste it here. Copy it when generated—MainWP will not show it again after you leave the page.', 'reactwoo-maint-bridge' );
@@ -299,9 +297,9 @@ class RW_Maint_Settings {
 		}
 		echo '<span class="rw-maint-tooltip" style="margin-right: 4px;" title="' . esc_attr( $tip ) . '"><span class="dashicons dashicons-editor-help" style="font-size: 18px; width: 18px; height: 18px; vertical-align: middle;"></span></span>';
 		printf(
-			'<input type="text" name="%s" class="regular-text" value="%s" autocomplete="off" />',
+			'<input type="password" name="%s" class="regular-text" value="" placeholder="%s" autocomplete="new-password" />',
 			esc_attr( self::OPTION_MAINWP_KEY ),
-			esc_attr( $value )
+			esc_attr( self::saved_placeholder( self::OPTION_MAINWP_KEY ) )
 		);
 		if ( 'bearer' === $auth ) {
 			echo '<p class="description">From MainWP <strong>Dashboard → REST API Credentials</strong>: copy the <strong>API key (Bearer token)</strong> (v2).</p>';
@@ -311,15 +309,14 @@ class RW_Maint_Settings {
 	}
 
 	public static function render_mainwp_secret() {
-		$value = (string) get_option( self::OPTION_MAINWP_SECRET, '' );
 		$auth  = (string) get_option( self::OPTION_MAINWP_AUTH, 'bearer' );
 		$tip   = __( 'Only for Legacy (v1): enable MainWP REST API v1 Compatibility in MainWP, click “Show Legacy API Credentials”, then copy the Consumer Secret here. Leave blank when using Bearer token (v2).', 'reactwoo-maint-bridge' );
 
 		echo '<span class="rw-maint-tooltip" style="margin-right: 4px;" title="' . esc_attr( $tip ) . '"><span class="dashicons dashicons-editor-help" style="font-size: 18px; width: 18px; height: 18px; vertical-align: middle;"></span></span>';
 		printf(
-			'<input type="password" name="%s" class="regular-text" value="%s" autocomplete="new-password" />',
+			'<input type="password" name="%s" class="regular-text" value="" placeholder="%s" autocomplete="new-password" />',
 			esc_attr( self::OPTION_MAINWP_SECRET ),
-			esc_attr( $value )
+			esc_attr( self::saved_placeholder( self::OPTION_MAINWP_SECRET ) )
 		);
 		if ( 'bearer' === $auth ) {
 			echo '<p class="description">Not used for Bearer token (v2). Only needed for <strong>Legacy – Consumer Key &amp; Secret (v1)</strong>.</p>';
@@ -347,16 +344,35 @@ class RW_Maint_Settings {
 	}
 
 	public static function sanitize_secret( $value ) {
-		$value = sanitize_text_field( $value );
-		if ( '' === $value ) {
-			return '';
-		}
+		return RW_Maint_Secret_Box::sanitize_setting( $value, self::OPTION_PORTAL_SECRET, array( __CLASS__, 'normalise_secret' ) );
+	}
 
+	/**
+	 * @param string $value Plain shared secret.
+	 * @return string 64-char lowercase hex.
+	 */
+	public static function normalise_secret( $value ) {
 		if ( self::is_sha256( $value ) ) {
 			return strtolower( $value );
 		}
 
 		return hash( 'sha256', $value );
+	}
+
+	public static function sanitize_mainwp_key( $value ) {
+		return RW_Maint_Secret_Box::sanitize_setting( $value, self::OPTION_MAINWP_KEY );
+	}
+
+	public static function sanitize_mainwp_secret( $value ) {
+		return RW_Maint_Secret_Box::sanitize_setting( $value, self::OPTION_MAINWP_SECRET );
+	}
+
+	/**
+	 * @param string $option Option name.
+	 * @return string
+	 */
+	private static function saved_placeholder( $option ) {
+		return RW_Maint_Secret_Box::has( $option ) ? __( 'Saved and encrypted. Leave blank to keep.', 'reactwoo-maint-bridge' ) : '';
 	}
 
 	private static function is_sha256( $value ) {

@@ -53,29 +53,44 @@ jobs:
           set -euo pipefail
 
           # The catalog version is the connector plugin header. A git tag is not a version.
-          CATALOG="$(
-            python3 - <<'PY'
-          import json
-          import urllib.request
+          # urllib's default User-Agent is rejected with HTTP 403 before the API sees the request.
+          HTTP_CODE="$(
+            curl --http1.1 -sS \
+              --retry 3 \
+              --retry-delay 2 \
+              --retry-all-errors \
+              --max-time 30 \
+              -A "ReactWoo-GitHub-Actions-catalog-check/1.0" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              -D "${RUNNER_TEMP}/catalog-check-headers.txt" \
+              -o "${RUNNER_TEMP}/catalog-check-body.json" \
+              -w "%{http_code}" \
+              -X POST \
+              --data-binary @- \
+              "https://api.reactwoo.com/api/v5/updates/check" <<'JSON'
+          {"slug": "reactwoo-support-connector", "current_version": "0.0.0", "channel": "${{ github.event.inputs.channel || 'stable' }}", "site_host": "github-actions"}
+          JSON
+          )"
+          if [[ "${HTTP_CODE}" != "200" ]]; then
+            echo "Catalog check returned HTTP ${HTTP_CODE}"
+            cat "${RUNNER_TEMP}/catalog-check-headers.txt"
+            exit 1
+          fi
 
-          request = urllib.request.Request(
-              "https://api.reactwoo.com/api/v5/updates/check",
-              data=json.dumps(
-                  {
-                      "slug": "reactwoo-support-connector",
-                      "current_version": "0.0.0",
-                      "channel": "${{ github.event.inputs.channel || 'stable' }}",
-                      "site_host": "github-actions",
-                  }
-              ).encode(),
-              headers={"Content-Type": "application/json", "Accept": "application/json"},
-          )
-          with urllib.request.urlopen(request, timeout=30) as response:
-              payload = json.load(response)
+          CATALOG="$(
+            CATALOG_BODY="${RUNNER_TEMP}/catalog-check-body.json" python3 - <<'PY'
+          import json
+          import os
+
+          with open(os.environ["CATALOG_BODY"], encoding="utf-8") as handle:
+              payload = json.load(handle)
           version = payload.get("version") if isinstance(payload, dict) else ""
           print(version or "")
           PY
           )"
+          # A 200 with no version is the first publish. decide() treats a blank
+          # catalog as "(none)" and publishes the plugin header. Do not fail closed.
           echo "Catalog version: ${CATALOG:-none}"
 
           RESTORE=""

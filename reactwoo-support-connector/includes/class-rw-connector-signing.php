@@ -116,11 +116,6 @@ class RW_Connector_Signing {
 			return new WP_Error( 'rw_connector_skew', 'Timestamp skew too large.', array( 'status' => 401 ) );
 		}
 
-		$nonce_key = 'rw_connector_nonce_' . md5( $nonce );
-		if ( get_transient( $nonce_key ) ) {
-			return new WP_Error( 'rw_connector_replay', 'Nonce already used.', array( 'status' => 401 ) );
-		}
-
 		$body_hash = hash( 'sha256', (string) $request->get_body() );
 		$payload   = strtoupper( $request->get_method() ) . '|' . $request->get_route() . '|' . $timestamp . '|' . $nonce . '|' . $body_hash;
 		$expected  = hash_hmac( 'sha256', $payload, $secret );
@@ -129,7 +124,10 @@ class RW_Connector_Signing {
 			return new WP_Error( 'rw_connector_signature_invalid', 'Signature mismatch.', array( 'status' => 401 ) );
 		}
 
-		set_transient( $nonce_key, 1, 5 * MINUTE_IN_SECONDS );
+		// Claimed only after the signature checks out, so a forged request cannot burn a nonce.
+		if ( ! RW_Connector_Nonce_Store::claim( 'connector|' . $nonce ) ) {
+			return new WP_Error( 'rw_connector_replay', 'Nonce already used.', array( 'status' => 401 ) );
+		}
 
 		return true;
 	}

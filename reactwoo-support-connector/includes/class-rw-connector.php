@@ -24,6 +24,7 @@ class RW_Connector {
 
 	private static function load_dependencies() {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-secret-box.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-nonce-store.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-signing.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-mainwp-child-adapter.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.14
+Stable tag: 0.5.15
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.15 =
+* Security: request nonces are claimed with one atomic database insert instead of a transient, so a signed request cannot be replayed after a cache flush or by two simultaneous copies. Expired nonces are pruned automatically.
 
 = 0.5.14 =
 * Security: the connection secret is encrypted in the database (XChaCha20-Poly1305). The key comes from RW_CONNECTOR_ENCRYPTION_KEY when defined, otherwise from the AUTH_KEY and SECURE_AUTH_KEY salts in wp-config.php. Existing secrets are encrypted on first use.

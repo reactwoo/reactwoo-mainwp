@@ -120,6 +120,49 @@ class RW_Portal_Secret_Box {
 	}
 
 	/**
+	 * Settings API sanitize callback for a secret field.
+	 *
+	 * A blank submission keeps the stored value, an already sealed value passes
+	 * through (update_option() runs this callback too), anything else is
+	 * normalised and sealed.
+	 *
+	 * @param mixed         $value     Submitted value.
+	 * @param string        $option    Option name.
+	 * @param callable|null $normalise Optional normaliser for the plain value.
+	 * @return string
+	 */
+	public static function sanitize_setting( $value, $option, $normalise = null ) {
+		if ( is_string( $value ) && 0 === strpos( $value, self::PREFIX ) ) {
+			return $value;
+		}
+
+		$value = sanitize_text_field( (string) $value );
+		if ( '' === $value ) {
+			return (string) get_option( $option, '' );
+		}
+
+		if ( is_callable( $normalise ) ) {
+			$value = (string) call_user_func( $normalise, $value );
+		}
+
+		$sealed = self::seal( $value, $option );
+
+		return '' !== $sealed ? $sealed : $value;
+	}
+
+	/**
+	 * Whether a secret is stored under $option (sealed or legacy).
+	 *
+	 * @param string $option Option name.
+	 * @return bool
+	 */
+	public static function has( $option ) {
+		$stored = get_option( $option, '' );
+
+		return is_string( $stored ) && '' !== $stored;
+	}
+
+	/**
 	 * @return bool
 	 */
 	public static function available() {

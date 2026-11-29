@@ -31,6 +31,7 @@ final class RW_Maint_Bridge {
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-sites.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-audit.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-redact.php';
+		require_once RW_MAINT_DIR . 'includes/class-rw-maint-secret-box.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-security.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-idempotency.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-cleanup.php';

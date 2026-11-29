@@ -212,36 +212,16 @@ class RW_Portal_Settings {
 	}
 
 	public static function render_secret_field() {
-		$value = (string) get_option( self::OPTION_SECRET, '' );
 		$id = 'rw-portal-maint-secret';
+		$placeholder = RW_Portal_Secret_Box::has( self::OPTION_SECRET ) ? __( 'Saved and encrypted. Leave blank to keep.', 'reactwoo-support-portal' ) : '';
 
 		printf(
-			'<input type="password" id="%s" name="%s" class="regular-text" value="%s" autocomplete="new-password" />',
+			'<input type="password" id="%s" name="%s" class="regular-text" value="" placeholder="%s" autocomplete="new-password" />',
 			esc_attr( $id ),
 			esc_attr( self::OPTION_SECRET ),
-			esc_attr( $value )
+			esc_attr( $placeholder )
 		);
-		echo ' <button type="button" class="button" id="rw-portal-copy-secret">' . esc_html__( 'Copy', 'reactwoo-support-portal' ) . '</button>';
-		echo '<p class="description"><strong>Do not generate here.</strong> Generate the secret in <strong>MainWP Bridge</strong>: on the site where the bridge is installed, go to Settings → MainWP Bridge → Shared Secret, click <strong>Generate</strong>, then copy and paste the value here.</p>';
-		?>
-		<script>
-		(function() {
-			var input = document.getElementById('<?php echo esc_js( $id ); ?>');
-			var copyBtn = document.getElementById('rw-portal-copy-secret');
-			if (input && copyBtn) {
-				copyBtn.addEventListener('click', function() {
-					input.select();
-					input.setSelectionRange(0, 99999);
-					try {
-						document.execCommand('copy');
-						copyBtn.textContent = '<?php echo esc_js( __( 'Copied!', 'reactwoo-support-portal' ) ); ?>';
-						setTimeout(function() { copyBtn.textContent = '<?php echo esc_js( __( 'Copy', 'reactwoo-support-portal' ) ); ?>'; }, 2000);
-					} catch (e) {}
-				});
-			}
-		})();
-		</script>
-		<?php
+		echo '<p class="description"><strong>Do not generate here.</strong> Generate the secret in <strong>MainWP Bridge</strong>: on the site where the bridge is installed, go to Settings → MainWP Bridge → Shared Secret, click <strong>Generate</strong>, then copy and paste the value here. The saved secret is encrypted and not shown again; leave the field blank to keep it.</p>';
 	}
 
 	public static function render_stale_hours_field() {
@@ -267,11 +247,14 @@ class RW_Portal_Settings {
 	}
 
 	public static function sanitize_secret( $value ) {
-		$value = sanitize_text_field( $value );
-		if ( '' === $value ) {
-			return '';
-		}
+		return RW_Portal_Secret_Box::sanitize_setting( $value, self::OPTION_SECRET, array( __CLASS__, 'normalise_secret' ) );
+	}
 
+	/**
+	 * @param string $value Plain shared secret.
+	 * @return string 64-char lowercase hex.
+	 */
+	public static function normalise_secret( $value ) {
 		if ( self::is_sha256( $value ) ) {
 			return strtolower( $value );
 		}

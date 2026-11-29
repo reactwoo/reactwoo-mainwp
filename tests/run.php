@@ -513,6 +513,7 @@ class RW_Test_HeaderBag {
 }
 
 $root = dirname( __DIR__ );
+require __DIR__ . '/secret-box.php';
 require $root . '/reactwoo-support-portal/includes/class-rw-connection-state.php';
 require $root . '/reactwoo-support-portal/includes/class-rw-maintenance-plans.php';
 require $root . '/reactwoo-support-portal/includes/class-rw-subscription-policy.php';
@@ -526,6 +527,7 @@ if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 	define( 'MINUTE_IN_SECONDS', 60 );
 }
 require $root . '/reactwoo-support-portal/includes/class-rw-security.php';
+require_once $root . '/reactwoo-maint-bridge/includes/class-rw-maint-secret-box.php';
 require $root . '/reactwoo-maint-bridge/includes/class-rw-maint-security.php';
 require $root . '/reactwoo-maint-bridge/includes/class-rw-maint-idempotency.php';
 require $root . '/reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php';
@@ -783,7 +785,8 @@ function rw_signed_request( $secret, $nonce, $body = '{"ok":true}', $signature =
 }
 
 $bad = RW_Security::verify_signed_request( rw_signed_request( 'site-secret', 'nonce-once', '{"ok":true}', str_repeat( 'a', 64 ) ), 4 );
-rw_test( 'a bad signature does not consume the nonce', is_wp_error( $bad ) && 'rw_signature_invalid' === $bad->get_error_code() && empty( $GLOBALS['rw_options'] ) );
+// The MainWP key read earlier is re-sealed in place (legacy migration); that is not a nonce.
+rw_test( 'a bad signature does not consume the nonce', is_wp_error( $bad ) && 'rw_signature_invalid' === $bad->get_error_code() && empty( array_diff_key( $GLOBALS['rw_options'], array( 'rw_maint_mainwp_key' => true ) ) ) );
 $first_sig = RW_Security::verify_signed_request( rw_signed_request( 'site-secret', 'nonce-once' ), 4 );
 $replay_sig = RW_Security::verify_signed_request( rw_signed_request( 'site-secret', 'nonce-once' ), 4 );
 rw_test( 'a portal nonce is accepted once', true === $first_sig && is_wp_error( $replay_sig ) && 'rw_signature_replay' === $replay_sig->get_error_code() );
@@ -793,6 +796,32 @@ $bridge_secret = str_repeat( 'ab', 32 );
 $bridge_ok = RW_Maint_Security::verify_signed_request( rw_signed_request( $bridge_secret, 'bridge-once' ) );
 $bridge_replay = RW_Maint_Security::verify_signed_request( rw_signed_request( $bridge_secret, 'bridge-once' ) );
 rw_test( 'a bridge nonce is accepted once', true === $bridge_ok && is_wp_error( $bridge_replay ) && 'rw_maint_replay' === $bridge_replay->get_error_code() );
+rw_test( 'the bridge re-seals a legacy portal secret on first use', 0 === strpos( (string) $GLOBALS['rw_options']['rw_maint_portal_secret'], 'rwsb1:' ) );
+$bridge_sealed_ok = RW_Maint_Security::verify_signed_request( rw_signed_request( $bridge_secret, 'bridge-sealed' ) );
+rw_test( 'the bridge verifies portal requests with an encrypted secret', true === $bridge_sealed_ok );
+RW_Maint_Secret_Box::store( 'rw_maint_portal_secret', str_repeat( 'cd', 32 ) );
+$bridge_wrong = RW_Maint_Security::verify_signed_request( rw_signed_request( $bridge_secret, 'bridge-rotated' ) );
+rw_test( 'a rotated bridge secret rejects the old one', is_wp_error( $bridge_wrong ) );
+$GLOBALS['rw_options']['rw_maint_portal_secret'] = str_repeat( 'ab', 32 );
+
+$bridge_settings_src = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-settings.php' );
+$portal_settings_src = file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-settings.php' );
+rw_test(
+	'settings screens never print stored secrets',
+	1 === preg_match_all( '/name="%s" class="regular-text" value="" placeholder="%s"/', $portal_settings_src )
+		&& 3 === preg_match_all( '/name="%s" class="regular-text" value="" placeholder="%s"/', $bridge_settings_src )
+		&& false === strpos( $bridge_settings_src, 'get_option( self::OPTION_MAINWP_KEY' )
+		&& false === strpos( $bridge_settings_src, 'get_option( self::OPTION_PORTAL_SECRET' )
+		&& false === strpos( $bridge_settings_src, 'get_option( self::OPTION_MAINWP_SECRET' )
+		&& false === strpos( $portal_settings_src, 'get_option( self::OPTION_SECRET' )
+);
+rw_test(
+	'secret settings fields are sealed by their sanitize callbacks',
+	false !== strpos( $bridge_settings_src, "RW_Maint_Secret_Box::sanitize_setting( \$value, self::OPTION_MAINWP_KEY )" )
+		&& false !== strpos( $bridge_settings_src, "RW_Maint_Secret_Box::sanitize_setting( \$value, self::OPTION_MAINWP_SECRET )" )
+		&& false !== strpos( $bridge_settings_src, "RW_Maint_Secret_Box::sanitize_setting( \$value, self::OPTION_PORTAL_SECRET" )
+		&& false !== strpos( $portal_settings_src, "RW_Portal_Secret_Box::sanitize_setting( \$value, self::OPTION_SECRET" )
+);
 
 $client_src = file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maint-client.php' );
 rw_test( 'enrol waits long enough for MainWP', false !== strpos( $client_src, 'const ENROLL_TIMEOUT  = 180' ) && false !== strpos( $client_src, 'timeout_for( $action )' ) );
@@ -2934,7 +2963,6 @@ rw_test( 'an existing maintenance menu item is left unchanged', 'Already there' 
 $GLOBALS['rw_current_user_id'] = 0;
 unset( $GLOBALS['rw_user_subscriptions'] );
 
-require __DIR__ . '/secret-box.php';
 require __DIR__ . '/account-readiness.php';
 require __DIR__ . '/support-sites.php';
 
@@ -3390,8 +3418,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.7',
-	false !== strpos( $bridge_php, 'Version: 0.3.7' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.7' )" )
+	'bridge version is 0.3.8',
+	false !== strpos( $bridge_php, 'Version: 0.3.8' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.8' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

@@ -89,7 +89,8 @@ class RW_Maint_Security {
 	}
 
 	private static function get_secret() {
-		$secret = (string) get_option( 'rw_maint_portal_secret', '' );
+		$opened = RW_Maint_Secret_Box::read( 'rw_maint_portal_secret' );
+		$secret = (string) $opened['value'];
 
 		$secret = (string) apply_filters( 'rw_maint_portal_secret', $secret );
 

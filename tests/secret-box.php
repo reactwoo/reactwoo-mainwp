@@ -6,7 +6,13 @@
  * first, then the wp-config salt path, then the explicit key constant.
  */
 
+$rw_secret_box_options_before = isset( $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'] : array();
+
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-secret-box.php';
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-secret-box.php';
+require_once __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-secret-box.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-signing.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector.php';
 
 if ( ! defined( 'HOUR_IN_SECONDS' ) ) {
 	define( 'HOUR_IN_SECONDS', 3600 );
@@ -41,19 +47,18 @@ if ( ! function_exists( 'wp_clear_scheduled_hook' ) ) {
 	}
 }
 
-$box_src    = file_get_contents( __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-secret-box.php' );
-$portal_src = file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-secret-box.php' );
-$normalised = str_replace(
-	array( 'RW_Portal_Secret_Box', 'RW_Connector_Secret_Box', 'reactwoo-support-portal', 'RW_PORTAL_ENCRYPTION_KEY', 'rw_portal_encryption_key', 'ReactWoo_Support_Portal' ),
-	array( 'X', 'X', 'P', 'K', 'k', 'N' ),
-	$portal_src
-);
-$normalised_connector = str_replace(
-	array( 'RW_Connector_Secret_Box', 'RW_Portal_Secret_Box', 'reactwoo-support-connector', 'RW_CONNECTOR_ENCRYPTION_KEY', 'rw_connector_encryption_key', 'ReactWoo_Support_Connector' ),
-	array( 'X', 'X', 'P', 'K', 'k', 'N' ),
-	$box_src
-);
-rw_test( 'the portal and connector secret boxes are the same code', $normalised === $normalised_connector );
+$rw_box_normalise = static function ( $path, $cls, $ctx, $const, $opt, $pkg ) {
+	return str_replace(
+		array( $cls, $ctx, $const, $opt, $pkg ),
+		array( 'X', 'P', 'K', 'k', 'N' ),
+		preg_replace( '/Keep this class identical to [^\n]*/', '', file_get_contents( $path ) )
+	);
+};
+$rw_box_connector = $rw_box_normalise( __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-secret-box.php', 'RW_Connector_Secret_Box', 'reactwoo-support-connector', 'RW_CONNECTOR_ENCRYPTION_KEY', 'rw_connector_encryption_key', 'ReactWoo_Support_Connector' );
+$rw_box_portal    = $rw_box_normalise( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-secret-box.php', 'RW_Portal_Secret_Box', 'reactwoo-support-portal', 'RW_PORTAL_ENCRYPTION_KEY', 'rw_portal_encryption_key', 'ReactWoo_Support_Portal' );
+$rw_box_maint     = $rw_box_normalise( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-secret-box.php', 'RW_Maint_Secret_Box', 'reactwoo-maint-bridge', 'RW_MAINT_ENCRYPTION_KEY', 'rw_maint_encryption_key', 'ReactWoo_Maint_Bridge' );
+rw_test( 'the portal and connector secret boxes are the same code', $rw_box_portal === $rw_box_connector );
+rw_test( 'the bridge and connector secret boxes are the same code', $rw_box_maint === $rw_box_connector );
 
 $opt = 'rw_connector_site_secret';
 unset( $GLOBALS['rw_options'][ $opt ], $GLOBALS['rw_options']['rw_connector_encryption_key'], $GLOBALS['rw_options']['rw_connector_secret_state'] );
@@ -120,3 +125,20 @@ $with_constant = RW_Connector_Secret_Box::open( RW_Connector_Secret_Box::seal( '
 rw_test( 'seal and open round-trip with the constant key', 'k' === $with_constant['value'] );
 
 unset( $GLOBALS['rw_options'][ $opt ], $GLOBALS['rw_options'][ $popt ], $GLOBALS['rw_options']['rw_connector_secret_state'] );
+
+// Settings fields: blank keeps, sealed passes through, new values are normalised and sealed.
+$mopt = 'rw_maint_mainwp_key';
+$GLOBALS['rw_options'][ $mopt ] = 'plain-legacy-key';
+rw_test( 'a blank settings submission keeps the stored value', 'plain-legacy-key' === RW_Maint_Secret_Box::sanitize_setting( '', $mopt ) );
+$fresh = RW_Maint_Secret_Box::sanitize_setting( '  new-bearer-token  ', $mopt );
+$fresh_open = RW_Maint_Secret_Box::open( $fresh, $mopt );
+rw_test( 'a new settings value is trimmed and sealed', 0 === strpos( $fresh, 'rwsb1:' ) && 'new-bearer-token' === $fresh_open['value'] );
+rw_test( 'an already sealed value passes through unchanged', $fresh === RW_Maint_Secret_Box::sanitize_setting( $fresh, $mopt ) );
+$hex = RW_Maint_Secret_Box::sanitize_setting( 'shared-phrase', 'rw_maint_portal_secret', static function ( $v ) { return hash( 'sha256', $v ); } );
+$hex_open = RW_Maint_Secret_Box::open( $hex, 'rw_maint_portal_secret' );
+rw_test( 'the normaliser runs before sealing', hash( 'sha256', 'shared-phrase' ) === $hex_open['value'] );
+rw_test( 'has() reports a stored secret', RW_Maint_Secret_Box::has( $mopt ) && ! RW_Maint_Secret_Box::has( 'rw_maint_nothing_here' ) );
+unset( $GLOBALS['rw_options'][ $mopt ] );
+
+$GLOBALS['rw_options'] = $rw_secret_box_options_before;
+$GLOBALS['rw_scheduled'] = array();

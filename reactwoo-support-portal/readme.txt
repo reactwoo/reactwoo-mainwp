@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.10
+Stable tag: 0.5.11
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.11 =
+* Security: site connection secrets are encrypted in the database (XChaCha20-Poly1305). Existing secrets are encrypted on first use.
+* Define RW_PORTAL_ENCRYPTION_KEY (32 bytes, hex or base64) in wp-config.php before upgrading. Without it the key is derived from the AUTH_KEY and SECURE_AUTH_KEY salts, and regenerating those salts would disconnect every managed site.
 
 = 0.5.10 =
 * An admin who can manage WooCommerce can assign or change the website for purchased support minutes that have no site, from the Managed Sites queue.

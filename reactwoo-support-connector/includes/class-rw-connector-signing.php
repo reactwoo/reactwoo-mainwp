@@ -5,6 +5,28 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Connector_Signing {
+	const SECRET_OPTION = 'rw_connector_site_secret';
+	const SECRET_STATE  = 'rw_connector_secret_state';
+
+	/**
+	 * The decrypted site secret, or '' when missing or unreadable. An unreadable
+	 * secret (for example after the wp-config salts were changed) is recorded so
+	 * an administrator is asked to reconnect.
+	 *
+	 * @return string
+	 */
+	public static function site_secret() {
+		$opened = RW_Connector_Secret_Box::read( self::SECRET_OPTION );
+		if ( 'unreadable' === $opened['state'] ) {
+			if ( 'unreadable' !== get_option( self::SECRET_STATE ) ) {
+				update_option( self::SECRET_STATE, 'unreadable', false );
+			}
+			return '';
+		}
+
+		return $opened['value'];
+	}
+
 	/**
 	 * Sign a request to a ReactWoo REST route. Every verifier (portal, bridge,
 	 * connector) checks the route from WP_REST_Request::get_route(), never the
@@ -66,7 +88,7 @@ class RW_Connector_Signing {
 
 	public static function verify_request( WP_REST_Request $request ) {
 		$site_id = (int) get_option( 'rw_connector_site_id' );
-		$secret  = (string) get_option( 'rw_connector_site_secret' );
+		$secret  = self::site_secret();
 
 		if ( ! $site_id || '' === $secret ) {
 			return new WP_Error( 'rw_connector_secret_missing', 'Connector secret unavailable.', array( 'status' => 401 ) );

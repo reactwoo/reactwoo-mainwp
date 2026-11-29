@@ -6,6 +6,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class RW_Connector {
 	const HEARTBEAT_HOOK = 'rw_connector_heartbeat';
+	const SECRET_OPTION  = RW_Connector_Signing::SECRET_OPTION;
+	const SECRET_STATE   = RW_Connector_Signing::SECRET_STATE;
 
 	public static function register() {
 		self::load_dependencies();
@@ -13,6 +15,7 @@ class RW_Connector {
 		RW_Whitelabel::register();
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_action( self::HEARTBEAT_HOOK, array( __CLASS__, 'send_heartbeat' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'render_secret_notice' ) );
 	}
 
 	public static function activate() {
@@ -20,6 +23,7 @@ class RW_Connector {
 	}
 
 	private static function load_dependencies() {
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-secret-box.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-signing.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-mainwp-child-adapter.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';
@@ -116,7 +120,8 @@ class RW_Connector {
 	public static function clear_enrolment() {
 		delete_option( 'rw_connector_portal_url' );
 		delete_option( 'rw_connector_site_id' );
-		delete_option( 'rw_connector_site_secret' );
+		delete_option( self::SECRET_OPTION );
+		delete_option( self::SECRET_STATE );
 		delete_option( 'rw_connector_payload' );
 		delete_option( 'rw_connector_connected_at' );
 		delete_option( 'rw_connector_admin_login' );
@@ -128,7 +133,8 @@ class RW_Connector {
 	private static function store_connection( $portal_url, $site_id, $secret, array $payload ) {
 		update_option( 'rw_connector_portal_url', esc_url_raw( $portal_url ), false );
 		update_option( 'rw_connector_site_id', (int) $site_id, false );
-		update_option( 'rw_connector_site_secret', $secret, false );
+		RW_Connector_Secret_Box::store( self::SECRET_OPTION, $secret );
+		delete_option( self::SECRET_STATE );
 		update_option( 'rw_connector_payload', wp_json_encode( $payload ), false );
 		update_option( 'rw_connector_connected_at', current_time( 'mysql', true ), false );
 	}
@@ -137,8 +143,28 @@ class RW_Connector {
 		return (int) get_option( 'rw_connector_site_id' );
 	}
 
-	private static function get_site_secret() {
-		return (string) get_option( 'rw_connector_site_secret' );
+	/**
+	 * The decrypted site secret, or '' when missing or unreadable.
+	 *
+	 * @return string
+	 */
+	public static function get_site_secret() {
+		return RW_Connector_Signing::site_secret();
+	}
+
+	/**
+	 * Admin notice when the stored connection key can no longer be read.
+	 *
+	 * @return void
+	 */
+	public static function render_secret_notice() {
+		if ( 'unreadable' !== get_option( self::SECRET_STATE ) || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+
+		echo '<div class="notice notice-error"><p>';
+		echo esc_html__( 'ReactWoo maintenance is disconnected: the stored connection key can no longer be read, usually because the security keys in wp-config.php were changed. Reconnect this site from your ReactWoo account.', 'reactwoo-support-connector' );
+		echo '</p></div>';
 	}
 
 	private static function get_portal_url() {

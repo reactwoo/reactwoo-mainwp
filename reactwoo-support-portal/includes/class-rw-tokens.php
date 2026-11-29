@@ -84,11 +84,24 @@ class RW_Tokens {
 	}
 
 	public static function store_site_secret( $site_id, $secret ) {
-		update_option( self::secret_option_key( $site_id ), $secret, false );
+		RW_Portal_Secret_Box::store( self::secret_option_key( $site_id ), $secret );
 	}
 
+	/**
+	 * The decrypted secret for a site. Returns false when none is stored or it
+	 * can no longer be read (callers already treat a falsy secret as missing).
+	 *
+	 * @param int $site_id Site ID.
+	 * @return string|false
+	 */
 	public static function get_site_secret( $site_id ) {
-		return get_option( self::secret_option_key( $site_id ) );
+		$opened = RW_Portal_Secret_Box::read( self::secret_option_key( $site_id ) );
+		if ( 'unreadable' === $opened['state'] ) {
+			error_log( sprintf( 'ReactWoo portal: secret for site %d could not be decrypted; the site must reconnect.', (int) $site_id ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+			return false;
+		}
+
+		return '' === $opened['value'] ? false : $opened['value'];
 	}
 
 	public static function cleanup_expired_tokens() {

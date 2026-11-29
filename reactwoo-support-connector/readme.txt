@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.13
+Stable tag: 0.5.14
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.14 =
+* Security: the connection secret is encrypted in the database (XChaCha20-Poly1305). The key comes from RW_CONNECTOR_ENCRYPTION_KEY when defined, otherwise from the AUTH_KEY and SECURE_AUTH_KEY salts in wp-config.php. Existing secrets are encrypted on first use.
+* If the key changes (for example the salts are regenerated), the site shows an admin notice asking to reconnect instead of failing silently.
 
 = 0.5.13 =
 * Fix: heartbeats are signed with the REST route the portal verifies, and are sent with the `index.php?rest_route=` URL form, so they work on subdirectory installs and when pretty permalinks are unavailable. Redirects are not followed.

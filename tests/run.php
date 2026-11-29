@@ -808,6 +808,7 @@ rw_test(
 		&& false !== strpos( $orchestrator_src, 'components_timeout' )
 );
 
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-secret-box.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-signing.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-component-installer.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-whitelabel.php';
@@ -1517,7 +1518,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.10' === RW_PORTAL_VERSION
+		&& '0.5.11' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -2933,6 +2934,7 @@ rw_test( 'an existing maintenance menu item is left unchanged', 'Already there' 
 $GLOBALS['rw_current_user_id'] = 0;
 unset( $GLOBALS['rw_user_subscriptions'] );
 
+require __DIR__ . '/secret-box.php';
 require __DIR__ . '/account-readiness.php';
 require __DIR__ . '/support-sites.php';
 

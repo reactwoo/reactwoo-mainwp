@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.11
+Stable tag: 0.5.12
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.12 =
+* Security: request nonces are claimed with one atomic database insert, also on sites with a persistent object cache (Redis/Memcached), where they were previously held in the cache and could be evicted.
 
 = 0.5.11 =
 * Security: site connection secrets are encrypted in the database (XChaCha20-Poly1305). Existing secrets are encrypted on first use.

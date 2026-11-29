@@ -125,9 +125,59 @@ class RW_Maint_Audit {
 	}
 }
 
+if ( ! function_exists( 'wp_rand' ) ) {
+	function wp_rand( $min = 0, $max = 0 ) {
+		return isset( $GLOBALS['rw_wp_rand'] ) ? (int) $GLOBALS['rw_wp_rand'] : random_int( (int) $min, (int) $max );
+	}
+}
+
 class RW_Test_Wpdb {
 	public $insert_id = 0;
 	public $attempts  = array();
+	public $options   = 'wp_options';
+	public $nonce_rows = array();
+	public $nonce_queries = array();
+
+	public function esc_like( $text ) {
+		return addcslashes( (string) $text, '_%\\' );
+	}
+
+	/**
+	 * In-memory options table for RW_*_Nonce_Store queries.
+	 *
+	 * @param string $sql Prepared SQL.
+	 * @return int|null Rows affected, or null when not a nonce query.
+	 */
+	private function nonce_query( $sql ) {
+		if ( preg_match( "/^INSERT IGNORE INTO wp_options \(option_name, option_value, autoload\) VALUES \('([^']+)', '(\d+)', 'no'\)$/", $sql, $m ) ) {
+			$this->nonce_queries[] = 'insert';
+			if ( isset( $this->nonce_rows[ $m[1] ] ) ) {
+				return 0;
+			}
+			$this->nonce_rows[ $m[1] ] = (int) $m[2];
+			return 1;
+		}
+		if ( preg_match( "/^UPDATE wp_options SET option_value = '(\d+)' WHERE option_name = '([^']+)' AND CAST\(option_value AS UNSIGNED\) < (\d+)$/", $sql, $m ) ) {
+			$this->nonce_queries[] = 'takeover';
+			if ( isset( $this->nonce_rows[ $m[2] ] ) && $this->nonce_rows[ $m[2] ] < (int) $m[3] ) {
+				$this->nonce_rows[ $m[2] ] = (int) $m[1];
+				return 1;
+			}
+			return 0;
+		}
+		if ( preg_match( "/^DELETE FROM wp_options WHERE option_name LIKE '(.+)' AND CAST\(option_value AS UNSIGNED\) < (\d+) LIMIT (\d+)$/", $sql, $m ) ) {
+			$this->nonce_queries[] = 'prune';
+			$deleted = 0;
+			foreach ( $this->nonce_rows as $name => $expires ) {
+				if ( $deleted < (int) $m[3] && 0 === strpos( $name, '_rw_nonce_' ) && $expires < (int) $m[2] ) {
+					unset( $this->nonce_rows[ $name ] );
+					$deleted++;
+				}
+			}
+			return $deleted;
+		}
+		return null;
+	}
 	public $keys      = array();
 
 	public function insert( $table, $data, $format = array() ) {
@@ -163,6 +213,10 @@ class RW_Test_Wpdb {
 	}
 
 	public function query( $sql ) {
+		$nonce = $this->nonce_query( $sql );
+		if ( null !== $nonce ) {
+			return $nonce;
+		}
 		if ( ! preg_match( "/UPDATE rw_connection_attempts\s+SET status = '([^']*)', updated_at = '([^']*)'\s+WHERE state_hash = '([^']*)'\s+AND status = '([^']*)'\s+AND expires_at >= '([^']*)'\s+AND completed_at IS NULL/s", $sql, $match ) ) {
 			throw new RuntimeException( 'Unexpected query: ' . $sql );
 		}
@@ -526,6 +580,9 @@ require $root . '/reactwoo-support-portal/includes/class-rw-temporary-access.php
 if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 	define( 'MINUTE_IN_SECONDS', 60 );
 }
+require_once $root . '/reactwoo-support-portal/includes/class-rw-portal-nonce-store.php';
+require_once $root . '/reactwoo-maint-bridge/includes/class-rw-maint-nonce-store.php';
+require_once $root . '/reactwoo-support-connector/includes/class-rw-connector-nonce-store.php';
 require $root . '/reactwoo-support-portal/includes/class-rw-security.php';
 require_once $root . '/reactwoo-maint-bridge/includes/class-rw-maint-secret-box.php';
 require $root . '/reactwoo-maint-bridge/includes/class-rw-maint-security.php';
@@ -822,6 +879,8 @@ rw_test(
 		&& false !== strpos( $bridge_settings_src, "RW_Maint_Secret_Box::sanitize_setting( \$value, self::OPTION_PORTAL_SECRET" )
 		&& false !== strpos( $portal_settings_src, "RW_Portal_Secret_Box::sanitize_setting( \$value, self::OPTION_SECRET" )
 );
+
+require __DIR__ . '/nonce-store.php';
 
 $client_src = file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maint-client.php' );
 rw_test( 'enrol waits long enough for MainWP', false !== strpos( $client_src, 'const ENROLL_TIMEOUT  = 180' ) && false !== strpos( $client_src, 'timeout_for( $action )' ) );
@@ -1547,7 +1606,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.11' === RW_PORTAL_VERSION
+		&& '0.5.12' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3418,8 +3477,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.8',
-	false !== strpos( $bridge_php, 'Version: 0.3.8' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.8' )" )
+	'bridge version is 0.3.9',
+	false !== strpos( $bridge_php, 'Version: 0.3.9' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.9' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

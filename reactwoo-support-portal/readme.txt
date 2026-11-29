@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.12
+Stable tag: 0.5.13
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.13 =
+* Fix: heartbeats from connectors up to 0.5.12, which signed the /wp-json URL path, are accepted again, including on a subdirectory portal. They still need a valid signature from the site's secret and cannot be replayed. Ported from PR #13.
 
 = 0.5.12 =
 * Security: request nonces are claimed with one atomic database insert, also on sites with a persistent object cache (Redis/Memcached), where they were previously held in the cache and could be evicted.

@@ -1606,7 +1606,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.12' === RW_PORTAL_VERSION
+		&& '0.5.13' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3591,6 +3591,8 @@ unset( $GLOBALS['rw_options']['rw_connector_site_id'], $GLOBALS['rw_options']['r
 
 rw_test( 'route_from_url reads rest_route', '/reactwoo/v1/sites/heartbeat' === RW_Connector_Signing::route_from_url( 'https://a.example/index.php?rest_route=%2Freactwoo%2Fv1%2Fsites%2Fheartbeat' ) );
 rw_test( 'route_from_url strips a subdirectory wp-json prefix', '/reactwoo/v1/x' === RW_Connector_Signing::route_from_url( 'https://a.example/shop/wp-json/reactwoo/v1/x' ) );
+
+require __DIR__ . '/legacy-signing.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

@@ -3752,6 +3752,176 @@ rw_test( 'old snapshots are pruned', is_array( $kept ) && 2 === count( $kept ) )
 $missing_engine = RW_Connector_Snapshot::build_archive( $snap_root . '/no-sql', array(), $snap_root . '/missing.sql', array() );
 rw_test( 'an empty database export is not reported as a snapshot', is_wp_error( $missing_engine ) && 'rw_snapshot_failed' === $missing_engine->get_error_code() );
 
+// --- Snapshot fix cycle 1: zip cap, async job, file modes ---
+if ( ! function_exists( 'wp_schedule_single_event' ) ) {
+	function wp_schedule_single_event( $timestamp, $hook, $args = array() ) {
+		$GLOBALS['rw_scheduled'][] = array( 'time' => (int) $timestamp, 'hook' => $hook, 'args' => $args );
+		return true;
+	}
+}
+if ( ! function_exists( 'spawn_cron' ) ) {
+	function spawn_cron() {
+		$GLOBALS['rw_spawned'] = isset( $GLOBALS['rw_spawned'] ) ? $GLOBALS['rw_spawned'] + 1 : 1;
+	}
+}
+
+$cap_root = sys_get_temp_dir() . '/rw-snapcap-' . getmypid();
+mkdir( $cap_root . '/plugins/p', 0777, true );
+mkdir( $cap_root . '/themes/t', 0777, true );
+file_put_contents( $cap_root . '/plugins/p/p.php', '<?php // p' );
+file_put_contents( $cap_root . '/themes/t/style.css', '/* t */' );
+// 3 MB of very compressible SQL: larger than the cap uncompressed, far smaller zipped.
+file_put_contents( $cap_root . '/db.sql', str_repeat( "INSERT INTO `wp_options` VALUES (1,'a','b','no');\n", 60000 ) );
+$cap_trees = array(
+	array( 'name' => 'plugins', 'path' => $cap_root . '/plugins' ),
+	array( 'name' => 'themes', 'path' => $cap_root . '/themes' ),
+);
+$under = RW_Connector_Snapshot::build_archive(
+	$cap_root . '/out',
+	$cap_trees,
+	$cap_root . '/db.sql',
+	array( 'backup_ref' => 'rwsnap_20261130T080000Z_aaaa1111' ),
+	array( 'max_file_bytes' => 1048576, 'max_archive_bytes' => 1048576 )
+);
+rw_test(
+	'the size cap applies to the finished zip, not the uncompressed database export',
+	filesize( $cap_root . '/db.sql' ) > 1048576 && ! is_wp_error( $under ) && $under['bytes'] <= 1048576
+);
+$under_zip = $cap_root . '/out/rwsnap_20261130T080000Z_aaaa1111.zip';
+clearstatcache();
+rw_test(
+	'snapshot archives are 0600, folders 0750 and the deny files 0640',
+	is_file( $under_zip )
+		&& 0600 === ( fileperms( $under_zip ) & 0777 )
+		&& 0750 === ( fileperms( $cap_root . '/out' ) & 0777 )
+		&& 0640 === ( fileperms( $cap_root . '/out/.htaccess' ) & 0777 )
+		&& 0640 === ( fileperms( $cap_root . '/out/index.php' ) & 0777 )
+);
+file_put_contents( $cap_root . '/random.sql', base64_encode( random_bytes( 600000 ) ) );
+$over = RW_Connector_Snapshot::build_archive(
+	$cap_root . '/out',
+	$cap_trees,
+	$cap_root . '/random.sql',
+	array( 'backup_ref' => 'rwsnap_20261130T080100Z_bbbb2222' ),
+	array( 'max_file_bytes' => 1048576, 'max_archive_bytes' => 262144 )
+);
+$left = array_merge( (array) glob( $cap_root . '/out/*partial*' ), (array) glob( $cap_root . '/out/rwsnap_20261130T080100Z_bbbb2222*' ) );
+rw_test(
+	'a zip over the cap is refused, names the limit and leaves no partial files',
+	is_wp_error( $over ) && 'rw_snapshot_too_large' === $over->get_error_code()
+		&& false !== strpos( $over->get_error_message(), ' MB limit' )
+		&& false !== strpos( $over->get_error_message(), 'Nothing was kept' )
+		&& array() === array_filter( $left )
+		&& is_file( $under_zip )
+);
+touch( $cap_root . '/out/.partial-dead.sql', time() - 10 );
+touch( $cap_root . '/out/rwsnap_20261130T080200Z_cccc3333.zip.partial', time() - 10 );
+rw_test( 'leftover partial files are removed', 2 === RW_Connector_Snapshot::remove_partials( $cap_root . '/out', 0 ) && is_file( $under_zip ) );
+rw_test( 'format_mb names the default cap', '256 MB' === RW_Connector_Snapshot::format_mb( RW_Connector_Snapshot::MAX_ARCHIVE_BYTES ) );
+
+$GLOBALS['rw_scheduled'] = array();
+delete_option( RW_Connector_Snapshot::JOB_OPTION );
+$job_now  = 1764489600;
+$started  = RW_Connector_Snapshot::start_job( 'customer', $job_now );
+$again    = RW_Connector_Snapshot::start_job( 'customer', $job_now + 5 );
+$sched    = end( $GLOBALS['rw_scheduled'] );
+rw_test(
+	'starting a snapshot queues a WP-Cron job and returns at once',
+	'queued' === $started['state'] && RW_Connector_Snapshot::valid_reference( $started['job_id'] )
+		&& $started['job_id'] === $started['backup_ref']
+		&& 1 === count( $GLOBALS['rw_scheduled'] )
+		&& RW_Connector_Snapshot::RUN_HOOK === $sched['hook'] && array( $started['job_id'] ) === $sched['args']
+);
+rw_test(
+	'a second request while one is queued returns the same job without queueing another',
+	! empty( $again['already_running'] ) && $again['job_id'] === $started['job_id'] && 1 === count( $GLOBALS['rw_scheduled'] )
+);
+$queued_view = RW_Connector_Snapshot::job_status( $started['job_id'], $job_now + 30 );
+$unknown     = RW_Connector_Snapshot::job_status( 'rwsnap_20200101T000000Z_deadbeef', $job_now + 30 );
+$bad_id      = RW_Connector_Snapshot::job_status( '../etc/passwd', $job_now + 30 );
+rw_test(
+	'the status route reports a queued job and refuses unknown or malformed ids',
+	! is_wp_error( $queued_view ) && 'queued' === $queued_view['state']
+		&& is_wp_error( $unknown ) && 'rw_snapshot_job_unknown' === $unknown->get_error_code()
+		&& is_wp_error( $bad_id ) && 404 === (int) $bad_id->get_error_data()['status']
+);
+RW_Connector_Snapshot::run_job( 'rwsnap_20200101T000000Z_deadbeef' );
+rw_test( 'the worker ignores a job id that is not the current job', 'queued' === get_option( RW_Connector_Snapshot::JOB_OPTION )['state'] );
+RW_Connector_Snapshot::finish_job( $started['job_id'], array( 'created_at' => '2026-11-30T08:05:00+00:00', 'bytes' => 1234, 'includes' => array( 'database', 'plugins', 'themes' ) ), $job_now + 200 );
+$done_view = RW_Connector_Snapshot::job_status( $started['job_id'], $job_now + 210 );
+rw_test(
+	'a finished job reports done with its size and parts',
+	'done' === $done_view['state'] && 1234 === $done_view['bytes'] && in_array( 'database', $done_view['includes'], true ) && true === $done_view['ok']
+);
+$next = RW_Connector_Snapshot::start_job( 'customer', $job_now + 300 );
+RW_Connector_Snapshot::finish_job( $next['job_id'], new WP_Error( 'rw_snapshot_too_large', 'The snapshot was not saved because the archive would be larger than the 256 MB limit. Nothing was kept.' ), $job_now + 320 );
+$failed_view = RW_Connector_Snapshot::job_status( $next['job_id'], $job_now + 330 );
+rw_test(
+	'a failed job reports the reason',
+	'failed' === $failed_view['state'] && false === $failed_view['ok'] && 'rw_snapshot_too_large' === $failed_view['error_code'] && false !== strpos( $failed_view['message'], '256 MB' )
+);
+$stuck = RW_Connector_Snapshot::start_job( 'customer', $job_now + 1000 );
+$stale = RW_Connector_Snapshot::job_status( $stuck['job_id'], $job_now + 1000 + RW_Connector_Snapshot::QUEUE_STALE + 1 );
+rw_test(
+	'a job that never started is reported as failed, not left in progress',
+	'failed' === $stale['state'] && 'rw_snapshot_stalled' === $stale['error_code'] && false !== strpos( $stale['message'], 'WP-Cron' )
+);
+$GLOBALS['rw_registered_routes'] = array();
+RW_Connector_Snapshot::register_routes();
+$snap_routes = $GLOBALS['rw_registered_routes'];
+rw_test(
+	'the snapshot start and status routes are both signed',
+	isset( $snap_routes['reactwoo-connector/v2/snapshot'], $snap_routes['reactwoo-connector/v2/snapshot-status'] )
+		&& array( 'RW_Connector_Signing', 'verify_request' ) === $snap_routes['reactwoo-connector/v2/snapshot']['permission_callback']
+		&& array( 'RW_Connector_Signing', 'verify_request' ) === $snap_routes['reactwoo-connector/v2/snapshot-status']['permission_callback']
+);
+
+// Portal side of the async snapshot.
+$GLOBALS['rw_scheduled'] = array();
+delete_option( 'rw_portal_backup_job_21' );
+delete_option( 'rw_portal_backup_21' );
+$p_now = 1764489600;
+$queued_msg = RW_Portal_Customer_Actions::outcome_message( 'request_backup', array( 'state' => 'queued', 'job_id' => 'rwsnap_20261130T080000Z_aaaa1111' ) );
+$busy_msg   = RW_Portal_Customer_Actions::outcome_message( 'request_backup', array( 'state' => 'running', 'already_running' => true ) );
+RW_Portal_Customer_Actions::record_backup_start( 21, array( 'state' => 'queued', 'job_id' => 'rwsnap_20261130T080000Z_aaaa1111', 'backup_ref' => 'rwsnap_20261130T080000Z_aaaa1111' ), $p_now );
+$poll = end( $GLOBALS['rw_scheduled'] );
+$progress_text = RW_Portal_Customer_Actions::backup_status_text( 21 );
+rw_test(
+	'the portal says a snapshot has started, not that it is saved, and schedules a progress check',
+	false !== strpos( $queued_msg, 'Snapshot started' ) && false === stripos( $queued_msg, 'saved' )
+		&& false !== strpos( $busy_msg, 'already being saved' )
+		&& RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& RW_Portal_Customer_Actions::POLL_HOOK === $poll['hook'] && array( 21 ) === $poll['args'] && $p_now + 60 === $poll['time']
+		&& false !== strpos( $progress_text, 'Snapshot in progress' )
+);
+RW_Portal_Customer_Actions::apply_backup_status( 21, array( 'state' => 'running', 'job_id' => 'rwsnap_20261130T080000Z_aaaa1111' ), $p_now + 60 );
+$rescheduled = 2 === count( $GLOBALS['rw_scheduled'] );
+RW_Portal_Customer_Actions::apply_backup_status( 21, array( 'state' => 'done', 'job_id' => 'rwsnap_20261130T080000Z_aaaa1111', 'backup_ref' => 'rwsnap_20261130T080000Z_aaaa1111', 'created_at' => '2026-11-30T08:04:00+00:00', 'bytes' => 99, 'includes' => array( 'database' ) ), $p_now + 120 );
+$done_text = RW_Portal_Customer_Actions::backup_status_text( 21 );
+rw_test(
+	'progress checks continue while running and record the reference when done',
+	$rescheduled && 2 === count( $GLOBALS['rw_scheduled'] )
+		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& 'rwsnap_20261130T080000Z_aaaa1111' === get_option( 'rw_portal_backup_21' )['backup_ref']
+		&& false !== strpos( $done_text, 'Latest snapshot saved' ) && false !== strpos( $done_text, 'rwsnap_20261130T080000Z_aaaa1111' )
+);
+RW_Portal_Customer_Actions::record_backup_start( 21, array( 'state' => 'queued', 'job_id' => 'rwsnap_20261130T090000Z_bbbb2222' ), $p_now + 500 );
+RW_Portal_Customer_Actions::apply_backup_status( 21, array( 'state' => 'failed', 'job_id' => 'rwsnap_20261130T090000Z_bbbb2222', 'message' => 'The snapshot was not saved because the archive would be larger than the 256 MB limit. Nothing was kept.' ), $p_now + 560 );
+$failed_text = RW_Portal_Customer_Actions::backup_status_text( 21 );
+RW_Portal_Customer_Actions::record_backup_start( 21, array( 'state' => 'queued', 'job_id' => 'rwsnap_20261130T100000Z_cccc3333' ), $p_now + 900 );
+for ( $i = 0; $i < RW_Portal_Customer_Actions::POLL_MAX; $i++ ) {
+	RW_Portal_Customer_Actions::apply_backup_status( 21, new WP_Error( 'rw_connector_unreachable', 'down' ), $p_now + 960 + $i * 60 );
+}
+$unknown_text = RW_Portal_Customer_Actions::backup_status_text( 21 );
+$all_copy     = $queued_msg . $busy_msg . $progress_text . $done_text . $failed_text . $unknown_text;
+rw_test(
+	'failures and give-ups are shown honestly on the card, without em dashes',
+	false !== strpos( $failed_text, 'was not saved' ) && false !== strpos( $failed_text, '256 MB' )
+		&& false !== strpos( $unknown_text, 'could not confirm' )
+		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& false === strpos( $all_copy, "\u{2014}" )
+);
+
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );
 	exit( 1 );

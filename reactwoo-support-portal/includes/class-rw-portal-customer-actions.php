@@ -50,7 +50,17 @@ class RW_Portal_Customer_Actions {
 	 */
 	public static function register() {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_download_report' ), 4 );
+		add_action( self::POLL_HOOK, array( __CLASS__, 'poll_backup_job' ), 10, 1 );
 	}
+
+	/** WP-Cron hook that checks a queued snapshot on the website. */
+	const POLL_HOOK = 'rw_portal_snapshot_poll';
+
+	/** Seconds between progress checks. */
+	const POLL_INTERVAL = 60;
+
+	/** Checks before the portal stops waiting (about 40 minutes). */
+	const POLL_MAX = 40;
 
 	/**
 	 * Handle a dashboard POST action after nonce + login checks in RW_Portal_Account.
@@ -78,6 +88,16 @@ class RW_Portal_Customer_Actions {
 				'warning',
 				'Confirm required',
 				'Tick the confirmation checkbox before this action can run.'
+			);
+			return true;
+		}
+
+		if ( 'request_backup' === $action && self::backup_job_in_progress( (int) $site->id ) ) {
+			self::set_card_notice(
+				$user_id,
+				$action,
+				'info',
+				'A snapshot is already being saved on this website. The result appears on this card when it is ready.'
 			);
 			return true;
 		}
@@ -128,7 +148,7 @@ class RW_Portal_Customer_Actions {
 
 		self::bump_rate_limit( $user_id, (int) $site->id, $action );
 		if ( 'request_backup' === $action ) {
-			self::remember_backup_ref( (int) $site->id, $result );
+			self::record_backup_start( (int) $site->id, is_array( $result ) ? $result : array() );
 		}
 
 		$timestamp = current_time( 'mysql', true );
@@ -151,11 +171,13 @@ class RW_Portal_Customer_Actions {
 			)
 		);
 
+		$outcome = is_array( $result ) ? $result : array();
+		$started = 'request_backup' === $action && isset( $outcome['state'] ) && in_array( $outcome['state'], array( 'queued', 'running' ), true );
 		self::set_status_notice(
 			$user_id,
-			'success',
-			'Done',
-			self::outcome_message( $action, is_array( $result ) ? $result : array() )
+			$started ? 'info' : 'success',
+			$started ? 'Started' : 'Done',
+			self::outcome_message( $action, $outcome )
 		);
 		return true;
 	}
@@ -174,8 +196,9 @@ class RW_Portal_Customer_Actions {
 		}
 
 		if ( 'request_backup' === $action ) {
+			// Connector 0.5.16 queues the snapshot and answers straight away.
 			$route   = '/reactwoo-connector/v2/snapshot';
-			$timeout = 120;
+			$timeout = 30;
 			$body    = wp_json_encode( array( 'purpose' => 'customer' ) );
 		} else {
 			$route   = '/reactwoo-connector/v2/security-scan';
@@ -225,6 +248,190 @@ class RW_Portal_Customer_Actions {
 			),
 			false
 		);
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @return string Option holding the site's snapshot job.
+	 */
+	public static function backup_job_option( $site_id ) {
+		return 'rw_portal_backup_job_' . (int) $site_id;
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @return bool
+	 */
+	public static function backup_job_in_progress( $site_id ) {
+		$job = get_option( self::backup_job_option( $site_id ) );
+		return is_array( $job ) && isset( $job['state'] ) && in_array( $job['state'], array( 'queued', 'running' ), true );
+	}
+
+	/**
+	 * Store what the connector said when the snapshot was requested, and
+	 * schedule progress checks for a queued job.
+	 *
+	 * @param int                 $site_id Portal site id.
+	 * @param array<string,mixed> $result Connector start body.
+	 * @param int|null            $now Unix time.
+	 * @return array<string,mixed>|null Stored job.
+	 */
+	public static function record_backup_start( $site_id, array $result, $now = null ) {
+		$now   = null === $now ? time() : (int) $now;
+		$state = isset( $result['state'] ) ? sanitize_key( (string) $result['state'] ) : '';
+		if ( '' === $state && ! empty( $result['backup_ref'] ) ) {
+			// A connector that saved the snapshot in the same request.
+			self::remember_backup_ref( $site_id, $result );
+			$state = 'done';
+		}
+		if ( ! in_array( $state, array( 'queued', 'running', 'done', 'failed' ), true ) ) {
+			return null;
+		}
+		$job_id = isset( $result['job_id'] ) ? sanitize_text_field( (string) $result['job_id'] ) : ( isset( $result['backup_ref'] ) ? sanitize_text_field( (string) $result['backup_ref'] ) : '' );
+		if ( ! preg_match( '/^rwsnap_[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8,32}$/', $job_id ) ) {
+			return null;
+		}
+		$job = array(
+			'job_id'     => $job_id,
+			'state'      => $state,
+			'started_at' => $now,
+			'checked_at' => $now,
+			'attempts'   => 0,
+			'message'    => '',
+		);
+		update_option( self::backup_job_option( $site_id ), $job, false );
+		if ( in_array( $state, array( 'queued', 'running' ), true ) ) {
+			self::schedule_backup_poll( $site_id, $now );
+		}
+
+		return $job;
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @param int $now Unix time.
+	 * @return void
+	 */
+	private static function schedule_backup_poll( $site_id, $now ) {
+		if ( function_exists( 'wp_schedule_single_event' ) ) {
+			wp_schedule_single_event( (int) $now + self::POLL_INTERVAL, self::POLL_HOOK, array( (int) $site_id ) );
+		}
+	}
+
+	/**
+	 * WP-Cron: ask the website how its snapshot is going.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return void
+	 */
+	public static function poll_backup_job( $site_id ) {
+		$site_id = (int) $site_id;
+		$job     = get_option( self::backup_job_option( $site_id ) );
+		if ( ! is_array( $job ) || empty( $job['job_id'] ) || ! in_array( $job['state'], array( 'queued', 'running' ), true ) ) {
+			return;
+		}
+		$site   = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( $site_id ) : null;
+		$secret = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( $site_id ) : '';
+		if ( ! $site || ! is_string( $secret ) || '' === $secret ) {
+			self::apply_backup_status( $site_id, new WP_Error( 'rw_connector_secret_missing', 'The website is no longer connected.' ) );
+			return;
+		}
+		$result = RW_WordPress_Client::connector_command(
+			(string) $site->site_url,
+			'/reactwoo-connector/v2/snapshot-status',
+			(string) wp_json_encode( array( 'job_id' => (string) $job['job_id'] ) ),
+			$site_id,
+			$secret,
+			20
+		);
+		self::apply_backup_status( $site_id, $result );
+	}
+
+	/**
+	 * Apply one progress answer. Reschedules while the job is still running.
+	 *
+	 * @param int            $site_id Portal site id.
+	 * @param array|WP_Error $result Status body or error.
+	 * @param int|null       $now Unix time.
+	 * @return array<string,mixed>|null Stored job.
+	 */
+	public static function apply_backup_status( $site_id, $result, $now = null ) {
+		$now = null === $now ? time() : (int) $now;
+		$job = get_option( self::backup_job_option( $site_id ) );
+		if ( ! is_array( $job ) || empty( $job['job_id'] ) ) {
+			return null;
+		}
+		$job['checked_at'] = $now;
+		$job['attempts']   = isset( $job['attempts'] ) ? (int) $job['attempts'] + 1 : 1;
+
+		$state = ( is_array( $result ) && isset( $result['state'] ) ) ? sanitize_key( (string) $result['state'] ) : '';
+		if ( is_array( $result ) && isset( $result['job_id'] ) && (string) $result['job_id'] !== (string) $job['job_id'] ) {
+			$state = '';
+		}
+
+		if ( 'done' === $state ) {
+			$job['state']   = 'done';
+			$job['message'] = '';
+			self::remember_backup_ref( $site_id, $result );
+		} elseif ( 'failed' === $state ) {
+			$job['state']   = 'failed';
+			$job['message'] = self::safe_customer_message( isset( $result['message'] ) ? (string) $result['message'] : '' );
+		} elseif ( is_wp_error( $result ) && 'rw_snapshot_job_unknown' === $result->get_error_code() ) {
+			$job['state']   = 'unknown';
+			$job['message'] = '';
+		} elseif ( $job['attempts'] >= self::POLL_MAX ) {
+			$job['state']   = 'unknown';
+			$job['message'] = '';
+		} else {
+			if ( in_array( $state, array( 'queued', 'running' ), true ) ) {
+				$job['state'] = $state;
+			}
+			self::schedule_backup_poll( $site_id, $now );
+		}
+		update_option( self::backup_job_option( $site_id ), $job, false );
+
+		return $job;
+	}
+
+	/**
+	 * Honest one-line status for the Request backup card.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return string Empty when there is nothing to show.
+	 */
+	public static function backup_status_text( $site_id ) {
+		$job    = get_option( self::backup_job_option( $site_id ) );
+		$latest = get_option( 'rw_portal_backup_' . (int) $site_id );
+		$state  = is_array( $job ) && isset( $job['state'] ) ? (string) $job['state'] : '';
+
+		if ( 'queued' === $state || 'running' === $state ) {
+			return 'Snapshot in progress, requested ' . self::format_card_time( (int) $job['started_at'] ) . '. It usually takes a few minutes. The result appears here when it is ready.';
+		}
+		if ( 'failed' === $state ) {
+			$message = isset( $job['message'] ) && '' !== $job['message'] ? ' ' . $job['message'] : '';
+			return 'The last snapshot was not saved.' . $message;
+		}
+		if ( 'unknown' === $state ) {
+			return 'We could not confirm whether the last snapshot finished. You can request another one.';
+		}
+		if ( is_array( $latest ) && ! empty( $latest['backup_ref'] ) ) {
+			$when = ! empty( $latest['created_at'] ) ? strtotime( (string) $latest['created_at'] ) : 0;
+			return 'Latest snapshot saved' . ( $when ? ' ' . self::format_card_time( (int) $when ) : '' ) . '. Reference: ' . $latest['backup_ref'] . '.';
+		}
+
+		return '';
+	}
+
+	/**
+	 * @param int $timestamp Unix time.
+	 * @return string
+	 */
+	private static function format_card_time( $timestamp ) {
+		if ( function_exists( 'wp_date' ) ) {
+			return (string) wp_date( 'j M Y, H:i', (int) $timestamp );
+		}
+
+		return gmdate( 'j M Y, H:i', (int) $timestamp ) . ' UTC';
 	}
 
 	/**
@@ -388,6 +595,7 @@ class RW_Portal_Customer_Actions {
 			'rw_scan_failed',
 			'rw_snapshot_failed',
 			'rw_snapshot_unavailable',
+			'rw_snapshot_too_large',
 			'rw_connector_unreachable',
 			'rw_connector_route_missing',
 			'rw_connector_secret_missing',
@@ -446,6 +654,12 @@ class RW_Portal_Customer_Actions {
 	 * @return string
 	 */
 	public static function outcome_message( $action, array $result = array() ) {
+		if ( 'request_backup' === $action && ! empty( $result['already_running'] ) ) {
+			return 'A snapshot is already being saved on this website. The result appears on the Request backup card when it is ready.';
+		}
+		if ( 'request_backup' === $action && isset( $result['state'] ) && in_array( $result['state'], array( 'queued', 'running' ), true ) ) {
+			return 'Snapshot started. It usually takes a few minutes, and the result appears on the Request backup card when it is ready.';
+		}
 		if ( 'request_backup' === $action && ! empty( $result['backup_ref'] ) ) {
 			return 'A snapshot of the plugins, themes and database has been saved on this website. Reference: ' . sanitize_text_field( (string) $result['backup_ref'] ) . '.';
 		}

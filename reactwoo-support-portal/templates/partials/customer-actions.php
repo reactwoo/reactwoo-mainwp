@@ -33,6 +33,10 @@ $paused = ( 'suspended' === $status );
 						<h4>Request backup</h4>
 					</div>
 					<p class="rw-maint-panel-copy">Save a snapshot of the plugins, themes and database on this website.</p>
+					<?php $rw_backup_status = RW_Portal_Customer_Actions::backup_status_text( (int) $site->id ); ?>
+					<?php if ( '' !== $rw_backup_status ) : ?>
+						<p class="rw-maint-panel-copy rw-maint-backup-status" role="status"><?php echo esc_html( $rw_backup_status ); ?></p>
+					<?php endif; ?>
 					<?php RW_Portal_Customer_Actions::render_action_form( $site, 'request_backup', 'Request backup', 'I confirm I want a snapshot of this website\'s plugins, themes and database.', 'rw-maint-button' ); ?>
 				</article>
 				<article class="rw-maint-panel rw-maint-action-card rw-maint-action-card--primary">

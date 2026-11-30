@@ -16,8 +16,16 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class RW_Connector_Snapshot {
 	const MAX_ARCHIVE_BYTES = 268435456;
+	const MAX_EXPORT_BYTES  = 2147483648;
 	const MAX_FILE_BYTES    = 33554432;
 	const KEEP              = 3;
+	const JOB_OPTION        = 'rw_connector_snapshot_job';
+	const RUN_HOOK          = 'rw_connector_snapshot_run';
+	const QUEUE_STALE       = 900;
+	const RUN_STALE         = 3600;
+	const DIR_MODE          = 0750;
+	const FILE_MODE         = 0640;
+	const ARCHIVE_MODE      = 0600;
 
 	public static function register_routes() {
 		register_rest_route(
@@ -29,8 +37,35 @@ class RW_Connector_Snapshot {
 				'permission_callback' => array( 'RW_Connector_Signing', 'verify_request' ),
 			)
 		);
+
+		register_rest_route(
+			'reactwoo-connector/v2',
+			'/snapshot-status',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( __CLASS__, 'status' ),
+				'permission_callback' => array( 'RW_Connector_Signing', 'verify_request' ),
+			)
+		);
 	}
 
+	/**
+	 * Hook the background worker. Called from RW_Connector::register().
+	 *
+	 * @return void
+	 */
+	public static function register_hooks() {
+		if ( function_exists( 'add_action' ) ) {
+			add_action( self::RUN_HOOK, array( __CLASS__, 'run_job' ), 10, 1 );
+		}
+	}
+
+	/**
+	 * Queue a snapshot and return straight away. The work runs in WP-Cron.
+	 *
+	 * @param WP_REST_Request $request Signed request.
+	 * @return WP_REST_Response|WP_Error
+	 */
 	public static function handle( WP_REST_Request $request ) {
 		$site_id = (int) get_option( 'rw_connector_site_id' );
 		if ( ! $site_id ) {
@@ -42,28 +77,287 @@ class RW_Connector_Snapshot {
 			$purpose = 'customer';
 		}
 
-		$result = self::capture( $purpose );
-		if ( is_wp_error( $result ) ) {
-			return $result;
+		$job      = self::start_job( $purpose );
+		$response = rest_ensure_response( $job );
+		if ( is_object( $response ) && method_exists( $response, 'set_status' ) ) {
+			$response->set_status( 202 );
 		}
 
-		return rest_ensure_response( $result );
+		return $response;
 	}
 
 	/**
-	 * @param string $purpose customer|pre_update.
+	 * Signed progress check for one job.
+	 *
+	 * @param WP_REST_Request $request Signed request with job_id.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public static function status( WP_REST_Request $request ) {
+		$site_id = (int) get_option( 'rw_connector_site_id' );
+		if ( ! $site_id ) {
+			return new WP_Error( 'rw_connector_not_connected', 'Connector is not enrolled.', array( 'status' => 404 ) );
+		}
+
+		$view = self::job_status( (string) $request->get_param( 'job_id' ) );
+		if ( is_wp_error( $view ) ) {
+			return $view;
+		}
+
+		return rest_ensure_response( $view );
+	}
+
+	/**
+	 * @param string   $purpose customer|pre_update.
+	 * @param int|null $now Unix time.
+	 * @return array<string,mixed> Public job view.
+	 */
+	public static function start_job( $purpose, $now = null ) {
+		$now = null === $now ? time() : (int) $now;
+		$job = self::current_job( $now );
+		if ( is_array( $job ) && in_array( $job['state'], array( 'queued', 'running' ), true ) ) {
+			$view                    = self::public_job( $job );
+			$view['already_running'] = true;
+			return $view;
+		}
+
+		self::remove_partials( self::directory(), 0 );
+
+		$reference = self::make_reference( $now );
+		$job       = array(
+			'job_id'      => $reference,
+			'backup_ref'  => $reference,
+			'state'       => 'queued',
+			'purpose'     => (string) $purpose,
+			'queued_at'   => $now,
+			'started_at'  => 0,
+			'finished_at' => 0,
+			'result'      => array(),
+			'error_code'  => '',
+			'message'     => '',
+		);
+		update_option( self::JOB_OPTION, $job, false );
+
+		if ( function_exists( 'wp_schedule_single_event' ) ) {
+			wp_schedule_single_event( $now, self::RUN_HOOK, array( $reference ) );
+		}
+		if ( function_exists( 'spawn_cron' ) ) {
+			spawn_cron();
+		}
+
+		return self::public_job( $job );
+	}
+
+	/**
+	 * WP-Cron worker. Runs one queued job once.
+	 *
+	 * @param string $job_id Job id (the backup reference).
+	 * @return void
+	 */
+	public static function run_job( $job_id ) {
+		$job = get_option( self::JOB_OPTION );
+		if ( ! is_array( $job ) || empty( $job['job_id'] ) || (string) $job_id !== (string) $job['job_id'] || 'queued' !== $job['state'] ) {
+			return;
+		}
+
+		$job['state']      = 'running';
+		$job['started_at'] = time();
+		update_option( self::JOB_OPTION, $job, false );
+
+		if ( function_exists( 'ignore_user_abort' ) ) {
+			ignore_user_abort( true );
+		}
+
+		$result = self::capture( (string) $job['purpose'], (string) $job['job_id'] );
+		self::finish_job( (string) $job['job_id'], $result );
+	}
+
+	/**
+	 * Record the outcome of a job.
+	 *
+	 * @param string         $job_id Job id.
+	 * @param array|WP_Error $result capture() result.
+	 * @param int|null       $now Unix time.
+	 * @return array<string,mixed>|null Stored job.
+	 */
+	public static function finish_job( $job_id, $result, $now = null ) {
+		$job = get_option( self::JOB_OPTION );
+		if ( ! is_array( $job ) || (string) $job_id !== (string) $job['job_id'] ) {
+			return null;
+		}
+		$job['finished_at'] = null === $now ? time() : (int) $now;
+		if ( is_wp_error( $result ) ) {
+			$job['state']      = 'failed';
+			$job['error_code'] = (string) $result->get_error_code();
+			$job['message']    = (string) $result->get_error_message();
+			$job['result']     = array();
+		} else {
+			$job['state']  = 'done';
+			$job['result'] = array(
+				'created_at' => isset( $result['created_at'] ) ? (string) $result['created_at'] : '',
+				'bytes'      => isset( $result['bytes'] ) ? (int) $result['bytes'] : 0,
+				'includes'   => isset( $result['includes'] ) && is_array( $result['includes'] ) ? array_values( $result['includes'] ) : array(),
+			);
+		}
+		update_option( self::JOB_OPTION, $job, false );
+
+		return $job;
+	}
+
+	/**
+	 * @param string   $job_id Job id from the start response.
+	 * @param int|null $now Unix time.
 	 * @return array<string,mixed>|WP_Error
 	 */
-	public static function capture( $purpose ) {
+	public static function job_status( $job_id, $now = null ) {
+		$job_id = (string) $job_id;
+		if ( ! self::valid_reference( $job_id ) ) {
+			return new WP_Error( 'rw_snapshot_job_unknown', 'That snapshot job is not known on this website.', array( 'status' => 404 ) );
+		}
+		$job = self::current_job( null === $now ? time() : (int) $now );
+		if ( is_array( $job ) && $job_id === (string) $job['job_id'] ) {
+			return self::public_job( $job );
+		}
+
+		$stored = get_option( 'rw_connector_snapshots', array() );
+		if ( is_array( $stored ) && isset( $stored[ $job_id ] ) && is_array( $stored[ $job_id ] ) ) {
+			return array(
+				'ok'         => true,
+				'job_id'     => $job_id,
+				'backup_ref' => $job_id,
+				'state'      => 'done',
+				'created_at' => isset( $stored[ $job_id ]['created_at'] ) ? (string) $stored[ $job_id ]['created_at'] : '',
+				'bytes'      => isset( $stored[ $job_id ]['bytes'] ) ? (int) $stored[ $job_id ]['bytes'] : 0,
+				'includes'   => isset( $stored[ $job_id ]['includes'] ) ? (array) $stored[ $job_id ]['includes'] : array(),
+				'location'   => 'onsite',
+			);
+		}
+
+		return new WP_Error( 'rw_snapshot_job_unknown', 'That snapshot job is not known on this website.', array( 'status' => 404 ) );
+	}
+
+	/**
+	 * Current job with stale jobs turned into honest failures.
+	 *
+	 * @param int $now Unix time.
+	 * @return array<string,mixed>|null
+	 */
+	public static function current_job( $now ) {
+		$job = get_option( self::JOB_OPTION );
+		if ( ! is_array( $job ) || empty( $job['job_id'] ) || empty( $job['state'] ) ) {
+			return null;
+		}
+
+		$stale = false;
+		if ( 'queued' === $job['state'] && (int) $now - (int) $job['queued_at'] > self::QUEUE_STALE ) {
+			$stale             = true;
+			$job['error_code'] = 'rw_snapshot_stalled';
+			$job['message']    = 'The snapshot did not start. Scheduled tasks (WP-Cron) may not be running on this website. Nothing was kept.';
+		} elseif ( 'running' === $job['state'] && (int) $now - (int) $job['started_at'] > self::RUN_STALE ) {
+			$stale             = true;
+			$job['error_code'] = 'rw_snapshot_stalled';
+			$job['message']    = 'The snapshot did not finish in time. Nothing was kept.';
+		}
+		if ( $stale ) {
+			$job['state']       = 'failed';
+			$job['finished_at'] = (int) $now;
+			update_option( self::JOB_OPTION, $job, false );
+			self::remove_partials( self::directory(), 0 );
+		}
+
+		return $job;
+	}
+
+	/**
+	 * @param array<string,mixed> $job Stored job.
+	 * @return array<string,mixed>
+	 */
+	public static function public_job( array $job ) {
+		$view = array(
+			'ok'         => 'failed' !== $job['state'],
+			'job_id'     => (string) $job['job_id'],
+			'backup_ref' => (string) $job['backup_ref'],
+			'state'      => (string) $job['state'],
+			'purpose'    => (string) $job['purpose'],
+			'queued_at'  => (int) $job['queued_at'],
+			'started_at' => (int) $job['started_at'],
+			'location'   => 'onsite',
+		);
+		if ( 'done' === $job['state'] && is_array( $job['result'] ) ) {
+			$view = array_merge( $view, $job['result'] );
+		}
+		if ( 'failed' === $job['state'] ) {
+			$view['error_code'] = (string) $job['error_code'];
+			$view['message']    = (string) $job['message'];
+		}
+
+		return $view;
+	}
+
+	/**
+	 * @return string Snapshot directory.
+	 */
+	public static function directory() {
+		$content = defined( 'WP_CONTENT_DIR' ) ? rtrim( WP_CONTENT_DIR, '/\\' ) : sys_get_temp_dir();
+		return $content . '/reactwoo-private/snapshots';
+	}
+
+	/**
+	 * Make a private folder: created and tightened to DIR_MODE.
+	 *
+	 * @param string $directory Folder.
+	 * @return bool
+	 */
+	public static function ensure_private_dir( $directory ) {
+		if ( ! is_dir( $directory ) && ! mkdir( $directory, self::DIR_MODE, true ) && ! is_dir( $directory ) ) {
+			return false;
+		}
+		chmod( $directory, self::DIR_MODE );
+
+		return true;
+	}
+
+	/**
+	 * Remove leftover partial files from an interrupted run.
+	 *
+	 * @param string $directory Snapshot folder.
+	 * @param int    $min_age Only remove files at least this many seconds old.
+	 * @return int Files removed.
+	 */
+	public static function remove_partials( $directory, $min_age = 0 ) {
+		$directory = rtrim( (string) $directory, '/\\' );
+		if ( ! is_dir( $directory ) ) {
+			return 0;
+		}
+		$removed = 0;
+		$found   = array_merge(
+			(array) glob( $directory . '/.partial-*.sql' ),
+			(array) glob( $directory . '/rwsnap_*.zip.partial*' )
+		);
+		foreach ( $found as $file ) {
+			if ( is_string( $file ) && is_file( $file ) && time() - (int) filemtime( $file ) >= (int) $min_age ) {
+				unlink( $file );
+				++$removed;
+			}
+		}
+
+		return $removed;
+	}
+
+	/**
+	 * @param string      $purpose customer|pre_update.
+	 * @param string|null $reference Backup reference from the job.
+	 * @return array<string,mixed>|WP_Error
+	 */
+	public static function capture( $purpose, $reference = null ) {
 		if ( ! defined( 'WP_CONTENT_DIR' ) || ! defined( 'WP_PLUGIN_DIR' ) ) {
 			return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved because the website paths are not available.', array( 'status' => 500 ) );
 		}
 		if ( function_exists( 'set_time_limit' ) ) {
-			set_time_limit( 180 );
+			set_time_limit( 900 );
 		}
 
-		$directory = rtrim( WP_CONTENT_DIR, '/\\' ) . '/reactwoo-private/snapshots';
-		if ( ! is_dir( $directory ) && ! mkdir( $directory, 0750, true ) && ! is_dir( $directory ) ) {
+		$directory = self::directory();
+		if ( ! self::ensure_private_dir( dirname( $directory ) ) || ! self::ensure_private_dir( $directory ) ) {
 			return new WP_Error( 'rw_snapshot_failed', 'The snapshot folder could not be created.', array( 'status' => 500 ) );
 		}
 		self::deny_web_access( dirname( $directory ) );
@@ -77,7 +371,9 @@ class RW_Connector_Snapshot {
 		$sql = $directory . '/.partial-' . $token . '.sql';
 
 		global $wpdb;
-		$exported = self::export_database( $wpdb, $sql, self::max_archive_bytes() );
+		// The size cap applies to the finished zip. This raw export ceiling only
+		// stops a runaway export from filling the disk.
+		$exported = self::export_database( $wpdb, $sql, self::max_export_bytes() );
 		if ( is_wp_error( $exported ) ) {
 			if ( is_file( $sql ) ) {
 				unlink( $sql );
@@ -86,6 +382,13 @@ class RW_Connector_Snapshot {
 		}
 
 		$themes = function_exists( 'get_theme_root' ) ? (string) get_theme_root() : rtrim( WP_CONTENT_DIR, '/\\' ) . '/themes';
+		$meta   = array(
+			'purpose'        => (string) $purpose,
+			'omitted_tables' => $exported['omitted'],
+		);
+		if ( null !== $reference && self::valid_reference( $reference ) ) {
+			$meta['backup_ref'] = (string) $reference;
+		}
 		$result = self::build_archive(
 			$directory,
 			array(
@@ -99,10 +402,7 @@ class RW_Connector_Snapshot {
 				),
 			),
 			$sql,
-			array(
-				'purpose'        => (string) $purpose,
-				'omitted_tables' => $exported['omitted'],
-			)
+			$meta
 		);
 		if ( is_file( $sql ) ) {
 			unlink( $sql );
@@ -159,7 +459,7 @@ class RW_Connector_Snapshot {
 		}
 
 		$directory = rtrim( (string) $directory, '/\\' );
-		if ( ! is_dir( $directory ) && ! mkdir( $directory, 0750, true ) && ! is_dir( $directory ) ) {
+		if ( ! self::ensure_private_dir( $directory ) ) {
 			return new WP_Error( 'rw_snapshot_failed', 'The snapshot folder could not be created.', array( 'status' => 500 ) );
 		}
 		self::deny_web_access( $directory );
@@ -218,13 +518,24 @@ class RW_Connector_Snapshot {
 		$zip->addFromString( 'manifest.json', (string) $encoded );
 		$zip->close();
 
+		clearstatcache( true, $partial );
 		$bytes = is_file( $partial ) ? (int) filesize( $partial ) : 0;
-		if ( $bytes < 1 || $bytes > $max_archive ) {
+		if ( $bytes < 1 ) {
+			self::remove_partials( $directory, 0 );
+			return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved because the archive could not be written. Nothing was kept.', array( 'status' => 500 ) );
+		}
+		if ( $bytes > $max_archive ) {
 			if ( is_file( $partial ) ) {
 				unlink( $partial );
 			}
-			return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved because it would be larger than the limit. Nothing was kept.', array( 'status' => 500 ) );
+			self::remove_partials( $directory, 0 );
+			return new WP_Error(
+				'rw_snapshot_too_large',
+				'The snapshot was not saved because the archive would be larger than the ' . self::format_mb( $max_archive ) . ' limit. Nothing was kept.',
+				array( 'status' => 500 )
+			);
 		}
+		chmod( $partial, self::ARCHIVE_MODE );
 		if ( is_file( $final ) ) {
 			unlink( $final );
 		}
@@ -235,6 +546,7 @@ class RW_Connector_Snapshot {
 			return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved.', array( 'status' => 500 ) );
 		}
 
+		chmod( $final, self::ARCHIVE_MODE );
 		self::prune( $directory, self::KEEP );
 		self::remember( $reference, $created, $bytes, $includes, (string) $manifest['purpose'] );
 
@@ -268,6 +580,7 @@ class RW_Connector_Snapshot {
 		if ( false === $handle ) {
 			return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved because the database export could not be written.', array( 'status' => 500 ) );
 		}
+		chmod( $destination, self::ARCHIVE_MODE );
 
 		fwrite( $handle, "SET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\n" );
 		$omitted = array();
@@ -319,7 +632,7 @@ class RW_Connector_Snapshot {
 				$written = ftell( $handle );
 				if ( false !== $written && $written > $max_bytes ) {
 					fclose( $handle );
-					return new WP_Error( 'rw_snapshot_failed', 'The snapshot was not saved because it would be larger than the limit. Nothing was kept.', array( 'status' => 500 ) );
+					return new WP_Error( 'rw_snapshot_too_large', 'The snapshot was not saved because the database export passed the ' . self::format_mb( $max_bytes ) . ' safety limit. Nothing was kept.', array( 'status' => 500 ) );
 				}
 				if ( count( $rows ) < 100 ) {
 					break;
@@ -340,7 +653,15 @@ class RW_Connector_Snapshot {
 	 */
 	public static function prune( $directory, $keep ) {
 		$files = glob( rtrim( (string) $directory, '/\\' ) . '/rwsnap_*.zip' );
-		if ( ! is_array( $files ) || count( $files ) <= (int) $keep ) {
+		if ( ! is_array( $files ) ) {
+			return;
+		}
+		foreach ( $files as $file ) {
+			if ( is_file( $file ) ) {
+				chmod( $file, self::ARCHIVE_MODE );
+			}
+		}
+		if ( count( $files ) <= (int) $keep ) {
 			return;
 		}
 		usort(
@@ -379,6 +700,11 @@ class RW_Connector_Snapshot {
 		$index = $directory . '/index.php';
 		if ( ! is_file( $index ) ) {
 			file_put_contents( $index, "<?php\n// Silence is golden.\n" );
+		}
+		foreach ( array( $htaccess, $web_config, $index ) as $file ) {
+			if ( is_file( $file ) ) {
+				chmod( $file, self::FILE_MODE );
+			}
 		}
 	}
 
@@ -564,6 +890,28 @@ class RW_Connector_Snapshot {
 		}
 
 		return $limit > 0 ? $limit : self::MAX_ARCHIVE_BYTES;
+	}
+
+	/**
+	 * Disk-safety ceiling for the uncompressed database export.
+	 *
+	 * @return int
+	 */
+	private static function max_export_bytes() {
+		$limit = self::MAX_EXPORT_BYTES;
+		if ( function_exists( 'apply_filters' ) ) {
+			$limit = (int) apply_filters( 'rw_connector_snapshot_max_export_bytes', $limit );
+		}
+
+		return $limit > 0 ? $limit : self::MAX_EXPORT_BYTES;
+	}
+
+	/**
+	 * @param int $bytes Bytes.
+	 * @return string e.g. "256 MB".
+	 */
+	public static function format_mb( $bytes ) {
+		return (string) (int) round( (int) $bytes / 1048576 ) . ' MB';
 	}
 
 	/**

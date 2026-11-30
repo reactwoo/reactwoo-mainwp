@@ -10,7 +10,7 @@ Customer maintenance account, support minutes, and the website each plan or pack
 == Changelog ==
 
 = 0.5.14 =
-* Request backup now saves an on-site snapshot through the connector (needs connector 0.5.16) and keeps the latest `backup_ref` for the site. MainWP 6.4.1 has no REST route that starts a backup.
+* Request backup now starts an on-site snapshot through the connector (needs connector 0.5.16) and returns straight away. The portal checks progress every minute through WP-Cron, and the Request backup card shows whether the snapshot is in progress, saved (with its reference) or failed, and when the portal stopped waiting. MainWP 6.4.1 has no REST route that starts a backup.
 * Security scan now starts Wordfence on the website through the connector. If Wordfence is not active the action card says a scan was not started.
 * Run pending updates says the work has started, not that it has finished.
 * Connector calls try `index.php?rest_route=` first, then `/wp-json/`. An older connector without the route gets a clear "update the connector" message.

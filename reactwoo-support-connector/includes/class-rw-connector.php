@@ -11,6 +11,7 @@ class RW_Connector {
 
 	public static function register() {
 		self::load_dependencies();
+		RW_Connector_Snapshot::register_hooks();
 		RW_Connector_Updater::init();
 		RW_Whitelabel::register();
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );

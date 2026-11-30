@@ -11,6 +11,7 @@ class RW_Connector {
 
 	public static function register() {
 		self::load_dependencies();
+		RW_Connector_Snapshot::register_hooks();
 		RW_Connector_Updater::init();
 		RW_Whitelabel::register();
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
@@ -31,11 +32,15 @@ class RW_Connector {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-whitelabel.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-bootstrap.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-updater.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-security-scan.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-snapshot.php';
 	}
 
 	public static function register_routes() {
 		RW_Connector_Bootstrap::register_routes();
 		RW_Component_Installer::register_routes();
+		RW_Connector_Security_Scan::register_routes();
+		RW_Connector_Snapshot::register_routes();
 
 		register_rest_route(
 			'reactwoo-connector/v1',

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.13
+Stable tag: 0.5.14
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,15 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.14 =
+* Run pending updates no longer shows a false failure when the maintenance hub is slow. A timeout is treated as started, and the portal checks the hub's pending update counts every minute (up to 20 minutes) and shows the confirmed result on the card.
+* A snapshot job the website has no record of is described as such, rather than blamed on the maintenance hub.
+* Request backup now starts an on-site snapshot through the connector (needs connector 0.5.16) and returns straight away. The portal checks progress every minute through WP-Cron, and the Request backup card shows whether the snapshot is in progress, saved (with its reference) or failed, and when the portal stopped waiting. MainWP 6.4.1 has no REST route that starts a backup.
+* Security scan now starts Wordfence on the website through the connector. If Wordfence is not active the action card says a scan was not started.
+* Run pending updates says the work has started, not that it has finished.
+* Connector calls try `index.php?rest_route=` first, then `/wp-json/`. An older connector without the route gets a clear "update the connector" message.
+* Specific hub errors are shown on the action card. Rate limit messages are unchanged. Ported from PR #13.
 
 = 0.5.13 =
 * Fix: heartbeats from connectors up to 0.5.12, which signed the /wp-json URL path, are accepted again, including on a subdirectory portal. They still need a valid signature from the site's secret and cannot be replayed. Ported from PR #13.

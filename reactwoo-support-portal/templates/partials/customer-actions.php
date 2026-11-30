@@ -19,7 +19,7 @@ $paused = ( 'suspended' === $status );
 ?>
 <section class="rw-maint-actions-band" id="rw-maint-actions" aria-labelledby="rw-maint-actions-title">
 	<h2 id="rw-maint-actions-title">Site actions</h2>
-	<p class="rw-maint-panel-copy">Request a check, sync, backup or update for this website. Each action needs confirmation and is rate-limited.</p>
+	<p class="rw-maint-panel-copy">Request a check, sync, snapshot or update for this website. Each action needs confirmation and is rate-limited.</p>
 
 	<div class="rw-maint-action-categories">
 		<section class="rw-maint-action-cat rw-maint-action-cat--protect" aria-labelledby="rw-maint-cat-protect">
@@ -32,8 +32,12 @@ $paused = ( 'suspended' === $status );
 						</span>
 						<h4>Request backup</h4>
 					</div>
-					<p class="rw-maint-panel-copy">Queue a full site backup.</p>
-					<?php RW_Portal_Customer_Actions::render_action_form( $site, 'request_backup', 'Request backup', 'I confirm I want a backup of this site.', 'rw-maint-button' ); ?>
+					<p class="rw-maint-panel-copy">Save a snapshot of the plugins, themes and database on this website.</p>
+					<?php $rw_backup_status = RW_Portal_Customer_Actions::backup_status_text( (int) $site->id ); ?>
+					<?php if ( '' !== $rw_backup_status ) : ?>
+						<p class="rw-maint-panel-copy rw-maint-backup-status" role="status"><?php echo esc_html( $rw_backup_status ); ?></p>
+					<?php endif; ?>
+					<?php RW_Portal_Customer_Actions::render_action_form( $site, 'request_backup', 'Request backup', 'I confirm I want a snapshot of this website\'s plugins, themes and database.', 'rw-maint-button' ); ?>
 				</article>
 				<article class="rw-maint-panel rw-maint-action-card rw-maint-action-card--primary">
 					<div class="rw-maint-action-card__head">
@@ -59,6 +63,10 @@ $paused = ( 'suspended' === $status );
 						<h4>Run pending updates</h4>
 					</div>
 					<p class="rw-maint-panel-copy">Approve and run WordPress, plugin and theme updates that are waiting.</p>
+					<?php $rw_updates_status = RW_Portal_Customer_Actions::updates_status_text( (int) $site->id ); ?>
+					<?php if ( '' !== $rw_updates_status ) : ?>
+						<p class="rw-maint-panel-copy rw-maint-updates-status" role="status"><?php echo esc_html( $rw_updates_status ); ?></p>
+					<?php endif; ?>
 					<?php RW_Portal_Customer_Actions::render_action_form( $site, 'run_updates', 'Run pending updates', 'I understand updates will be applied to this site now.', 'rw-maint-button' ); ?>
 				</article>
 				<article class="rw-maint-panel rw-maint-action-card">

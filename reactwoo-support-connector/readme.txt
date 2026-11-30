@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.15
+Stable tag: 0.5.16
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,11 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.16 =
+* New: signed `POST /reactwoo-connector/v2/snapshot` saves an on-site snapshot of plugins, themes and the database and returns a `backup_ref`. The archive is written under `wp-content/reactwoo-private/snapshots/`, denied to Apache by `.htaccess`, capped at 256 MB, and old snapshots are pruned. Uploads, large cache tables and Wordfence traffic tables are left out and named in the manifest. It is a rollback point on the same server, not an offsite copy.
+* New: signed `POST /reactwoo-connector/v2/security-scan` starts a Wordfence scan. When Wordfence is not active the call fails and says a scan was not started. A scan that is already running is reported as such.
+* Both routes need the site's HMAC signature. Ported from PR #13.
 
 = 0.5.15 =
 * Security: request nonces are claimed with one atomic database insert instead of a transient, so a signed request cannot be replayed after a cache flush or by two simultaneous copies. Expired nonces are pruned automatically.

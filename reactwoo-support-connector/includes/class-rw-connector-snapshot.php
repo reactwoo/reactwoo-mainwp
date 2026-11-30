@@ -140,7 +140,9 @@ class RW_Connector_Snapshot {
 		if ( function_exists( 'wp_schedule_single_event' ) ) {
 			wp_schedule_single_event( $now, self::RUN_HOOK, array( $reference ) );
 		}
-		if ( function_exists( 'spawn_cron' ) ) {
+		// spawn_cron() ignores DISABLE_WP_CRON. When a host runs WP-Cron from a
+		// system cron job, leave the work to it: a CLI run has no web time limit.
+		if ( function_exists( 'spawn_cron' ) && ! ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON ) ) {
 			spawn_cron();
 		}
 

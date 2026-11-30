@@ -3831,6 +3831,8 @@ rw_test(
 		&& $started['job_id'] === $started['backup_ref']
 		&& 1 === count( $GLOBALS['rw_scheduled'] )
 		&& RW_Connector_Snapshot::RUN_HOOK === $sched['hook'] && array( $started['job_id'] ) === $sched['args']
+		&& ! empty( $GLOBALS['rw_spawned'] )
+		&& false !== strpos( file_get_contents( __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-snapshot.php' ), "! ( defined( 'DISABLE_WP_CRON' ) && DISABLE_WP_CRON )" )
 );
 rw_test(
 	'a second request while one is queued returns the same job without queueing another',

@@ -3643,7 +3643,7 @@ rw_test(
 	false !== strpos( $backup_message, 'rwsnap_20261109T120000Z_abcd1234' )
 		&& false !== strpos( $scan_message, 'has been started' )
 		&& false !== strpos( $scan_running, 'already running' )
-		&& false !== strpos( $update_message, 'Completion has not been confirmed' )
+		&& false !== strpos( $update_message, 'when the hub confirms it' ) && false === stripos( $update_message, 'finished' )
 		&& 'You can run this action up to 3 times every 15 minutes for this site. Try again shortly.' === RW_Portal_Customer_Actions::rate_limit_message()
 		&& false === strpos( $customer_copy, "\u{2014}" )
 		&& false !== strpos( file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-customer-actions.php' ), 'set_card_notice' )
@@ -3922,6 +3922,74 @@ rw_test(
 		&& false !== strpos( $unknown_text, 'could not confirm' )
 		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
 		&& false === strpos( $all_copy, "\u{2014}" )
+);
+
+// --- Fix cycle 2: Run pending updates is confirmed by polling the hub ---
+$GLOBALS['rw_scheduled'] = array();
+delete_option( 'rw_portal_updates_job_31' );
+RW_Sites::$sites[] = (object) array( 'id' => 31, 'user_id' => 7, 'subscription_id' => 4, 'site_url' => 'https://example.test/' );
+$u_now     = 1764493200;
+$u_timeout = new WP_Error( 'rw_maint_request_failed', 'cURL error 28: Operation timed out after 20001 milliseconds with 0 bytes received' );
+rw_test(
+	'only a transport timeout counts as a slow hub, not a refusal',
+	RW_Portal_Customer_Actions::is_timeout_error( $u_timeout )
+		&& ! RW_Portal_Customer_Actions::is_timeout_error( new WP_Error( 'rw_maint_bad_response', 'Site not found.' ) )
+		&& ! RW_Portal_Customer_Actions::is_timeout_error( new WP_Error( 'rw_maint_request_failed', 'Could not resolve host' ) )
+		&& ! RW_Portal_Customer_Actions::is_timeout_error( array( 'ok' => true ) )
+);
+$u_slow_msg = RW_Portal_Customer_Actions::outcome_message( 'run_updates', array( 'unconfirmed' => true ) );
+RW_Portal_Customer_Actions::record_updates_start( 31, true, $u_now );
+$u_poll    = end( $GLOBALS['rw_scheduled'] );
+$u_running = RW_Portal_Customer_Actions::updates_status_text( 31 );
+rw_test(
+	'a slow hub is reported as started and checked later, not as a failure',
+	false !== strpos( $u_slow_msg, 'still working' ) && false === stripos( $u_slow_msg, 'fail' )
+		&& RW_Portal_Customer_Actions::updates_job_in_progress( 31 )
+		&& RW_Portal_Customer_Actions::UPDATES_POLL_HOOK === $u_poll['hook'] && array( 31 ) === $u_poll['args'] && $u_now + 60 === $u_poll['time']
+		&& false !== strpos( $u_running, 'Updates requested' ) && false !== strpos( $u_running, 'when the hub confirms it' )
+);
+$u_hub_busy = array( 'plugins' => array( 'pending_count' => 3 ), 'themes' => array( 'pending_count' => 0 ) );
+$u_hub_done = array( 'plugins' => array( 'pending_count' => 0 ), 'themes' => array( 'pending_count' => 0 ) );
+RW_Portal_Customer_Actions::apply_updates_status( 31, $u_hub_busy, $u_now + 60 );
+$u_still = RW_Portal_Customer_Actions::updates_job_in_progress( 31 ) && 2 === count( $GLOBALS['rw_scheduled'] );
+set_transient( 'rw_maint_status_31_4', array( 'portal_site_id' => 31 ) );
+RW_Portal_Customer_Actions::apply_updates_status( 31, $u_hub_done, $u_now + 120 );
+$u_done = RW_Portal_Customer_Actions::updates_status_text( 31 );
+rw_test(
+	'updates are confirmed only when the hub shows nothing pending',
+	$u_still && ! RW_Portal_Customer_Actions::updates_job_in_progress( 31 )
+		&& 2 === count( $GLOBALS['rw_scheduled'] )
+		&& false !== strpos( $u_done, 'have finished' )
+		&& ( ! class_exists( 'RW_Portal_Maintenance_Status' ) || false === get_transient( 'rw_maint_status_31_4' ) )
+		&& 3 === RW_Portal_Customer_Actions::pending_update_count( $u_hub_busy )
+		&& null === RW_Portal_Customer_Actions::pending_update_count( array( 'plugins' => array( 'pending_count' => null ) ) )
+		&& null === RW_Portal_Customer_Actions::pending_update_count( new WP_Error( 'x', 'y' ) )
+);
+RW_Portal_Customer_Actions::record_updates_start( 31, false, $u_now + 900 );
+for ( $i = 0; $i < RW_Portal_Customer_Actions::UPDATES_POLL_MAX; $i++ ) {
+	RW_Portal_Customer_Actions::apply_updates_status( 31, array( 'plugins' => array( 'pending_count' => 2 ), 'themes' => array( 'pending_count' => 0 ) ), $u_now + 960 + $i * 60 );
+}
+$u_partial = RW_Portal_Customer_Actions::updates_status_text( 31 );
+RW_Portal_Customer_Actions::record_updates_start( 31, true, $u_now + 3000 );
+for ( $i = 0; $i < RW_Portal_Customer_Actions::UPDATES_POLL_MAX; $i++ ) {
+	RW_Portal_Customer_Actions::apply_updates_status( 31, new WP_Error( 'rw_maint_request_failed', 'down' ), $u_now + 3060 + $i * 60 );
+}
+$u_unknown = RW_Portal_Customer_Actions::updates_status_text( 31 );
+$u_fe      = new ReflectionMethod( 'RW_Portal_Customer_Actions', 'friendly_error' );
+$u_fe->setAccessible( true );
+$u_job_unknown = $u_fe->invoke( null, new WP_Error( 'rw_snapshot_job_unknown', 'Unknown job.', array( 'status' => 404 ) ) );
+$u_busy_copy   = 'Updates are already running on this website. The result appears on this card when the hub confirms it.';
+$u_all         = $u_slow_msg . $u_running . $u_done . $u_partial . $u_unknown . $u_job_unknown;
+$u_source      = file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-customer-actions.php' );
+rw_test(
+	'leftover updates and give-ups are honest, and an unknown snapshot job is not blamed on the hub',
+	false !== strpos( $u_partial, '2 updates were still waiting' )
+		&& false !== strpos( $u_unknown, 'could not confirm' )
+		&& ! RW_Portal_Customer_Actions::updates_job_in_progress( 31 )
+		&& false !== strpos( $u_job_unknown, 'no record of that snapshot' ) && false === stripos( $u_job_unknown, 'maintenance hub' )
+		&& false !== strpos( $u_source, $u_busy_copy )
+		&& false !== strpos( file_get_contents( __DIR__ . '/../reactwoo-support-portal/templates/partials/customer-actions.php' ), 'updates_status_text' )
+		&& false === strpos( $u_all . $u_busy_copy, "\u{2014}" )
 );
 
 if ( $failures > 0 ) {

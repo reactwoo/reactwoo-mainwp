@@ -63,6 +63,10 @@ $paused = ( 'suspended' === $status );
 						<h4>Run pending updates</h4>
 					</div>
 					<p class="rw-maint-panel-copy">Approve and run WordPress, plugin and theme updates that are waiting.</p>
+					<?php $rw_updates_status = RW_Portal_Customer_Actions::updates_status_text( (int) $site->id ); ?>
+					<?php if ( '' !== $rw_updates_status ) : ?>
+						<p class="rw-maint-panel-copy rw-maint-updates-status" role="status"><?php echo esc_html( $rw_updates_status ); ?></p>
+					<?php endif; ?>
 					<?php RW_Portal_Customer_Actions::render_action_form( $site, 'run_updates', 'Run pending updates', 'I understand updates will be applied to this site now.', 'rw-maint-button' ); ?>
 				</article>
 				<article class="rw-maint-panel rw-maint-action-card">

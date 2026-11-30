@@ -10,6 +10,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 == Changelog ==
 
 = 0.5.14 =
+* Run pending updates no longer shows a false failure when the maintenance hub is slow. A timeout is treated as started, and the portal checks the hub's pending update counts every minute (up to 20 minutes) and shows the confirmed result on the card.
+* A snapshot job the website has no record of is described as such, rather than blamed on the maintenance hub.
 * Request backup now starts an on-site snapshot through the connector (needs connector 0.5.16) and returns straight away. The portal checks progress every minute through WP-Cron, and the Request backup card shows whether the snapshot is in progress, saved (with its reference) or failed, and when the portal stopped waiting. MainWP 6.4.1 has no REST route that starts a backup.
 * Security scan now starts Wordfence on the website through the connector. If Wordfence is not active the action card says a scan was not started.
 * Run pending updates says the work has started, not that it has finished.

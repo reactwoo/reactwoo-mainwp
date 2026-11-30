@@ -51,6 +51,7 @@ class RW_Portal_Customer_Actions {
 	public static function register() {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_download_report' ), 4 );
 		add_action( self::POLL_HOOK, array( __CLASS__, 'poll_backup_job' ), 10, 1 );
+		add_action( self::UPDATES_POLL_HOOK, array( __CLASS__, 'poll_updates_job' ), 10, 1 );
 	}
 
 	/** WP-Cron hook that checks a queued snapshot on the website. */
@@ -61,6 +62,15 @@ class RW_Portal_Customer_Actions {
 
 	/** Checks before the portal stops waiting (about 40 minutes). */
 	const POLL_MAX = 40;
+
+	/** WP-Cron hook that checks whether a Run pending updates request finished. */
+	const UPDATES_POLL_HOOK = 'rw_portal_updates_poll';
+
+	/** Seconds between update progress checks. */
+	const UPDATES_POLL_INTERVAL = 60;
+
+	/** Checks before the portal stops waiting for updates (about 20 minutes). */
+	const UPDATES_POLL_MAX = 20;
 
 	/**
 	 * Handle a dashboard POST action after nonce + login checks in RW_Portal_Account.
@@ -102,6 +112,16 @@ class RW_Portal_Customer_Actions {
 			return true;
 		}
 
+		if ( 'run_updates' === $action && self::updates_job_in_progress( (int) $site->id ) ) {
+			self::set_card_notice(
+				$user_id,
+				$action,
+				'info',
+				'Updates are already running on this website. The result appears on this card when the hub confirms it.'
+			);
+			return true;
+		}
+
 		$rate = self::check_rate_limit( $user_id, (int) $site->id, $action );
 		if ( is_wp_error( $rate ) ) {
 			self::set_card_notice(
@@ -123,6 +143,13 @@ class RW_Portal_Customer_Actions {
 		} else {
 			$bridge = self::BRIDGE_ACTIONS[ $action ];
 			$result = RW_Maint_Client::update_site_status( $site, $bridge );
+		}
+		$unconfirmed = false;
+		if ( 'run_updates' === $action && self::is_timeout_error( $result ) ) {
+			// A slow hub keeps working after the portal stops waiting, so this
+			// is treated as started and confirmed later by polling the hub.
+			$unconfirmed = true;
+			$result      = array( 'unconfirmed' => true );
 		}
 		if ( is_wp_error( $result ) ) {
 			$code = $result->get_error_code();
@@ -150,6 +177,9 @@ class RW_Portal_Customer_Actions {
 		if ( 'request_backup' === $action ) {
 			self::record_backup_start( (int) $site->id, is_array( $result ) ? $result : array() );
 		}
+		if ( 'run_updates' === $action ) {
+			self::record_updates_start( (int) $site->id, $unconfirmed );
+		}
 
 		$timestamp = current_time( 'mysql', true );
 		if ( 'check_site' === $action ) {
@@ -172,7 +202,8 @@ class RW_Portal_Customer_Actions {
 		);
 
 		$outcome = is_array( $result ) ? $result : array();
-		$started = 'request_backup' === $action && isset( $outcome['state'] ) && in_array( $outcome['state'], array( 'queued', 'running' ), true );
+		$started = ( 'request_backup' === $action && isset( $outcome['state'] ) && in_array( $outcome['state'], array( 'queued', 'running' ), true ) )
+			|| 'run_updates' === $action;
 		self::set_status_notice(
 			$user_id,
 			$started ? 'info' : 'success',
@@ -435,6 +466,179 @@ class RW_Portal_Customer_Actions {
 	}
 
 	/**
+	 * A transport timeout, as opposed to a refusal from the hub.
+	 *
+	 * @param mixed $result Client result.
+	 * @return bool
+	 */
+	public static function is_timeout_error( $result ) {
+		if ( ! is_wp_error( $result ) || 'rw_maint_request_failed' !== $result->get_error_code() ) {
+			return false;
+		}
+		$message = (string) $result->get_error_message();
+
+		return false !== stripos( $message, 'timed out' ) || false !== stripos( $message, 'cURL error 28' ) || false !== stripos( $message, 'timeout' );
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @return string Option holding the site's update request.
+	 */
+	public static function updates_job_option( $site_id ) {
+		return 'rw_portal_updates_job_' . (int) $site_id;
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @return bool
+	 */
+	public static function updates_job_in_progress( $site_id ) {
+		$job = get_option( self::updates_job_option( $site_id ) );
+		return is_array( $job ) && isset( $job['state'] ) && 'running' === $job['state'];
+	}
+
+	/**
+	 * Remember that updates were requested and schedule checks against the hub.
+	 *
+	 * @param int      $site_id Portal site id.
+	 * @param bool     $unconfirmed True when the hub did not answer in time.
+	 * @param int|null $now Unix time.
+	 * @return array<string,mixed>
+	 */
+	public static function record_updates_start( $site_id, $unconfirmed = false, $now = null ) {
+		$now = null === $now ? time() : (int) $now;
+		$job = array(
+			'state'       => 'running',
+			'unconfirmed' => (bool) $unconfirmed,
+			'started_at'  => $now,
+			'checked_at'  => $now,
+			'attempts'    => 0,
+			'pending'     => null,
+		);
+		update_option( self::updates_job_option( $site_id ), $job, false );
+		self::schedule_updates_poll( $site_id, $now );
+
+		return $job;
+	}
+
+	/**
+	 * @param int $site_id Portal site id.
+	 * @param int $now Unix time.
+	 * @return void
+	 */
+	private static function schedule_updates_poll( $site_id, $now ) {
+		if ( function_exists( 'wp_schedule_single_event' ) ) {
+			wp_schedule_single_event( (int) $now + self::UPDATES_POLL_INTERVAL, self::UPDATES_POLL_HOOK, array( (int) $site_id ) );
+		}
+	}
+
+	/**
+	 * WP-Cron: read the hub's pending update counts for the site.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return void
+	 */
+	public static function poll_updates_job( $site_id ) {
+		$site_id = (int) $site_id;
+		if ( ! self::updates_job_in_progress( $site_id ) ) {
+			return;
+		}
+		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( $site_id ) : null;
+		if ( ! $site ) {
+			self::apply_updates_status( $site_id, new WP_Error( 'rw_maint_missing_site', 'Managed site is required.' ) );
+			return;
+		}
+		self::apply_updates_status( $site_id, RW_Maint_Client::fetch_site_status( $site ) );
+	}
+
+	/**
+	 * Pending plugin and theme updates in a hub status body, or null when unknown.
+	 *
+	 * @param mixed $status Hub status body.
+	 * @return int|null
+	 */
+	public static function pending_update_count( $status ) {
+		if ( ! is_array( $status ) ) {
+			return null;
+		}
+		$total = 0;
+		$known = false;
+		foreach ( array( 'plugins', 'themes' ) as $kind ) {
+			if ( isset( $status[ $kind ] ) && is_array( $status[ $kind ] ) && isset( $status[ $kind ]['pending_count'] ) && null !== $status[ $kind ]['pending_count'] ) {
+				$total += (int) $status[ $kind ]['pending_count'];
+				$known  = true;
+			}
+		}
+
+		return $known ? $total : null;
+	}
+
+	/**
+	 * Apply one hub answer. Updates are confirmed when nothing is left pending.
+	 *
+	 * @param int            $site_id Portal site id.
+	 * @param array|WP_Error $status Hub status body or error.
+	 * @param int|null       $now Unix time.
+	 * @return array<string,mixed>|null Stored job.
+	 */
+	public static function apply_updates_status( $site_id, $status, $now = null ) {
+		$now = null === $now ? time() : (int) $now;
+		$job = get_option( self::updates_job_option( $site_id ) );
+		if ( ! is_array( $job ) || ! isset( $job['state'] ) || 'running' !== $job['state'] ) {
+			return null;
+		}
+		$job['checked_at'] = $now;
+		$job['attempts']   = isset( $job['attempts'] ) ? (int) $job['attempts'] + 1 : 1;
+
+		$pending = self::pending_update_count( $status );
+		if ( null !== $pending ) {
+			$job['pending'] = $pending;
+		}
+		if ( 0 === $pending ) {
+			$job['state'] = 'done';
+		} elseif ( $job['attempts'] >= self::UPDATES_POLL_MAX ) {
+			$job['state'] = null === $job['pending'] ? 'unknown' : 'partial';
+		} else {
+			self::schedule_updates_poll( $site_id, $now );
+		}
+		update_option( self::updates_job_option( $site_id ), $job, false );
+		if ( 'running' !== $job['state'] && class_exists( 'RW_Portal_Maintenance_Status' ) && class_exists( 'RW_Sites' ) && function_exists( 'delete_transient' ) ) {
+			$site = RW_Sites::get_site( (int) $site_id );
+			if ( $site ) {
+				delete_transient( RW_Portal_Maintenance_Status::cache_key( $site ) );
+			}
+		}
+
+		return $job;
+	}
+
+	/**
+	 * Honest one-line status for the Run pending updates card.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return string Empty when there is nothing to show.
+	 */
+	public static function updates_status_text( $site_id ) {
+		$job = get_option( self::updates_job_option( $site_id ) );
+		if ( ! is_array( $job ) || empty( $job['state'] ) ) {
+			return '';
+		}
+		$started = self::format_card_time( (int) $job['started_at'] );
+		$checked = self::format_card_time( (int) $job['checked_at'] );
+		switch ( $job['state'] ) {
+			case 'running':
+				return 'Updates requested ' . $started . '. The maintenance hub can take several minutes. The result appears here when the hub confirms it.';
+			case 'done':
+				return 'Updates requested ' . $started . ' have finished. Nothing was waiting to update when the hub was checked at ' . $checked . '.';
+			case 'partial':
+				$count = (int) $job['pending'];
+				return 'Updates requested ' . $started . ' were started, but ' . $count . ' ' . ( 1 === $count ? 'update was' : 'updates were' ) . ' still waiting at ' . $checked . '. Some may need attention. Contact support if this does not clear after the next sync.';
+			default:
+				return 'We could not confirm whether the updates requested ' . $started . ' finished. Check the update summary above, or contact support.';
+		}
+	}
+
+	/**
 	 * Parse and persist multiple report recipient emails.
 	 *
 	 * @param int $user_id Current user.
@@ -604,6 +808,9 @@ class RW_Portal_Customer_Actions {
 		if ( in_array( $code, $direct, true ) ) {
 			return self::safe_customer_message( $error->get_error_message() );
 		}
+		if ( 'rw_snapshot_job_unknown' === $code ) {
+			return 'This website has no record of that snapshot. It may have been cleared. You can request a new snapshot.';
+		}
 		if ( 'rw_maint_bad_response' === $code ) {
 			$message = self::safe_customer_message( $error->get_error_message() );
 			if ( 'Maintenance hub responded with an error.' !== $message && 'The action failed.' !== $message ) {
@@ -669,12 +876,15 @@ class RW_Portal_Customer_Actions {
 		if ( 'security_scan' === $action ) {
 			return 'A Wordfence security scan has been started on this website. Results appear when the scan finishes.';
 		}
+		if ( 'run_updates' === $action && ! empty( $result['unconfirmed'] ) ) {
+			return 'Pending updates were sent to the maintenance hub, which is still working on them. The result appears on the Run pending updates card when the hub confirms it.';
+		}
 		if ( 'run_updates' === $action ) {
 			$ref = isset( $result['backup_ref'] ) ? sanitize_text_field( (string) $result['backup_ref'] ) : '';
 			if ( '' !== $ref ) {
 				return 'A snapshot was saved (' . $ref . ') and pending updates have been started. Completion has not been confirmed.';
 			}
-			return 'Pending updates have been started on the maintenance hub. Completion has not been confirmed.';
+			return 'Pending updates have been started on the maintenance hub. The result appears on the Run pending updates card when the hub confirms it.';
 		}
 
 		$messages = array(

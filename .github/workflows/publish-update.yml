@@ -54,27 +54,48 @@ jobs:
 
           # The catalog version is the connector plugin header. A git tag is not a version.
           # urllib's default User-Agent is rejected with HTTP 403 before the API sees the request.
-          HTTP_CODE="$(
-            curl --http1.1 -sS \
-              --retry 3 \
-              --retry-delay 2 \
-              --retry-all-errors \
-              --max-time 30 \
-              -A "ReactWoo-GitHub-Actions-catalog-check/1.0" \
-              -H "Content-Type: application/json" \
-              -H "Accept: application/json" \
-              -D "${RUNNER_TEMP}/catalog-check-headers.txt" \
-              -o "${RUNNER_TEMP}/catalog-check-body.json" \
-              -w "%{http_code}" \
-              -X POST \
-              --data-binary @- \
-              "https://api.reactwoo.com/api/v5/updates/check" <<'JSON'
+          # Log the runner egress IP (no secrets) so it can be given to the host for an allowlist request.
+          EGRESS_IP="$(curl --http1.1 -sS --max-time 10 https://api.ipify.org 2>/dev/null || curl --http1.1 -sS --max-time 10 https://ifconfig.me/ip 2>/dev/null || true)"
+          echo "Runner egress IP: ${EGRESS_IP:-unknown}"
+
+          # The host intermittently answers 403 (openresty) to this read-only check.
+          # Retry only this check: 4 attempts, 45 seconds apart, then fail as before.
+          # Publish and upload steps below are never retried.
+          cat > "${RUNNER_TEMP}/catalog-check-request.json" <<'JSON'
           {"slug": "reactwoo-support-connector", "current_version": "0.0.0", "channel": "${{ github.event.inputs.channel || 'stable' }}", "site_host": "github-actions"}
           JSON
-          )"
+          HTTP_CODE="000"
+          for ATTEMPT in 1 2 3 4; do
+            HTTP_CODE="$(
+              curl --http1.1 -sS --fail-with-body \
+                --max-time 30 \
+                -A "ReactWoo-GitHub-Actions-catalog-check/1.0" \
+                -H "Content-Type: application/json" \
+                -H "Accept: application/json" \
+                -D "${RUNNER_TEMP}/catalog-check-headers.txt" \
+                -o "${RUNNER_TEMP}/catalog-check-body.json" \
+                -w "%{http_code}" \
+                -X POST \
+                --data-binary @"${RUNNER_TEMP}/catalog-check-request.json" \
+                "https://api.reactwoo.com/api/v5/updates/check" || true
+            )"
+            if [[ "${HTTP_CODE}" == "200" ]]; then
+              break
+            fi
+            echo "Catalog check attempt ${ATTEMPT}/4 returned HTTP ${HTTP_CODE}"
+            cat "${RUNNER_TEMP}/catalog-check-headers.txt" 2>/dev/null || true
+            head -c 2000 "${RUNNER_TEMP}/catalog-check-body.json" 2>/dev/null || true
+            echo
+            case "${HTTP_CODE}" in
+              000|403|408|429|5??) ;;
+              *) break ;;
+            esac
+            if [[ "${ATTEMPT}" -lt 4 ]]; then
+              sleep 45
+            fi
+          done
           if [[ "${HTTP_CODE}" != "200" ]]; then
             echo "Catalog check returned HTTP ${HTTP_CODE}"
-            cat "${RUNNER_TEMP}/catalog-check-headers.txt"
             exit 1
           fi
 

@@ -222,6 +222,10 @@ class RW_Maint_Settings {
 		<div class="wrap">
 			<style>.rw-maint-tooltip { cursor: help; }</style>
 			<h1><?php echo esc_html( RW_MAINT_MENU_NAME ); ?> Settings</h1>
+			<div class="notice notice-info">
+				<p>Customer updates start only after a fresh snapshot of plugins, themes and the database is saved on the customer website. Media uploads are left out on purpose. The snapshot stays on the customer website: if that server is destroyed or compromised, the snapshot is lost with it. There is no off-site copy.</p>
+				<p>A snapshot counts as fresh for 30 minutes by default. Change it with the option <code>rw_maint_snapshot_fresh_seconds</code> (seconds). This screen does not change the hub's own automatic updates; the <code>hub_auto_updates_unprotected</code> audit event records each site that still has them on without a fresh snapshot.</p>
+			</div>
 			<form method="post" action="options.php">
 				<?php
 				settings_fields( 'rw_maint_settings' );

@@ -102,7 +102,7 @@ class RW_Portal_Customer_Actions {
 			return true;
 		}
 
-		if ( 'request_backup' === $action && self::backup_job_in_progress( (int) $site->id ) ) {
+		if ( ( 'request_backup' === $action || 'run_updates' === $action ) && self::backup_job_in_progress( (int) $site->id ) ) {
 			self::set_card_notice(
 				$user_id,
 				$action,
@@ -138,18 +138,13 @@ class RW_Portal_Customer_Actions {
 			return true;
 		}
 
-		if ( 'request_backup' === $action || 'security_scan' === $action ) {
+		if ( 'request_backup' === $action || 'security_scan' === $action || 'run_updates' === $action ) {
+			// Run updates starts with a pre-update snapshot; the hub is asked to
+			// update only once that snapshot is saved (see apply_backup_status).
 			$result = self::run_connector_action( $site, $action );
 		} else {
 			$bridge = self::BRIDGE_ACTIONS[ $action ];
 			$result = RW_Maint_Client::update_site_status( $site, $bridge );
-		}
-		$unconfirmed = false;
-		if ( 'run_updates' === $action && self::is_timeout_error( $result ) ) {
-			// A slow hub keeps working after the portal stops waiting, so this
-			// is treated as started and confirmed later by polling the hub.
-			$unconfirmed = true;
-			$result      = array( 'unconfirmed' => true );
 		}
 		if ( is_wp_error( $result ) ) {
 			$code = $result->get_error_code();
@@ -178,7 +173,7 @@ class RW_Portal_Customer_Actions {
 			self::record_backup_start( (int) $site->id, is_array( $result ) ? $result : array() );
 		}
 		if ( 'run_updates' === $action ) {
-			self::record_updates_start( (int) $site->id, $unconfirmed );
+			$result = self::start_protected_updates( (int) $site->id, is_array( $result ) ? $result : array() );
 		}
 
 		$timestamp = current_time( 'mysql', true );
@@ -204,10 +199,11 @@ class RW_Portal_Customer_Actions {
 		$outcome = is_array( $result ) ? $result : array();
 		$started = ( 'request_backup' === $action && isset( $outcome['state'] ) && in_array( $outcome['state'], array( 'queued', 'running' ), true ) )
 			|| 'run_updates' === $action;
+		$blocked = 'run_updates' === $action && ! empty( $outcome['blocked'] );
 		self::set_status_notice(
 			$user_id,
-			$started ? 'info' : 'success',
-			$started ? 'Started' : 'Done',
+			$blocked ? 'critical' : ( $started ? 'info' : 'success' ),
+			$blocked ? 'Updates not started' : ( $started ? 'Started' : 'Done' ),
 			self::outcome_message( $action, $outcome )
 		);
 		return true;
@@ -226,11 +222,11 @@ class RW_Portal_Customer_Actions {
 			return new WP_Error( 'rw_connector_secret_missing', 'This website has not finished enrolment, so the action could not run.', array( 'status' => 409 ) );
 		}
 
-		if ( 'request_backup' === $action ) {
+		if ( 'request_backup' === $action || 'run_updates' === $action ) {
 			// Connector 0.5.16 queues the snapshot and answers straight away.
 			$route   = '/reactwoo-connector/v2/snapshot';
 			$timeout = 30;
-			$body    = wp_json_encode( array( 'purpose' => 'customer' ) );
+			$body    = wp_json_encode( array( 'purpose' => 'run_updates' === $action ? 'pre_update' : 'customer' ) );
 		} else {
 			$route   = '/reactwoo-connector/v2/security-scan';
 			$timeout = 90;
@@ -307,7 +303,7 @@ class RW_Portal_Customer_Actions {
 	 * @param int|null            $now Unix time.
 	 * @return array<string,mixed>|null Stored job.
 	 */
-	public static function record_backup_start( $site_id, array $result, $now = null ) {
+	public static function record_backup_start( $site_id, array $result, $now = null, $then = '' ) {
 		$now   = null === $now ? time() : (int) $now;
 		$state = isset( $result['state'] ) ? sanitize_key( (string) $result['state'] ) : '';
 		if ( '' === $state && ! empty( $result['backup_ref'] ) ) {
@@ -329,6 +325,7 @@ class RW_Portal_Customer_Actions {
 			'checked_at' => $now,
 			'attempts'   => 0,
 			'message'    => '',
+			'then'       => 'run_updates' === $then ? 'run_updates' : '',
 		);
 		update_option( self::backup_job_option( $site_id ), $job, false );
 		if ( in_array( $state, array( 'queued', 'running' ), true ) ) {
@@ -419,9 +416,132 @@ class RW_Portal_Customer_Actions {
 			}
 			self::schedule_backup_poll( $site_id, $now );
 		}
+		if ( ! empty( $job['then'] ) && 'run_updates' === $job['then'] && ! in_array( $job['state'], array( 'queued', 'running' ), true ) ) {
+			$job['then'] = '';
+			update_option( self::backup_job_option( $site_id ), $job, false );
+			if ( 'done' === $job['state'] ) {
+				self::dispatch_protected_updates( $site_id, is_array( $result ) ? $result : array(), $now );
+			} else {
+				self::block_updates( $site_id, 'Updates were not started because the snapshot before updating was not saved. Nothing on the website was changed.', $now );
+			}
+			return $job;
+		}
 		update_option( self::backup_job_option( $site_id ), $job, false );
 
 		return $job;
+	}
+
+	/**
+	 * First step of Run pending updates: the pre-update snapshot has been
+	 * requested. Updates are sent to the hub only once it is saved.
+	 *
+	 * @param int                 $site_id Portal site id.
+	 * @param array<string,mixed> $snapshot Connector answer to the snapshot request.
+	 * @param int|null            $now Unix time.
+	 * @return array<string,mixed> Outcome for the notice.
+	 */
+	public static function start_protected_updates( $site_id, array $snapshot, $now = null ) {
+		$now   = null === $now ? time() : (int) $now;
+		$state = isset( $snapshot['state'] ) ? sanitize_key( (string) $snapshot['state'] ) : '';
+
+		if ( '' === $state && ! empty( $snapshot['backup_ref'] ) ) {
+			// A connector that saved the snapshot in the same request.
+			self::remember_backup_ref( $site_id, $snapshot );
+			return self::dispatch_protected_updates( $site_id, $snapshot, $now );
+		}
+
+		if ( in_array( $state, array( 'queued', 'running' ), true ) && null !== self::record_backup_start( $site_id, $snapshot, $now, 'run_updates' ) ) {
+			update_option(
+				self::updates_job_option( $site_id ),
+				array(
+					'state'       => 'snapshotting',
+					'unconfirmed' => false,
+					'started_at'  => $now,
+					'checked_at'  => $now,
+					'attempts'    => 0,
+					'pending'     => null,
+				),
+				false
+			);
+			return array( 'snapshotting' => true );
+		}
+
+		return self::block_updates( $site_id, 'Updates were not started because the website did not start a snapshot first. Nothing on the website was changed.', $now );
+	}
+
+	/**
+	 * Second step: send the update request with the saved snapshot.
+	 *
+	 * @param int                 $site_id Portal site id.
+	 * @param array<string,mixed> $snapshot Finished snapshot (backup_ref, created_at).
+	 * @param int|null            $now Unix time.
+	 * @return array<string,mixed> Outcome.
+	 */
+	public static function dispatch_protected_updates( $site_id, array $snapshot, $now = null ) {
+		$now  = null === $now ? time() : (int) $now;
+		$ref  = isset( $snapshot['backup_ref'] ) ? sanitize_text_field( (string) $snapshot['backup_ref'] ) : '';
+		$at   = isset( $snapshot['created_at'] ) && '' !== (string) $snapshot['created_at'] ? sanitize_text_field( (string) $snapshot['created_at'] ) : gmdate( 'Y-m-d H:i:s', $now );
+		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( (int) $site_id ) : null;
+		if ( ! $site || ! preg_match( '/^rwsnap_[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8,32}$/', $ref ) ) {
+			return self::block_updates( $site_id, 'Updates were not started because the snapshot could not be confirmed. Nothing on the website was changed.', $now );
+		}
+
+		$hub = RW_Maint_Client::run_updates( $site, $ref, $at );
+		if ( self::is_timeout_error( $hub ) ) {
+			// A slow hub keeps working after the portal stops waiting.
+			self::record_updates_start( (int) $site_id, true, $now );
+			return array( 'unconfirmed' => true, 'backup_ref' => $ref );
+		}
+		if ( is_wp_error( $hub ) ) {
+			RW_Audit::log(
+				'maint_action_failed',
+				array(
+					'managed_site_id' => (int) $site_id,
+					'action'          => 'run_updates',
+					'error'           => $hub->get_error_message(),
+					'error_code'      => $hub->get_error_code(),
+				)
+			);
+			return self::block_updates( $site_id, 'Updates were not started. ' . self::friendly_error( $hub ), $now );
+		}
+
+		self::record_updates_start( (int) $site_id, false, $now );
+		RW_Audit::log(
+			'customer_run_updates_started',
+			array(
+				'managed_site_id' => (int) $site_id,
+				'backup_ref'      => $ref,
+			)
+		);
+
+		return array( 'backup_ref' => $ref );
+	}
+
+	/**
+	 * Record that updates did not start, with the reason for the card.
+	 *
+	 * @param int    $site_id Portal site id.
+	 * @param string $message Customer copy.
+	 * @param int    $now Unix time.
+	 * @return array<string,mixed> Outcome.
+	 */
+	private static function block_updates( $site_id, $message, $now ) {
+		$message = self::safe_customer_message( $message );
+		update_option(
+			self::updates_job_option( $site_id ),
+			array(
+				'state'       => 'blocked',
+				'unconfirmed' => false,
+				'started_at'  => (int) $now,
+				'checked_at'  => (int) $now,
+				'attempts'    => 0,
+				'pending'     => null,
+				'message'     => $message,
+			),
+			false
+		);
+
+		return array( 'blocked' => true, 'message' => $message );
 	}
 
 	/**
@@ -494,7 +614,7 @@ class RW_Portal_Customer_Actions {
 	 */
 	public static function updates_job_in_progress( $site_id ) {
 		$job = get_option( self::updates_job_option( $site_id ) );
-		return is_array( $job ) && isset( $job['state'] ) && 'running' === $job['state'];
+		return is_array( $job ) && isset( $job['state'] ) && in_array( $job['state'], array( 'snapshotting', 'running' ), true );
 	}
 
 	/**
@@ -540,7 +660,8 @@ class RW_Portal_Customer_Actions {
 	 */
 	public static function poll_updates_job( $site_id ) {
 		$site_id = (int) $site_id;
-		if ( ! self::updates_job_in_progress( $site_id ) ) {
+		$job     = get_option( self::updates_job_option( $site_id ) );
+		if ( ! is_array( $job ) || ! isset( $job['state'] ) || 'running' !== $job['state'] ) {
 			return;
 		}
 		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( $site_id ) : null;
@@ -626,6 +747,10 @@ class RW_Portal_Customer_Actions {
 		$started = self::format_card_time( (int) $job['started_at'] );
 		$checked = self::format_card_time( (int) $job['checked_at'] );
 		switch ( $job['state'] ) {
+			case 'snapshotting':
+				return 'Saving a snapshot before updating, requested ' . $started . '. Updates start automatically once it is saved, usually within a few minutes.';
+			case 'blocked':
+				return ! empty( $job['message'] ) ? (string) $job['message'] : 'Updates were not started. Nothing on the website was changed.';
 			case 'running':
 				return 'Updates requested ' . $started . '. The maintenance hub can take several minutes. The result appears here when the hub confirms it.';
 			case 'done':
@@ -877,6 +1002,12 @@ class RW_Portal_Customer_Actions {
 		}
 		if ( 'security_scan' === $action ) {
 			return 'A Wordfence security scan has been started on this website. Results appear when the scan finishes.';
+		}
+		if ( 'run_updates' === $action && ! empty( $result['blocked'] ) ) {
+			return isset( $result['message'] ) ? (string) $result['message'] : 'Updates were not started. Nothing on the website was changed.';
+		}
+		if ( 'run_updates' === $action && ! empty( $result['snapshotting'] ) ) {
+			return 'Saving a snapshot of the plugins, themes and database first. Pending updates start automatically once it is saved. The result appears on the Run pending updates card.';
 		}
 		if ( 'run_updates' === $action && ! empty( $result['unconfirmed'] ) ) {
 			return 'Pending updates were sent to the maintenance hub, which is still working on them. The result appears on the Run pending updates card when the hub confirms it.';

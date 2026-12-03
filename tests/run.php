@@ -42,6 +42,9 @@ class WP_Error {
 	public function get_error_data() {
 		return $this->data;
 	}
+	public function add_data( $data ) {
+		$this->data = $data;
+	}
 }
 
 class WP_REST_Request {
@@ -1612,7 +1615,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.15' === RW_PORTAL_VERSION
+		&& '0.5.16' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3483,8 +3486,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.11',
-	false !== strpos( $bridge_php, 'Version: 0.3.11' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.11' )" )
+	'bridge version is 0.3.12',
+	false !== strpos( $bridge_php, 'Version: 0.3.12' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.12' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -3602,6 +3605,7 @@ rw_test( 'route_from_url strips a subdirectory wp-json prefix', '/reactwoo/v1/x'
 
 require __DIR__ . '/legacy-signing.php';
 require __DIR__ . '/kill-switches.php';
+require __DIR__ . '/update-gate.php';
 
 
 $update_route = RW_Maint_MainWP_Client::lifecycle_route( 'run_updates', 12 );

@@ -119,6 +119,30 @@ class RW_Maint_Client {
 		return $client;
 	}
 
+	/**
+	 * Ask the hub to run pending updates, naming the fresh on-site snapshot
+	 * taken for them. The hub refuses without one (rw_update_unprotected).
+	 *
+	 * @param object $site        Portal managed site.
+	 * @param string $backup_ref  Snapshot reference.
+	 * @param string $snapshot_at Snapshot time (ISO 8601 or MySQL GMT).
+	 * @return array|WP_Error
+	 */
+	public static function run_updates( $site, $backup_ref, $snapshot_at ) {
+		if ( ! $site ) {
+			return new WP_Error( 'rw_maint_missing_site', 'Managed site is required.' );
+		}
+
+		return self::post(
+			'run-updates',
+			array(
+				'portal_site_id' => (int) $site->id,
+				'backup_ref'     => (string) $backup_ref,
+				'snapshot_at'    => (string) $snapshot_at,
+			)
+		);
+	}
+
 	public static function update_site_status( $site, $action ) {
 		if ( ! $site ) {
 			return new WP_Error( 'rw_maint_missing_site', 'Managed site is required.' );

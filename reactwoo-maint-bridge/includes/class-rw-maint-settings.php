@@ -10,6 +10,21 @@ class RW_Maint_Settings {
 	const OPTION_MAINWP_KEY    = 'rw_maint_mainwp_key';
 	const OPTION_MAINWP_SECRET = 'rw_maint_mainwp_secret';
 	const OPTION_MAINWP_AUTH   = 'rw_maint_mainwp_auth';
+	const OPTION_REMOTE_PAUSED = 'rw_maint_remote_actions_paused';
+
+	/**
+	 * Hub-side kill switch: refuse portal requests that would change customer
+	 * sites. define( 'RW_MAINT_REMOTE_ACTIONS_PAUSED', true ) forces it on.
+	 *
+	 * @return bool
+	 */
+	public static function remote_actions_paused() {
+		if ( defined( 'RW_MAINT_REMOTE_ACTIONS_PAUSED' ) && RW_MAINT_REMOTE_ACTIONS_PAUSED ) {
+			return true;
+		}
+
+		return 1 === (int) get_option( self::OPTION_REMOTE_PAUSED, 0 );
+	}
 
 	public static function register() {
 		if ( ! is_admin() ) {
@@ -159,6 +174,43 @@ class RW_Maint_Settings {
 			'rw-maint-settings',
 			'rw_maint_mainwp_section'
 		);
+
+		register_setting(
+			'rw_maint_settings',
+			self::OPTION_REMOTE_PAUSED,
+			array(
+				'type'              => 'integer',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_flag' ),
+				'default'           => 0,
+			)
+		);
+
+		add_settings_field(
+			self::OPTION_REMOTE_PAUSED,
+			'Pause Remote Actions',
+			array( __CLASS__, 'render_remote_paused' ),
+			'rw-maint-settings',
+			'rw_maint_mainwp_section'
+		);
+	}
+
+	public static function sanitize_flag( $value ) {
+		return (int) (bool) $value;
+	}
+
+	public static function render_remote_paused() {
+		$forced = defined( 'RW_MAINT_REMOTE_ACTIONS_PAUSED' ) && RW_MAINT_REMOTE_ACTIONS_PAUSED;
+		printf(
+			'<label><input type="checkbox" name="%s" value="1" %s %s /> Refuse portal requests that change customer sites</label>',
+			esc_attr( self::OPTION_REMOTE_PAUSED ),
+			checked( true, self::remote_actions_paused(), false ),
+			$forced ? 'disabled' : ''
+		);
+		echo '<p class="description">Blocks enroll, resume, reconnect, backup, run-updates and security-scan. Check, sync, status, test, suspend, disconnect and offboard keep working.';
+		if ( $forced ) {
+			echo ' <strong>Forced on by RW_MAINT_REMOTE_ACTIONS_PAUSED in wp-config.php.</strong>';
+		}
+		echo '</p>';
 	}
 
 	public static function render() {

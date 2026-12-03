@@ -9,6 +9,30 @@ class RW_Portal_Settings {
 	const OPTION_SECRET = 'rw_portal_maint_secret';
 	const OPTION_STALE_HOURS = 'rw_portal_stale_hours';
 	const OPTION_ENROLL_STRICT = 'rw_portal_enforce_site_url';
+	const OPTION_REMOTE_PAUSED = 'rw_portal_remote_actions_paused';
+
+	/**
+	 * Global kill switch for remote actions that change customer sites
+	 * (connector writes and bridge actions such as backup, updates and scans).
+	 * Reads, health checks, heartbeats and protective actions keep working.
+	 * define( 'RW_PORTAL_REMOTE_ACTIONS_PAUSED', true ) forces it on.
+	 *
+	 * @return bool
+	 */
+	public static function remote_actions_paused() {
+		if ( defined( 'RW_PORTAL_REMOTE_ACTIONS_PAUSED' ) && RW_PORTAL_REMOTE_ACTIONS_PAUSED ) {
+			return true;
+		}
+
+		return 1 === (int) get_option( self::OPTION_REMOTE_PAUSED, 0 );
+	}
+
+	/**
+	 * @return WP_Error
+	 */
+	public static function paused_error() {
+		return new WP_Error( 'rw_remote_actions_paused', 'Remote actions are paused by ReactWoo. Your website is not affected. Please try again later.', array( 'status' => 503 ) );
+	}
 
 	public static function register() {
 		if ( ! is_admin() ) {
@@ -134,6 +158,39 @@ class RW_Portal_Settings {
 			'rw-portal-settings',
 			'rw_portal_maint_section'
 		);
+
+		register_setting(
+			'rw_portal_settings',
+			self::OPTION_REMOTE_PAUSED,
+			array(
+				'type'              => 'integer',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_flag' ),
+				'default'           => 0,
+			)
+		);
+
+		add_settings_field(
+			self::OPTION_REMOTE_PAUSED,
+			'Pause Remote Actions',
+			array( __CLASS__, 'render_remote_paused_field' ),
+			'rw-portal-settings',
+			'rw_portal_maint_section'
+		);
+	}
+
+	public static function render_remote_paused_field() {
+		$forced = defined( 'RW_PORTAL_REMOTE_ACTIONS_PAUSED' ) && RW_PORTAL_REMOTE_ACTIONS_PAUSED;
+		printf(
+			'<label><input type="checkbox" name="%s" value="1" %s %s /> Pause every action that changes customer sites</label>',
+			esc_attr( self::OPTION_REMOTE_PAUSED ),
+			checked( true, self::remote_actions_paused(), false ),
+			$forced ? 'disabled' : ''
+		);
+		echo '<p class="description">Emergency stop for backups, updates, security scans, component installs and new connections. Heartbeats, status checks, suspend and disconnect keep working. Customers see a message that actions are paused.';
+		if ( $forced ) {
+			echo ' <strong>Forced on by RW_PORTAL_REMOTE_ACTIONS_PAUSED in wp-config.php.</strong>';
+		}
+		echo '</p>';
 	}
 
 	public static function render() {

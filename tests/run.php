@@ -1612,7 +1612,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.14' === RW_PORTAL_VERSION
+		&& '0.5.15' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3483,8 +3483,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.10',
-	false !== strpos( $bridge_php, 'Version: 0.3.10' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.10' )" )
+	'bridge version is 0.3.11',
+	false !== strpos( $bridge_php, 'Version: 0.3.11' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.11' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -3601,6 +3601,7 @@ rw_test( 'route_from_url reads rest_route', '/reactwoo/v1/sites/heartbeat' === R
 rw_test( 'route_from_url strips a subdirectory wp-json prefix', '/reactwoo/v1/x' === RW_Connector_Signing::route_from_url( 'https://a.example/shop/wp-json/reactwoo/v1/x' ) );
 
 require __DIR__ . '/legacy-signing.php';
+require __DIR__ . '/kill-switches.php';
 
 
 $update_route = RW_Maint_MainWP_Client::lifecycle_route( 'run_updates', 12 );

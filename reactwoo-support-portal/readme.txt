@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.14
+Stable tag: 0.5.15
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.15 =
+* New: Settings → Pause Remote Actions (or define RW_PORTAL_REMOTE_ACTIONS_PAUSED). While on, the portal sends no backups, updates, security scans, component installs, new connections or resumes. Heartbeats, status reads, suspend and disconnect keep working, and customers see that actions are paused.
 
 = 0.5.14 =
 * Run pending updates no longer shows a false failure when the maintenance hub is slow. A timeout is treated as started, and the portal checks the hub's pending update counts every minute (up to 20 minutes) and shows the confirmed result on the card.

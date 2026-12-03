@@ -163,10 +163,15 @@ class RW_Maint_Rest_Controller {
 		);
 	}
 
+	/**
+	 * Routes refused while remote actions are paused.
+	 */
+	const PAUSE_BLOCKED_ROUTES = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan' );
+
 	public static function authorize_request( WP_REST_Request $request ) {
 		$verified = RW_Maint_Security::verify_signed_request( $request );
 		if ( true === $verified ) {
-			return true;
+			return self::paused_check( $request );
 		}
 
 		if ( is_wp_error( $verified ) ) {
@@ -175,10 +180,28 @@ class RW_Maint_Rest_Controller {
 
 		$allowed = apply_filters( 'rw_maint_allow_request', false, $request );
 		if ( $allowed ) {
-			return true;
+			return self::paused_check( $request );
 		}
 
 		return new WP_Error( 'rw_maint_auth', 'Authorization required.', array( 'status' => 401 ) );
+	}
+
+	/**
+	 * @param WP_REST_Request $request Request.
+	 * @return true|WP_Error
+	 */
+	private static function paused_check( WP_REST_Request $request ) {
+		if ( ! RW_Maint_Settings::remote_actions_paused() ) {
+			return true;
+		}
+
+		$route = (string) $request->get_route();
+		$name  = substr( $route, strrpos( $route, '/' ) + 1 );
+		if ( in_array( $name, self::PAUSE_BLOCKED_ROUTES, true ) ) {
+			return new WP_Error( 'rw_remote_actions_paused', 'Remote actions are paused by ReactWoo. Your website is not affected. Please try again later.', array( 'status' => 503 ) );
+		}
+
+		return true;
 	}
 
 	/**

@@ -103,6 +103,10 @@ class RW_Portal_Sites_Admin {
 		}
 
 		$action = sanitize_key( wp_unslash( $_GET['rw_action'] ) );
+		if ( 'rotate_key' === $action ) {
+			self::handle_rotate_key();
+			return;
+		}
 		if ( 'toggle_override' !== $action ) {
 			return;
 		}
@@ -138,6 +142,23 @@ class RW_Portal_Sites_Admin {
 		self::redirect_notice( $new_value ? 'override_on' : 'override_off' );
 	}
 
+	private static function handle_rotate_key() {
+		$site_id = isset( $_GET['site_id'] ) ? absint( $_GET['site_id'] ) : 0;
+		$nonce   = isset( $_GET['rw_nonce'] ) ? sanitize_text_field( wp_unslash( $_GET['rw_nonce'] ) ) : '';
+		if ( ! $site_id ) {
+			self::redirect_notice( 'missing_site' );
+		}
+		if ( ! wp_verify_nonce( $nonce, 'rw_rotate_key_' . $site_id ) ) {
+			self::redirect_notice( 'nonce_failed' );
+		}
+
+		$result = RW_Site_Secrets::rotate( RW_Sites::get_site( $site_id ) );
+		if ( true === $result ) {
+			self::redirect_notice( 'key_rotated' );
+		}
+		self::redirect_notice( 'rw_rotation_unconfirmed' === $result->get_error_code() ? 'key_unconfirmed' : 'key_failed' );
+	}
+
 	private static function redirect_notice( $notice ) {
 		wp_safe_redirect(
 			add_query_arg(
@@ -160,6 +181,9 @@ class RW_Portal_Sites_Admin {
 		$map    = array(
 			'override_on'  => array( 'success', 'URL override enabled.' ),
 			'override_off' => array( 'success', 'URL override disabled.' ),
+			'key_rotated'     => array( 'success', 'Connection key rotated. The old key keeps working for 15 minutes.' ),
+			'key_unconfirmed' => array( 'warning', 'The website did not confirm the new key. Both keys stay valid; the new one takes over when the website next uses it. You can retry.' ),
+			'key_failed'      => array( 'error', 'The website refused the new key, so nothing changed. Check that the connector is up to date and that remote actions are not paused. Details are in the audit log.' ),
 			'nonce_failed' => array( 'error', 'Security check failed.' ),
 			'missing_site' => array( 'error', 'Site not found.' ),
 		);
@@ -230,6 +254,15 @@ class RW_Portal_Sites_Admin {
 				);
 
 				$override_label = $site->enroll_url_override ? 'Disable' : 'Enable';
+				$rotate_url     = add_query_arg(
+					array(
+						'page'      => self::MENU_SLUG,
+						'rw_action' => 'rotate_key',
+						'site_id'   => (int) $site->id,
+						'rw_nonce'  => wp_create_nonce( 'rw_rotate_key_' . (int) $site->id ),
+					),
+					admin_url( 'tools.php' )
+				);
 
 				echo '<tr>';
 				echo '<td>' . esc_html( $site->id ) . '</td>';
@@ -240,7 +273,7 @@ class RW_Portal_Sites_Admin {
 				echo '<td>' . esc_html( self::support_label( (int) $site->subscription_id, isset( $site->site_url ) ? (string) $site->site_url : '', isset( $site->user_id ) ? (int) $site->user_id : 0 ) ) . '</td>';
 				echo '<td>' . ( $site->enroll_url_override ? 'Yes' : 'No' ) . '</td>';
 				echo '<td>' . esc_html( $site->last_seen ? $site->last_seen : 'Never' ) . '</td>';
-				echo '<td><a class="button" href="' . esc_url( $action_url ) . '">' . esc_html( $override_label ) . ' Override</a></td>';
+				echo '<td><a class="button" href="' . esc_url( $action_url ) . '">' . esc_html( $override_label ) . ' Override</a> <a class="button" href="' . esc_url( $rotate_url ) . '" onclick="return confirm(\'Rotate the connection key for this site?\');">Rotate key</a></td>';
 				echo '</tr>';
 			}
 		}

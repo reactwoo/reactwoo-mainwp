@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.16
+Stable tag: 0.5.17
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.17 =
+* New: Tools > Managed Sites > Rotate key, and `wp rw-portal rotate-key <site_id>`, replace a site's connection key without reconnecting. If the website's confirmation is lost, both keys stay valid and the new one takes over the first time the website uses it. The old key stays valid for 15 minutes. Needs connector 0.5.18 on the website.
 
 = 0.5.16 =
 * Run pending updates now saves a snapshot of plugins, themes and the database on the website first, and asks the maintenance hub to update only once that snapshot is saved. If the snapshot fails, updates are not started and the card says nothing was changed. Requires bridge 0.3.12. Rebuilt from PR #14.

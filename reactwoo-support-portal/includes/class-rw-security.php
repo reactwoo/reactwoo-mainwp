@@ -25,19 +25,30 @@ class RW_Security {
 
 		$nonce_key = 'rw_nonce_' . (int) $site_id . '_' . md5( $nonce );
 
-		$secret = RW_Tokens::get_site_secret( $site_id );
-		if ( empty( $secret ) ) {
+		// Current key, plus a pending key during rotation and the previous key
+		// for a short grace period afterwards (RW_Site_Secrets).
+		if ( class_exists( 'RW_Site_Secrets' ) ) {
+			$secrets = RW_Site_Secrets::candidates( (int) $site_id );
+		} else {
+			$single  = RW_Tokens::get_site_secret( $site_id );
+			$secrets = empty( $single ) ? array() : array( 'current' => $single );
+		}
+		if ( array() === $secrets ) {
 			return new WP_Error( 'rw_signature_secret', 'Site secret unavailable.', array( 'status' => 401 ) );
 		}
 
 		$body_hash = hash( 'sha256', (string) $request->get_body() );
 		$matched   = false;
-		foreach ( self::candidate_paths( (string) $request->get_route() ) as $path ) {
-			$payload  = strtoupper( $request->get_method() ) . '|' . $path . '|' . $timestamp . '|' . $nonce . '|' . $body_hash;
-			$expected = hash_hmac( 'sha256', $payload, $secret );
-			if ( hash_equals( $expected, $signature ) ) {
-				$matched = true;
-				break;
+		$slot      = '';
+		foreach ( $secrets as $slot_name => $secret ) {
+			foreach ( self::candidate_paths( (string) $request->get_route() ) as $path ) {
+				$payload  = strtoupper( $request->get_method() ) . '|' . $path . '|' . $timestamp . '|' . $nonce . '|' . $body_hash;
+				$expected = hash_hmac( 'sha256', $payload, $secret );
+				if ( hash_equals( $expected, $signature ) ) {
+					$matched = true;
+					$slot    = (string) $slot_name;
+					break 2;
+				}
 			}
 		}
 
@@ -47,6 +58,11 @@ class RW_Security {
 
 		if ( ! self::claim_nonce( $nonce_key ) ) {
 			return new WP_Error( 'rw_signature_replay', 'Nonce already used.', array( 'status' => 401 ) );
+		}
+
+		if ( 'pending' === $slot && class_exists( 'RW_Site_Secrets' ) ) {
+			// The site already uses the new key; finish an unconfirmed rotation.
+			RW_Site_Secrets::promote_pending( (int) $site_id );
 		}
 
 		return true;

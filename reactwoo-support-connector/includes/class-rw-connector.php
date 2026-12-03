@@ -26,6 +26,7 @@ class RW_Connector {
 	private static function load_dependencies() {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-secret-box.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-nonce-store.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-rotation.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-signing.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-mainwp-child-adapter.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';
@@ -41,6 +42,7 @@ class RW_Connector {
 		RW_Component_Installer::register_routes();
 		RW_Connector_Security_Scan::register_routes();
 		RW_Connector_Snapshot::register_routes();
+		RW_Connector_Rotation::register_routes();
 
 		register_rest_route(
 			'reactwoo-connector/v1',
@@ -130,6 +132,8 @@ class RW_Connector {
 		delete_option( 'rw_connector_site_id' );
 		delete_option( self::SECRET_OPTION );
 		delete_option( self::SECRET_STATE );
+		delete_option( RW_Connector_Signing::PREVIOUS_OPTION );
+		delete_option( RW_Connector_Signing::PREVIOUS_UNTIL );
 		delete_option( 'rw_connector_payload' );
 		delete_option( 'rw_connector_connected_at' );
 		delete_option( 'rw_connector_admin_login' );
@@ -143,6 +147,8 @@ class RW_Connector {
 		update_option( 'rw_connector_site_id', (int) $site_id, false );
 		RW_Connector_Secret_Box::store( self::SECRET_OPTION, $secret );
 		delete_option( self::SECRET_STATE );
+		delete_option( RW_Connector_Signing::PREVIOUS_OPTION );
+		delete_option( RW_Connector_Signing::PREVIOUS_UNTIL );
 		update_option( 'rw_connector_payload', wp_json_encode( $payload ), false );
 		update_option( 'rw_connector_connected_at', current_time( 'mysql', true ), false );
 	}

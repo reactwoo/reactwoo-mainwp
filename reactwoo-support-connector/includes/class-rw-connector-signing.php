@@ -8,6 +8,32 @@ class RW_Connector_Signing {
 	const SECRET_OPTION   = 'rw_connector_site_secret';
 	const SECRET_STATE    = 'rw_connector_secret_state';
 	const DISABLED_OPTION = 'rw_connector_remote_disabled';
+	const PREVIOUS_OPTION = 'rw_connector_site_secret_previous';
+	const PREVIOUS_UNTIL  = 'rw_connector_site_secret_previous_until';
+	const ROTATION_GRACE  = 900;
+
+	/**
+	 * Secrets that may sign an incoming request: the current one, and for
+	 * ROTATION_GRACE seconds after a rotation the previous one, so requests
+	 * already in flight from the portal still verify.
+	 *
+	 * @return string[]
+	 */
+	public static function verification_secrets() {
+		$secrets = array();
+		$current = self::site_secret();
+		if ( '' !== $current ) {
+			$secrets[] = $current;
+		}
+		if ( (int) get_option( self::PREVIOUS_UNTIL, 0 ) > time() ) {
+			$previous = RW_Connector_Secret_Box::read( self::PREVIOUS_OPTION );
+			if ( 'unreadable' !== $previous['state'] && '' !== $previous['value'] && $previous['value'] !== $current ) {
+				$secrets[] = $previous['value'];
+			}
+		}
+
+		return $secrets;
+	}
 
 	/**
 	 * Site-owner kill switch. When on, every signed ReactWoo request to this
@@ -109,9 +135,9 @@ class RW_Connector_Signing {
 		}
 
 		$site_id = (int) get_option( 'rw_connector_site_id' );
-		$secret  = self::site_secret();
+		$secrets = self::verification_secrets();
 
-		if ( ! $site_id || '' === $secret ) {
+		if ( ! $site_id || array() === $secrets ) {
 			return new WP_Error( 'rw_connector_secret_missing', 'Connector secret unavailable.', array( 'status' => 401 ) );
 		}
 
@@ -139,9 +165,15 @@ class RW_Connector_Signing {
 
 		$body_hash = hash( 'sha256', (string) $request->get_body() );
 		$payload   = strtoupper( $request->get_method() ) . '|' . $request->get_route() . '|' . $timestamp . '|' . $nonce . '|' . $body_hash;
-		$expected  = hash_hmac( 'sha256', $payload, $secret );
+		$matched   = false;
+		foreach ( $secrets as $secret ) {
+			if ( hash_equals( hash_hmac( 'sha256', $payload, $secret ), $signature ) ) {
+				$matched = true;
+				break;
+			}
+		}
 
-		if ( ! hash_equals( $expected, $signature ) ) {
+		if ( ! $matched ) {
 			return new WP_Error( 'rw_connector_signature_invalid', 'Signature mismatch.', array( 'status' => 401 ) );
 		}
 

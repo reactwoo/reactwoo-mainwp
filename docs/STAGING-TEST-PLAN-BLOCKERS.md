@@ -24,3 +24,12 @@ Use the maintenance account for the staging site. Each button still asks for the
 - The snapshot is on the child disk. It is not an offsite copy, and this plan does not restore it.
 - MainWP's own daily automatic updates are not gated by this pull request.
 - Nginx will still serve the snapshot directory unless the server is told to deny it.
+
+## Updates wait for a snapshot (portal 0.5.16, bridge 0.3.12)
+
+1. On a staging site with a pending plugin update, click Run pending updates. The card says a snapshot is being saved first; the Request backup card shows the snapshot in progress.
+2. Within a few minutes the snapshot finishes and the Run pending updates card changes to "Updates requested". The hub audit log shows `site_run_updates_requested`, and `rw_maint_sites.last_backup_ref` holds the snapshot reference.
+3. Call the hub `run-updates` route without `backup_ref`: it answers 409 `rw_update_unprotected` and logs `update_blocked_unprotected`. MainWP is not called.
+4. Make the snapshot fail (for example, a read-only `wp-content/reactwoo-private`): the card says updates were not started and nothing was changed.
+5. The hub's own daily automatic updates are not gated by this. Switch them off in MainWP until this is live; `hub_auto_updates_unprotected` logs any site that still has them on.
+

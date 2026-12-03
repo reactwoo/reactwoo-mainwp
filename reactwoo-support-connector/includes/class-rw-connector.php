@@ -68,6 +68,7 @@ class RW_Connector {
 			array(
 				'site_id'           => $site_id,
 				'connector_version' => RW_CONNECTOR_VERSION,
+				'remote_disabled'   => RW_Connector_Signing::remote_disabled(),
 				'wp_version'        => get_bloginfo( 'version' ),
 				'php_version'       => PHP_VERSION,
 			)
@@ -89,6 +90,7 @@ class RW_Connector {
 		$body     = wp_json_encode(
 			array(
 				'connector_version' => RW_CONNECTOR_VERSION,
+				'remote_disabled'   => RW_Connector_Signing::remote_disabled(),
 				'wp_version'        => get_bloginfo( 'version' ),
 				'php_version'       => PHP_VERSION,
 				'timezone_string'   => $timezone,
@@ -164,6 +166,12 @@ class RW_Connector {
 	 * @return void
 	 */
 	public static function render_secret_notice() {
+		if ( RW_Connector_Signing::remote_disabled() && current_user_can( 'manage_options' ) ) {
+			echo '<div class="notice notice-warning"><p>';
+			echo esc_html__( 'ReactWoo remote access is turned off on this site. Maintenance actions from your ReactWoo account will be refused until it is turned back on.', 'reactwoo-support-connector' );
+			echo '</p></div>';
+		}
+
 		if ( 'unreadable' !== get_option( self::SECRET_STATE ) || ! current_user_can( 'manage_options' ) ) {
 			return;
 		}

@@ -804,6 +804,8 @@ class RW_Portal_Customer_Actions {
 			'rw_connector_route_missing',
 			'rw_connector_secret_missing',
 			'rw_update_unprotected',
+			'rw_remote_actions_paused',
+			'rw_connector_remote_disabled',
 		);
 		if ( in_array( $code, $direct, true ) ) {
 			return self::safe_customer_message( $error->get_error_message() );

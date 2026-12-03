@@ -181,7 +181,17 @@ class RW_Maint_Client {
 		}
 	}
 
+	/**
+	 * Bridge actions that change customer sites; refused while paused.
+	 */
+	const PAUSE_BLOCKED_ACTIONS = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan' );
+
 	private static function post( $action, array $payload, $idempotency_key = '' ) {
+		if ( class_exists( 'RW_Portal_Settings' ) && RW_Portal_Settings::remote_actions_paused()
+			&& in_array( trim( (string) $action, '/' ), self::PAUSE_BLOCKED_ACTIONS, true ) ) {
+			return RW_Portal_Settings::paused_error();
+		}
+
 		$endpoint = self::endpoint_url( $action );
 		if ( is_wp_error( $endpoint ) ) {
 			return $endpoint;

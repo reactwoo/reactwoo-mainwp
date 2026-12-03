@@ -431,7 +431,17 @@ class RW_WordPress_Client {
 	 * @param int    $timeout Seconds.
 	 * @return array|WP_Error
 	 */
+	/**
+	 * Connector routes that only read, allowed while remote actions are paused.
+	 */
+	const PAUSE_READ_ROUTES = array( '/reactwoo-connector/v2/status', '/reactwoo-connector/v2/snapshot-status' );
+
 	public static function signed_connector_request( $rest_root, $route, $method, $body, $site_id, $secret, $timeout ) {
+		if ( class_exists( 'RW_Portal_Settings' ) && RW_Portal_Settings::remote_actions_paused()
+			&& ! in_array( '/' . ltrim( (string) $route, '/' ), self::PAUSE_READ_ROUTES, true ) ) {
+			return RW_Portal_Settings::paused_error();
+		}
+
 		$url = self::api_url( $rest_root, ltrim( $route, '/' ) );
 		$url = self::preserve_rest_route( $url );
 		if ( is_wp_error( $url ) ) {

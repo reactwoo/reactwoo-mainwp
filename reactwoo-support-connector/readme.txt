@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.16
+Stable tag: 0.5.17
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.17 =
+* New: site-owner kill switch. Set define( 'RW_CONNECTOR_REMOTE_DISABLED', true ) in wp-config.php, or the rw_connector_remote_disabled option to 1, to refuse every signed ReactWoo request. The site keeps working and keeps sending heartbeats, which report that remote access is off. An admin notice shows while it is on.
 
 = 0.5.16 =
 * New: signed `POST /reactwoo-connector/v2/snapshot` queues an on-site snapshot of plugins, themes and the database and answers straight away (HTTP 202) with a `job_id`, which is also the `backup_ref`. The work runs in WP-Cron. Signed `POST /reactwoo-connector/v2/snapshot-status` reports queued, running, done or failed. Only one snapshot runs at a time, and a job that never starts or never finishes is reported as failed.

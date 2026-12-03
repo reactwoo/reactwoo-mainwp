@@ -5,8 +5,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Connector_Signing {
-	const SECRET_OPTION = 'rw_connector_site_secret';
-	const SECRET_STATE  = 'rw_connector_secret_state';
+	const SECRET_OPTION   = 'rw_connector_site_secret';
+	const SECRET_STATE    = 'rw_connector_secret_state';
+	const DISABLED_OPTION = 'rw_connector_remote_disabled';
+
+	/**
+	 * Site-owner kill switch. When on, every signed ReactWoo request to this
+	 * site is refused; the site keeps serving visitors and keeps sending
+	 * heartbeats. Turn on with define( 'RW_CONNECTOR_REMOTE_DISABLED', true )
+	 * in wp-config.php or by setting the rw_connector_remote_disabled option.
+	 *
+	 * @return bool
+	 */
+	public static function remote_disabled() {
+		if ( defined( 'RW_CONNECTOR_REMOTE_DISABLED' ) && RW_CONNECTOR_REMOTE_DISABLED ) {
+			return true;
+		}
+
+		return '1' === (string) get_option( self::DISABLED_OPTION, '0' );
+	}
 
 	/**
 	 * The decrypted site secret, or '' when missing or unreadable. An unreadable
@@ -87,6 +104,10 @@ class RW_Connector_Signing {
 	}
 
 	public static function verify_request( WP_REST_Request $request ) {
+		if ( self::remote_disabled() ) {
+			return new WP_Error( 'rw_connector_remote_disabled', 'Remote access to this site has been turned off by the site owner.', array( 'status' => 403 ) );
+		}
+
 		$site_id = (int) get_option( 'rw_connector_site_id' );
 		$secret  = self::site_secret();
 

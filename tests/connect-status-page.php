@@ -72,7 +72,7 @@ $GLOBALS['rw_user_caps'] = array( 'manage_options' );
 ob_start();
 RW_Connector_Status_Page::render();
 $cs_html = ob_get_clean();
-rw_test( 'the page names every hidden plugin even while hiding is on', false !== strpos( $cs_html, 'MainWP Child</strong>' ) && false !== strpos( $cs_html, 'MainWP Child Reports' ) && false !== strpos( $cs_html, 'Hidden' ) );
+rw_test( 'the page names every hidden plugin even while hiding is on', false !== strpos( $cs_html, 'Maintenance agent</strong>' ) && false !== strpos( $cs_html, 'Activity log</strong>' ) && false !== strpos( $cs_html, 'Hidden' ) );
 rw_test( 'it explains why plugins are hidden, what is stored and how to stop', false !== strpos( $cs_html, 'Why some plugins are hidden' ) && false !== strpos( $cs_html, 'reactwoo-private' ) && false !== strpos( $cs_html, 'Stopping ReactWoo maintenance' ) );
 rw_test( 'the components table has column and row headers', false !== strpos( $cs_html, '<th scope="col">' ) && false !== strpos( $cs_html, '<th scope="row">' ) );
 rw_test( 'the page never shows the connection key or site secret', false === stripos( $cs_html, 'secret' ) );
@@ -92,9 +92,32 @@ if ( class_exists( 'RW_Portal_Account' ) ) {
 	ob_start();
 	RW_Portal_Account::render_connect_disclosure();
 	$cs_disc = ob_get_clean();
-	rw_test( 'the portal tells customers what connecting installs and hides', false !== strpos( $cs_disc, '<details' ) && false !== strpos( $cs_disc, 'MainWP Child Reports' ) && false !== strpos( $cs_disc, 'hidden from your Plugins list' ) && false !== strpos( $cs_disc, 'Tools &rarr; ReactWoo Connect' ) );
+	rw_test( 'the portal tells customers what connecting installs and hides', false !== strpos( $cs_disc, '<details' ) && false !== strpos( $cs_disc, 'maintenance agent' ) && false !== strpos( $cs_disc, 'activity log' ) && false !== strpos( $cs_disc, 'hidden from your Plugins list' ) && false !== strpos( $cs_disc, 'Tools &rarr; ReactWoo Connect' ) );
 }
 
 $GLOBALS['rw_options']        = $cs_opts;
 $GLOBALS['rw_user_caps']      = $cs_caps;
 $GLOBALS['rw_active_plugins'] = $cs_act;
+
+// ---- Customers never see the name of the underlying maintenance software ----
+$GLOBALS['rw_options']['rw_connector_site_id'] = 91;
+$GLOBALS['rw_options']['rw_connector_managed'] = '1';
+$GLOBALS['rw_user_caps'] = array( 'manage_options' );
+ob_start();
+RW_Connector_Status_Page::render();
+$cs_page = ob_get_clean();
+ob_start();
+if ( class_exists( 'RW_Portal_Account' ) ) {
+	RW_Portal_Account::render_connect_disclosure();
+}
+$cs_page .= ob_get_clean();
+rw_test( 'the status page and install note never say MainWP', '' !== $cs_page && false === stripos( $cs_page, 'mainwp' ) );
+if ( class_exists( 'RW_Maint_Client' ) ) {
+	rw_test( 'hub errors naming MainWP are not shown to customers', ! RW_Maint_Client::customer_safe( 'MainWP rejected the request.' ) && RW_Maint_Client::customer_safe( 'Remote actions are paused by ReactWoo.' ) );
+}
+$cs_connector_readme = (string) file_get_contents( __DIR__ . '/../reactwoo-support-connector/readme.txt' );
+rw_test( 'the connector readme shipped to customer sites never says MainWP', false === stripos( $cs_connector_readme, 'mainwp' ) );
+$cs_status_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-maintenance-status.php' );
+rw_test( 'the customer health card never says MainWP', false === strpos( $cs_status_src, "'MainWP" ) );
+$GLOBALS['rw_options']        = $cs_opts;
+$GLOBALS['rw_user_caps']      = $cs_caps;

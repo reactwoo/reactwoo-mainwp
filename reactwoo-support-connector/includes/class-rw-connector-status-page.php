@@ -1,6 +1,10 @@
 <?php
 /**
- * Tools > ReactWoo Connect: tells a site administrator what ReactWoo has
+ * Tools > ReactWoo Connect. Customer-facing: never names the third-party
+ * maintenance software (MainWP); it is described as the maintenance agent
+ * and activity log.
+ *
+ * Tells a site administrator what ReactWoo has
  * installed, what it hides and why, what it stores, and how to disconnect
  * (finding F6). Always visible to administrators, even when the maintenance
  * plugins are hidden. Admin-only: adds no front-end assets.
@@ -83,14 +87,14 @@ class RW_Connector_Status_Page {
 				'hidden'  => $hidden && RW_Whitelabel::hide_connector(),
 			),
 			array(
-				'name'    => 'MainWP Child',
+				'name'    => __( 'Maintenance agent', 'reactwoo-support-connector' ),
 				'purpose' => __( 'Lets ReactWoo\'s maintenance dashboard run updates, health checks and backups.', 'reactwoo-support-connector' ),
 				'file'    => RW_Whitelabel::CHILD_FILE,
 				'version' => RW_Component_Installer::plugin_version( RW_Whitelabel::CHILD_FILE ),
 				'hidden'  => $hidden,
 			),
 			array(
-				'name'    => 'MainWP Child Reports',
+				'name'    => __( 'Activity log', 'reactwoo-support-connector' ),
 				'purpose' => __( 'Records site activity, such as updates, for your maintenance reports.', 'reactwoo-support-connector' ),
 				'file'    => RW_Whitelabel::REPORTS_FILE,
 				'version' => RW_Component_Installer::plugin_version( RW_Whitelabel::REPORTS_FILE ),
@@ -213,7 +217,7 @@ class RW_Connector_Status_Page {
 
 		if ( $data['hidden'] ) {
 			echo '<h2>' . esc_html__( 'Why some plugins are hidden', 'reactwoo-support-connector' ) . '</h2>';
-			echo '<p>' . esc_html__( 'While ReactWoo maintains this website, the MainWP plugins are hidden from your Plugins list, menus and update notices to keep your admin area tidy. ReactWoo keeps them up to date. They are not hidden from this page. Deactivating or deleting them stops ReactWoo maintenance.', 'reactwoo-support-connector' ) . '</p>';
+			echo '<p>' . esc_html__( 'While ReactWoo maintains this website, the maintenance agent and activity log are hidden from your Plugins list, menus and update notices to keep your admin area tidy. ReactWoo keeps them up to date. They are not hidden from this page. Deactivating or deleting them stops ReactWoo maintenance.', 'reactwoo-support-connector' ) . '</p>';
 		}
 
 		echo '<h2>' . esc_html__( 'Stored on this website', 'reactwoo-support-connector' ) . '</h2>';
@@ -224,7 +228,7 @@ class RW_Connector_Status_Page {
 		echo '</ul>';
 
 		echo '<h2>' . esc_html__( 'Stopping ReactWoo maintenance', 'reactwoo-support-connector' ) . '</h2>';
-		echo '<p>' . esc_html__( 'Disconnect this website from your ReactWoo account first, then deactivate and delete this plugin. Once this plugin is deactivated, the MainWP plugins reappear in your Plugins list and you can remove them there too.', 'reactwoo-support-connector' ) . '</p>';
+		echo '<p>' . esc_html__( 'Disconnect this website from your ReactWoo account first, then deactivate and delete this plugin. Once this plugin is deactivated, the maintenance agent and activity log reappear in your Plugins list and you can remove them there too.', 'reactwoo-support-connector' ) . '</p>';
 		echo '</div>';
 	}
 }

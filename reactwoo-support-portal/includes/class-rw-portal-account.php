@@ -749,8 +749,8 @@ class RW_Portal_Account {
 		echo '<summary>What this adds to your website</summary>';
 		echo '<ul>';
 		echo '<li><strong>ReactWoo Support Connector</strong> links your website to this account and checks that every request really comes from ReactWoo.</li>';
-		echo '<li>When you connect, it installs <strong>MainWP Child</strong> and <strong>MainWP Child Reports</strong>. These let us run updates, health checks and backups, and record activity for your reports.</li>';
-		echo '<li>To keep your admin area tidy, the two MainWP plugins are hidden from your Plugins list, menus and update notices. We keep them up to date.</li>';
+		echo '<li>When you connect, it installs two maintenance plugins: a <strong>maintenance agent</strong> that lets us run updates, health checks and backups, and an <strong>activity log</strong> that records changes for your reports.</li>';
+		echo '<li>To keep your admin area tidy, these two plugins are hidden from your Plugins list, menus and update notices. We keep them up to date.</li>';
 		echo '<li>Before updates we save a safety snapshot of your plugins, themes and database on your website. We keep the 3 most recent, protected from web access.</li>';
 		echo '</ul>';
 		echo '<p>You can see everything ReactWoo has installed at any time under <strong>Tools &rarr; ReactWoo Connect</strong> in your WordPress admin.</p>';

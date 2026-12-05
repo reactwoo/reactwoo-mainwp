@@ -257,7 +257,7 @@ class RW_Maint_Client {
 			$message = 'Maintenance hub responded with an error.';
 			if ( is_array( $data ) && ! empty( $data['code'] ) && 0 === strpos( (string) $data['code'], 'rw_' ) && ! empty( $data['message'] ) ) {
 				$candidate = sanitize_text_field( (string) $data['message'] );
-				if ( '' !== $candidate && strlen( $candidate ) <= 240 ) {
+				if ( '' !== $candidate && strlen( $candidate ) <= 240 && self::customer_safe( $candidate ) ) {
 					$message = $candidate;
 				}
 			}
@@ -272,6 +272,17 @@ class RW_Maint_Client {
 		}
 
 		return is_array( $data ) ? $data : array();
+	}
+
+	/**
+	 * Whether a hub message may be shown to a customer. Messages that name the
+	 * underlying maintenance software are replaced with a generic one.
+	 *
+	 * @param string $message Message.
+	 * @return bool
+	 */
+	public static function customer_safe( $message ) {
+		return false === stripos( (string) $message, 'mainwp' );
 	}
 
 	private static function build_signature_headers( $method, $action, $body ) {

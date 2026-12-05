@@ -69,6 +69,49 @@ class RW_Security {
 	}
 
 	/**
+	 * Verify a request signed by the maintenance hub with the shared hub
+	 * secret (the same key the portal uses to sign its calls to the hub). The
+	 * signed route differs per direction, so a request cannot be replayed the
+	 * other way.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return true|WP_Error
+	 */
+	public static function verify_hub_request( WP_REST_Request $request ) {
+		$opened = class_exists( 'RW_Portal_Secret_Box' ) ? RW_Portal_Secret_Box::read( 'rw_portal_maint_secret' ) : array( 'value' => '' );
+		$secret = (string) $opened['value'];
+		if ( '' === $secret ) {
+			return new WP_Error( 'rw_hub_secret', 'Hub secret unavailable.', array( 'status' => 401 ) );
+		}
+
+		$signature = (string) $request->get_header( 'x-rw-signature' );
+		$timestamp = (string) $request->get_header( 'x-rw-timestamp' );
+		$nonce     = (string) $request->get_header( 'x-rw-nonce' );
+		$path      = (string) $request->get_header( 'x-rw-path' );
+		$route     = (string) $request->get_route();
+		if ( '' === $signature || '' === $timestamp || '' === $nonce || ! ctype_digit( $timestamp ) ) {
+			return new WP_Error( 'rw_hub_signature_missing', 'Missing signature headers.', array( 'status' => 401 ) );
+		}
+		if ( '' !== $path && $path !== $route ) {
+			return new WP_Error( 'rw_hub_path_mismatch', 'Signature path mismatch.', array( 'status' => 401 ) );
+		}
+		if ( abs( time() - (int) $timestamp ) > 300 ) {
+			return new WP_Error( 'rw_hub_skew', 'Timestamp skew too large.', array( 'status' => 401 ) );
+		}
+
+		$payload  = strtoupper( $request->get_method() ) . '|' . $route . '|' . $timestamp . '|' . $nonce . '|' . hash( 'sha256', (string) $request->get_body() );
+		$expected = hash_hmac( 'sha256', $payload, $secret );
+		if ( ! hash_equals( $expected, $signature ) ) {
+			return new WP_Error( 'rw_hub_signature_invalid', 'Signature mismatch.', array( 'status' => 401 ) );
+		}
+		if ( ! RW_Portal_Nonce_Store::claim( 'hub|' . $nonce ) ) {
+			return new WP_Error( 'rw_hub_replay', 'Nonce already used.', array( 'status' => 401 ) );
+		}
+
+		return true;
+	}
+
+	/**
 	 * Paths a request may have been signed with.
 	 *
 	 * Connector 0.5.13+ signs the REST route. Connectors up to 0.5.12, still in

@@ -11,6 +11,33 @@ class RW_Maint_Settings {
 	const OPTION_MAINWP_SECRET = 'rw_maint_mainwp_secret';
 	const OPTION_MAINWP_AUTH   = 'rw_maint_mainwp_auth';
 	const OPTION_REMOTE_PAUSED = 'rw_maint_remote_actions_paused';
+	const OPTION_PORTAL_URL    = 'rw_maint_portal_url';
+
+	/**
+	 * Support Portal base URL (https only), without a trailing slash.
+	 *
+	 * @return string
+	 */
+	public static function portal_url() {
+		$url = trim( (string) get_option( self::OPTION_PORTAL_URL, '' ) );
+
+		return 0 === strpos( $url, 'https://' ) ? rtrim( $url, '/' ) : '';
+	}
+
+	public static function sanitize_portal_url( $value ) {
+		$value = esc_url_raw( trim( (string) $value ), array( 'https' ) );
+
+		return 0 === strpos( $value, 'https://' ) ? rtrim( $value, '/' ) : '';
+	}
+
+	public static function render_portal_url() {
+		printf(
+			'<input type="url" name="%s" class="regular-text" value="%s" placeholder="https://reactwoo.com" />',
+			esc_attr( self::OPTION_PORTAL_URL ),
+			esc_attr( (string) get_option( self::OPTION_PORTAL_URL, '' ) )
+		);
+		echo '<p class="description">HTTPS address of the Support Portal (reactwoo.com). The hub asks it what each site\'s plan allows before remote changes.</p>';
+	}
 
 	/**
 	 * Hub-side kill switch: refuse portal requests that would change customer
@@ -171,6 +198,24 @@ class RW_Maint_Settings {
 			self::OPTION_MAINWP_AUTH,
 			'Auth Mode',
 			array( __CLASS__, 'render_mainwp_auth' ),
+			'rw-maint-settings',
+			'rw_maint_mainwp_section'
+		);
+
+		register_setting(
+			'rw_maint_settings',
+			self::OPTION_PORTAL_URL,
+			array(
+				'type'              => 'string',
+				'sanitize_callback' => array( __CLASS__, 'sanitize_portal_url' ),
+				'default'           => '',
+			)
+		);
+
+		add_settings_field(
+			self::OPTION_PORTAL_URL,
+			'Support Portal URL',
+			array( __CLASS__, 'render_portal_url' ),
 			'rw-maint-settings',
 			'rw_maint_mainwp_section'
 		);

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.21
+Stable tag: 0.5.22
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.22 =
+* New: the site plugin download has a "What this adds to your website" note. It lists the plugins connecting installs, says the MainWP plugins are hidden from the Plugins list, mentions safety snapshots, and points to Tools > ReactWoo Connect.
 
 = 0.5.21 =
 * New: hub-signed GET /reactwoo/v1/hub/sites/{id}/entitlement (connect.entitlement/v1) tells the maintenance hub what a site's plan allows: plan, subscription status, site state, support minutes, capability states from the site profile, whether remote writes are allowed and why not. Signed with the shared hub secret, nonce-protected, valid for one hour.

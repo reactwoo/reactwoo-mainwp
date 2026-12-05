@@ -424,6 +424,49 @@
 	margin-top: 28px;
 }
 
+.rw-maint-disclosure {
+	margin-top: 16px;
+	font-size: 14px;
+	line-height: 1.6;
+	color: var(--rw-muted);
+}
+
+.rw-maint-hero .rw-maint-disclosure,
+.rw-maint-final .rw-maint-disclosure {
+	color: #c2cae2;
+}
+
+.rw-maint-disclosure summary {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	font-weight: 600;
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	cursor: pointer;
+}
+
+.rw-maint-disclosure summary:focus-visible {
+	outline: 2px solid var(--rw-brand);
+	outline-offset: 2px;
+}
+
+.rw-maint-disclosure ul {
+	margin: 8px 0 0;
+	padding-left: 20px;
+	max-width: 60ch;
+}
+
+.rw-maint-disclosure li + li {
+	margin-top: 6px;
+}
+
+.rw-maint-disclosure p {
+	margin: 12px 0 0;
+	max-width: 60ch;
+}
+
 .rw-maint .rw-maint-download + .rw-maint-helper,
 .rw-maint .rw-maint-form + .rw-maint-helper,
 .rw-maint .rw-maint-form + .rw-maint-intro {

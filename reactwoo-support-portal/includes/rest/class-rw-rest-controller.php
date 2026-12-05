@@ -340,6 +340,15 @@ class RW_Rest_Controller {
 
 		$params = (array) $request->get_json_params();
 		$site   = RW_Sites::get_site( $site_id );
+
+		// A clone or unreconnected move must not refresh the real site's status.
+		if ( class_exists( 'RW_Site_Origin' ) ) {
+			$origin = RW_Site_Origin::check_heartbeat( $site, $params );
+			if ( is_wp_error( $origin ) ) {
+				return $origin;
+			}
+		}
+
 		$update = array(
 			'last_seen' => current_time( 'mysql', true ),
 		);

@@ -12,6 +12,7 @@ require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connect
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-secret-box.php';
 require_once __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-secret-box.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-signing.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-origin.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector.php';
 
 if ( ! defined( 'HOUR_IN_SECONDS' ) ) {

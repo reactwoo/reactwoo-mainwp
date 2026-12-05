@@ -272,7 +272,8 @@ class RW_Portal_Sites_Admin {
 				echo '<td>' . esc_html( $site->status ) . '</td>';
 				echo '<td>' . esc_html( self::support_label( (int) $site->subscription_id, isset( $site->site_url ) ? (string) $site->site_url : '', isset( $site->user_id ) ? (int) $site->user_id : 0 ) ) . '</td>';
 				echo '<td>' . ( $site->enroll_url_override ? 'Yes' : 'No' ) . '</td>';
-				echo '<td>' . esc_html( $site->last_seen ? $site->last_seen : 'Never' ) . '</td>';
+				$origin_label = class_exists( 'RW_Site_Origin' ) ? RW_Site_Origin::admin_label( (int) $site->id ) : '';
+				echo '<td>' . esc_html( $site->last_seen ? $site->last_seen : 'Never' ) . ( '' !== $origin_label ? '<br /><strong style="color:#b32d2e">' . esc_html( $origin_label ) . '</strong>' : '' ) . '</td>';
 				echo '<td><a class="button" href="' . esc_url( $action_url ) . '">' . esc_html( $override_label ) . ' Override</a> <a class="button" href="' . esc_url( $rotate_url ) . '" onclick="return confirm(\'Rotate the connection key for this site?\');">Rotate key</a></td>';
 				echo '</tr>';
 			}

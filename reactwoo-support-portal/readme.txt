@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.17
+Stable tag: 0.5.18
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.18 =
+* New: heartbeats from connector 0.5.19+ include the site address. A website that reports its own address change (a clone or unreconnected move) is refused so it cannot pass as the real site. If only the portal's saved address differs, the heartbeat is accepted but flagged; filter `rw_portal_refuse_origin_mismatch` to refuse those too. Mismatches show on Tools > Managed Sites for seven days and are audited once a day as `site_origin_mismatch`.
 
 = 0.5.17 =
 * New: Tools > Managed Sites > Rotate key, and `wp rw-portal rotate-key <site_id>`, replace a site's connection key without reconnecting. If the website's confirmation is lost, both keys stay valid and the new one takes over the first time the website uses it. The old key stays valid for 15 minutes. Needs connector 0.5.18 on the website.

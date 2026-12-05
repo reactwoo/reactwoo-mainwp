@@ -27,6 +27,7 @@ class RW_Connector {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-secret-box.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-nonce-store.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-rotation.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-origin.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-signing.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-mainwp-child-adapter.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';
@@ -93,6 +94,8 @@ class RW_Connector {
 			array(
 				'connector_version' => RW_CONNECTOR_VERSION,
 				'remote_disabled'   => RW_Connector_Signing::remote_disabled(),
+				'site_url'          => home_url(),
+				'origin_changed'    => RW_Connector_Origin::changed(),
 				'wp_version'        => get_bloginfo( 'version' ),
 				'php_version'       => PHP_VERSION,
 				'timezone_string'   => $timezone,
@@ -137,6 +140,7 @@ class RW_Connector {
 		delete_option( 'rw_connector_payload' );
 		delete_option( 'rw_connector_connected_at' );
 		delete_option( 'rw_connector_admin_login' );
+		delete_option( RW_Connector_Origin::OPTION );
 		if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
 			wp_clear_scheduled_hook( self::HEARTBEAT_HOOK );
 		}
@@ -147,6 +151,7 @@ class RW_Connector {
 		update_option( 'rw_connector_site_id', (int) $site_id, false );
 		RW_Connector_Secret_Box::store( self::SECRET_OPTION, $secret );
 		delete_option( self::SECRET_STATE );
+		RW_Connector_Origin::record();
 		delete_option( RW_Connector_Signing::PREVIOUS_OPTION );
 		delete_option( RW_Connector_Signing::PREVIOUS_UNTIL );
 		update_option( 'rw_connector_payload', wp_json_encode( $payload ), false );
@@ -172,6 +177,12 @@ class RW_Connector {
 	 * @return void
 	 */
 	public static function render_secret_notice() {
+		if ( (int) get_option( 'rw_connector_site_id' ) > 0 && RW_Connector_Origin::changed() && current_user_can( 'manage_options' ) ) {
+			echo '<div class="notice notice-error"><p>';
+			echo esc_html__( 'This website address has changed since it was connected to ReactWoo, so ReactWoo maintenance actions are paused here. If the site has moved, reconnect it from your ReactWoo account. If this is a copy (for example a staging site), disconnect it so it is not mistaken for the original.', 'reactwoo-support-connector' );
+			echo '</p></div>';
+		}
+
 		if ( RW_Connector_Signing::remote_disabled() && current_user_can( 'manage_options' ) ) {
 			echo '<div class="notice notice-warning"><p>';
 			echo esc_html__( 'ReactWoo remote access is turned off on this site. Maintenance actions from your ReactWoo account will be refused until it is turned back on.', 'reactwoo-support-connector' );

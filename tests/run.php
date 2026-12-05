@@ -389,7 +389,11 @@ function get_option( $key, $default = false ) {
 	return $default;
 }
 function apply_filters( $tag, $value ) {
-	unset( $tag );
+	if ( isset( $GLOBALS['rw_filters'][ $tag ] ) && is_callable( $GLOBALS['rw_filters'][ $tag ] ) ) {
+		$args = func_get_args();
+		array_shift( $args );
+		return call_user_func_array( $GLOBALS['rw_filters'][ $tag ], $args );
+	}
 	return $value;
 }
 function add_filter() {
@@ -1615,7 +1619,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.17' === RW_PORTAL_VERSION
+		&& '0.5.18' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3608,6 +3612,7 @@ require __DIR__ . '/legacy-signing.php';
 require __DIR__ . '/kill-switches.php';
 require __DIR__ . '/update-gate.php';
 require __DIR__ . '/secret-rotation.php';
+require __DIR__ . '/origin.php';
 
 
 $update_route = RW_Maint_MainWP_Client::lifecycle_route( 'run_updates', 12 );

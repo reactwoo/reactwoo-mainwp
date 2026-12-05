@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.18
+Stable tag: 0.5.19
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.19 =
+* New: clone and move detection. The connector records the site address when it is connected (sites already connected record it on first use). If the address later changes, for example on a staging copy or after a migration, remote actions are refused until the site is reconnected; status reads still work. http/https and www changes do not count. Heartbeats now report the site address, and an admin notice explains what to do.
 
 = 0.5.18 =
 * New: the connection key can be rotated from ReactWoo without reconnecting. The portal sends a new key over the signed channel; the old key keeps working for 15 minutes so requests already in flight are not lost. Repeating a rotation is harmless.

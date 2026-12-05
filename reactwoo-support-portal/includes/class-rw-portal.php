@@ -69,6 +69,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-secret-box.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-nonce-store.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-secrets.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-site-origin.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-security.php';

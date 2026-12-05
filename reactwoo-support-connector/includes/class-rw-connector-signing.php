@@ -134,6 +134,13 @@ class RW_Connector_Signing {
 			return new WP_Error( 'rw_connector_remote_disabled', 'Remote access to this site has been turned off by the site owner.', array( 'status' => 403 ) );
 		}
 
+		if ( class_exists( 'RW_Connector_Origin' ) ) {
+			$origin = RW_Connector_Origin::guard( $request->get_route() );
+			if ( is_wp_error( $origin ) ) {
+				return $origin;
+			}
+		}
+
 		$site_id = (int) get_option( 'rw_connector_site_id' );
 		$secrets = self::verification_secrets();
 

@@ -1586,6 +1586,11 @@ if ( ! function_exists( 'get_current_user_id' ) ) {
 		return isset( $GLOBALS['rw_current_user_id'] ) ? (int) $GLOBALS['rw_current_user_id'] : 0;
 	}
 }
+if ( ! function_exists( 'is_user_logged_in' ) ) {
+	function is_user_logged_in() {
+		return get_current_user_id() > 0;
+	}
+}
 if ( ! function_exists( 'current_user_can' ) ) {
 	function current_user_can( $capability ) {
 		$caps = isset( $GLOBALS['rw_user_caps'] ) ? (array) $GLOBALS['rw_user_caps'] : array();
@@ -1612,6 +1617,7 @@ $GLOBALS['rw_wc_endpoint']     = 'maintenance';
 $GLOBALS['rw_is_account_page'] = false;
 $GLOBALS['rw_query_vars']      = array();
 $GLOBALS['rw_did_action']      = array();
+$GLOBALS['rw_current_user_id'] = 4;
 RW_Portal_Account::enqueue_assets();
 $maintenance_style = isset( $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] ) ? $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] : null;
 rw_test(
@@ -1619,7 +1625,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.19' === RW_PORTAL_VERSION
+		&& '0.5.20' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -1649,18 +1655,64 @@ rw_test( 'other account screens do not enqueue the maintenance stylesheet', ! is
 
 $GLOBALS['rw_enqueued_styles'] = array();
 $GLOBALS['rw_printed_styles']  = array();
+$GLOBALS['rw_enqueued_scripts'] = array();
 $GLOBALS['rw_wc_endpoint']     = '';
 $GLOBALS['rw_is_account_page'] = false;
 $GLOBALS['rw_did_action']      = array( 'wp_head' => 1 );
+$GLOBALS['rw_current_user_id'] = 4;
 ob_start();
 RW_Portal_Account::render();
 $maintenance_markup = ob_get_clean();
 rw_test(
 	'rendering the maintenance endpoint enqueues the stylesheet',
 	isset( $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] )
+		&& isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-maintenance-theme'] )
 		&& in_array( 'rw-portal-maintenance', (array) $GLOBALS['rw_printed_styles'], true )
-		&& false !== strpos( $maintenance_markup, 'Please log in' )
+		&& false !== strpos( $maintenance_markup, 'WooCommerce Subscriptions is required to manage maintenance plans.' )
 );
+
+$GLOBALS['rw_enqueued_styles']  = array();
+$GLOBALS['rw_enqueued_scripts'] = array();
+$GLOBALS['rw_printed_styles']   = array();
+$GLOBALS['rw_wc_endpoint']      = 'maintenance';
+$GLOBALS['rw_is_account_page']  = false;
+$GLOBALS['rw_query_vars']       = array();
+$GLOBALS['rw_current_user_id']  = 0;
+RW_Portal_Account::enqueue_assets();
+rw_test(
+	'a logged-out maintenance page enqueues none of the portal assets',
+	! isset( $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] )
+		&& ! isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-maintenance-theme'] )
+		&& ! isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-support-offer'] )
+);
+
+$GLOBALS['rw_enqueued_styles']  = array();
+$GLOBALS['rw_enqueued_scripts'] = array();
+$GLOBALS['rw_current_user_id']  = 4;
+RW_Portal_Account::enqueue_assets();
+rw_test(
+	'a signed-in maintenance page enqueues the portal assets',
+	isset( $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] )
+		&& isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-maintenance-theme'] )
+		&& isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-support-offer'] )
+);
+
+$GLOBALS['rw_enqueued_styles']  = array();
+$GLOBALS['rw_enqueued_scripts'] = array();
+$GLOBALS['rw_printed_styles']   = array();
+$GLOBALS['rw_current_user_id']  = 0;
+$GLOBALS['rw_did_action']       = array( 'wp_head' => 1 );
+ob_start();
+RW_Portal_Account::render();
+$logged_out_markup = ob_get_clean();
+rw_test(
+	'a logged-out maintenance render shows the login message without portal assets',
+	false !== strpos( $logged_out_markup, 'Please log in' )
+		&& ! isset( $GLOBALS['rw_enqueued_styles']['rw-portal-maintenance'] )
+		&& ! isset( $GLOBALS['rw_enqueued_scripts']['rw-portal-maintenance-theme'] )
+		&& ! in_array( 'rw-portal-maintenance', (array) $GLOBALS['rw_printed_styles'], true )
+);
+$GLOBALS['rw_current_user_id'] = 0;
 
 $ordered_blocks = RW_Portal_Account::sort_subscription_blocks(
 	array(

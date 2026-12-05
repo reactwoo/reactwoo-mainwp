@@ -40,6 +40,9 @@ class RW_Portal_Account {
 		if ( ! self::is_maintenance_request() ) {
 			return;
 		}
+		if ( ! is_user_logged_in() ) {
+			return;
+		}
 
 		self::enqueue_maintenance_style();
 		self::enqueue_support_offer_script();
@@ -342,13 +345,13 @@ class RW_Portal_Account {
 	}
 
 	public static function render() {
-		self::enqueue_maintenance_style();
-
 		$user_id = get_current_user_id();
 		if ( ! $user_id ) {
 			echo '<p>Please log in to manage maintenance.</p>';
 			return;
 		}
+
+		self::enqueue_maintenance_style();
 
 		if ( ! function_exists( 'wcs_get_users_subscriptions' ) ) {
 			echo '<p>WooCommerce Subscriptions is required to manage maintenance plans.</p>';

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.17
+Stable tag: 0.5.18
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.18 =
+* New: the connection key can be rotated from ReactWoo without reconnecting. The portal sends a new key over the signed channel; the old key keeps working for 15 minutes so requests already in flight are not lost. Repeating a rotation is harmless.
 
 = 0.5.17 =
 * New: site-owner kill switch. Set define( 'RW_CONNECTOR_REMOTE_DISABLED', true ) in wp-config.php, or the rw_connector_remote_disabled option to 1, to refuse every signed ReactWoo request. The site keeps working and keeps sending heartbeats, which report that remote access is off. An admin notice shows while it is on.

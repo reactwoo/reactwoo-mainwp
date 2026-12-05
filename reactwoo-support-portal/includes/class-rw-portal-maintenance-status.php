@@ -403,7 +403,7 @@ class RW_Portal_Maintenance_Status {
 			return self::card( 'health', 'Health', 'Site health', 'unknown', 'Not available yet', 'Health and PHP have not been reported yet.' );
 		}
 		if ( 'critical' === $status ) {
-			return self::card( 'health', 'Health', 'Site health', 'attention', 'Critical', 'MainWP reports site health as critical.', $items );
+			return self::card( 'health', 'Health', 'Site health', 'attention', 'Critical', 'Site health checks found a critical issue.', $items );
 		}
 		if ( 'needs_attention' === $status ) {
 			return self::card( 'health', 'Health', 'Site health', 'attention', 'Needs attention', 'A few site health checks need attention.', $items );

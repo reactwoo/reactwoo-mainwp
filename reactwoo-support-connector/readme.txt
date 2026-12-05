@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.20
+Stable tag: 0.5.21
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.21 =
+* New: Tools > ReactWoo Connect, for administrators. It shows the connection state, every plugin ReactWoo installed (including the two maintenance plugins hidden from the Plugins list), what is stored on the site and how to stop ReactWoo maintenance. A Status link is added to the plugin row. No front-end assets.
 
 = 0.5.20 =
 * New: signed, read-only GET reactwoo-connector/v2/profile returns the site profile (connect.site_profile/v1): WordPress, PHP, Elementor, Atomic and WooCommerce versions, environment, maintenance components and the state of each ReactWoo capability. It contains no secrets, no personal data and no plugin list. Capabilities that change the site show as off while the owner has turned remote access off or the site address has changed.
@@ -45,8 +48,8 @@ Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from
 * Version realigned with update catalog; no functional changes.
 
 = 0.3.1 =
-* Recognise the ReactWoo dashboard by host, so sites whose MainWP Child stored the /wp-admin/ server URL re-enrol instead of being blocked.
-* Re-enrol only when the stored MainWP site still matches, and ignore leftover Child options unless the plugin is active.
+* Recognise the ReactWoo dashboard by host, so sites whose maintenance agent stored the /wp-admin/ server URL re-enrol instead of being blocked.
+* Re-enrol only when the stored maintenance site still matches, and ignore leftover maintenance agent settings unless the plugin is active.
 
 = 0.3.0 =
 * Install the pinned maintenance components from a signed request after enrolment.

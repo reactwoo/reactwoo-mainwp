@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.19
+Stable tag: 0.5.20
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.20 =
+* New: signed, read-only GET reactwoo-connector/v2/profile returns the site profile (connect.site_profile/v1): WordPress, PHP, Elementor, Atomic and WooCommerce versions, environment, maintenance components and the state of each ReactWoo capability. It contains no secrets, no personal data and no plugin list. Capabilities that change the site show as off while the owner has turned remote access off or the site address has changed.
 
 = 0.5.19 =
 * New: clone and move detection. The connector records the site address when it is connected (sites already connected record it on first use). If the address later changes, for example on a staging copy or after a migration, remote actions are refused until the site is reconnected; status reads still work. http/https and www changes do not count. Heartbeats now report the site address, and an admin notice explains what to do.

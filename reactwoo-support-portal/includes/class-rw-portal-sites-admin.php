@@ -268,7 +268,8 @@ class RW_Portal_Sites_Admin {
 				echo '<td>' . esc_html( $site->id ) . '</td>';
 				echo '<td>' . esc_html( $site->user_id ) . '</td>';
 				echo '<td>' . esc_html( $site->subscription_id ) . '</td>';
-				echo '<td><strong>' . esc_html( $site->site_name ) . '</strong><br /><small>' . esc_html( $site->site_url ) . '</small></td>';
+				$profile_line = class_exists( 'RW_Site_Profile' ) ? RW_Site_Profile::summary( (int) $site->id ) : '';
+				echo '<td><strong>' . esc_html( $site->site_name ) . '</strong><br /><small>' . esc_html( $site->site_url ) . '</small>' . ( '' !== $profile_line ? '<br /><small>' . esc_html( $profile_line ) . '</small>' : '' ) . '</td>';
 				echo '<td>' . esc_html( $site->status ) . '</td>';
 				echo '<td>' . esc_html( self::support_label( (int) $site->subscription_id, isset( $site->site_url ) ? (string) $site->site_url : '', isset( $site->user_id ) ? (int) $site->user_id : 0 ) ) . '</td>';
 				echo '<td>' . ( $site->enroll_url_override ? 'Yes' : 'No' ) . '</td>';

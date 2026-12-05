@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.18
+Stable tag: 0.5.19
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.19 =
+* New: after a heartbeat, the portal fetches the site profile in the background when the stored one is older than 12 hours, keeps only the contract fields, and shows a one-line summary (versions, environment, actions available) on Tools > Managed Sites. Connectors before 0.5.20 are shown as too old to report one.
 
 = 0.5.18 =
 * New: heartbeats from connector 0.5.19+ include the site address. A website that reports its own address change (a clone or unreconnected move) is refused so it cannot pass as the real site. If only the portal's saved address differs, the heartbeat is accepted but flagged; filter `rw_portal_refuse_origin_mismatch` to refuse those too. Mismatches show on Tools > Managed Sites for seven days and are audited once a day as `site_origin_mismatch`.

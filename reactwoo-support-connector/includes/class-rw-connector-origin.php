@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class RW_Connector_Origin {
 
 	const OPTION     = 'rw_connector_enrolled_origin';
-	const READ_ROUTES = array( '/reactwoo-connector/v2/status', '/reactwoo-connector/v2/snapshot-status', '/reactwoo-connector/v1/status' );
+	const READ_ROUTES = array( '/reactwoo-connector/v2/status', '/reactwoo-connector/v2/snapshot-status', '/reactwoo-connector/v1/status', '/reactwoo-connector/v2/profile' );
 
 	/**
 	 * host[:port][/path], lower case, without scheme or a leading "www.".

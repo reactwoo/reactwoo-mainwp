@@ -380,6 +380,10 @@ class RW_Rest_Controller {
 
 		RW_Sites::update_site( $site_id, $update );
 
+		if ( class_exists( 'RW_Site_Profile' ) ) {
+			RW_Site_Profile::maybe_schedule( $site_id );
+		}
+
 		RW_Audit::log(
 			'site_heartbeat',
 			array(

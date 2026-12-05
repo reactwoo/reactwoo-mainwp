@@ -66,6 +66,16 @@ class RW_Rest_Controller {
 
 		register_rest_route(
 			'reactwoo/v1',
+			'/hub/sites/(?P<id>\d+)/entitlement',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( 'RW_Site_Entitlement', 'handle' ),
+				'permission_callback' => array( 'RW_Security', 'verify_hub_request' ),
+			)
+		);
+
+		register_rest_route(
+			'reactwoo/v1',
 			'/sites/heartbeat',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,

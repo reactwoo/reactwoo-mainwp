@@ -99,6 +99,10 @@ class RW_DB {
 	public static function table( $name ) {
 		return 'rw_' . $name;
 	}
+	public static function table_exists( $table ) {
+		unset( $table );
+		return false;
+	}
 }
 
 class RW_Maint_DB {
@@ -551,8 +555,8 @@ function wp_remote_retrieve_header( $response, $header ) {
 	return '';
 }
 function wp_remote_get( $url, $args = array() ) {
-	unset( $args );
-	$GLOBALS['rw_http_get_log'][] = $url;
+	$GLOBALS['rw_http_get_log'][]  = $url;
+	$GLOBALS['rw_http_get_args'][] = array( 'url' => $url, 'args' => $args );
 	if ( isset( $GLOBALS['rw_http_get'][ $url ] ) ) {
 		return $GLOBALS['rw_http_get'][ $url ];
 	}
@@ -1625,7 +1629,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.20' === RW_PORTAL_VERSION
+		&& '0.5.21' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3542,8 +3546,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.12',
-	false !== strpos( $bridge_php, 'Version: 0.3.12' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.12' )" )
+	'bridge version is 0.3.13',
+	false !== strpos( $bridge_php, 'Version: 0.3.13' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.13' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4058,6 +4062,7 @@ require __DIR__ . '/update-gate.php';
 require __DIR__ . '/secret-rotation.php';
 require __DIR__ . '/origin.php';
 require __DIR__ . '/site-profile.php';
+require __DIR__ . '/entitlement.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

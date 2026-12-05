@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.20
+Stable tag: 0.5.21
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.21 =
+* New: hub-signed GET /reactwoo/v1/hub/sites/{id}/entitlement (connect.entitlement/v1) tells the maintenance hub what a site's plan allows: plan, subscription status, site state, support minutes, capability states from the site profile, whether remote writes are allowed and why not. Signed with the shared hub secret, nonce-protected, valid for one hour.
 
 = 0.5.20 =
 * Fix: Portal styles and scripts on the maintenance page now load only for signed-in customers.

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/site_profile/v1",
+  "title": "connect.site_profile/v1",
+  "description": "Signed, read-only site profile returned by GET /reactwoo-connector/v2/profile (connector 0.5.20+). No secrets, no personal data, no full plugin list.",
+  "type": "object",
+  "required": ["schema", "site_id", "protocol", "connector_version", "origin", "environment", "wp_version", "php_version", "multisite", "builder", "woocommerce", "maintenance", "capabilities", "generated_at"],
+  "properties": {
+    "schema": { "const": "connect.site_profile/v1" },
+    "site_id": { "type": "integer", "minimum": 0 },
+    "protocol": { "type": "string", "examples": ["v3"] },
+    "connector_version": { "type": "string" },
+    "origin": { "type": "string", "description": "home_url() of the site" },
+    "environment": { "enum": ["production", "staging", "development", "local", "clone"] },
+    "wp_version": { "type": "string" },
+    "php_version": { "type": "string" },
+    "multisite": { "type": "boolean" },
+    "builder": {
+      "type": "object",
+      "required": ["elementor", "elementor_pro", "atomic", "atomic_pro"],
+      "properties": {
+        "elementor": { "type": "string" },
+        "elementor_pro": { "type": "string" },
+        "atomic": { "type": "string" },
+        "atomic_pro": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "woocommerce": {
+      "type": "object",
+      "required": ["version", "hpos"],
+      "properties": { "version": { "type": "string" }, "hpos": { "type": "boolean" } },
+      "additionalProperties": false
+    },
+    "maintenance": {
+      "type": "object",
+      "required": ["child_active", "child_version", "reports_active"],
+      "properties": {
+        "child_active": { "type": "boolean" },
+        "child_version": { "type": "string" },
+        "reports_active": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": ["id", "version", "state"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_.]{1,47}$" },
+          "version": { "type": "integer", "minimum": 0 },
+          "state": { "enum": ["enabled", "unsupported", "disabled_by_owner", "disabled_origin_changed", "available_not_enabled", "not_entitled"] }
+        },
+        "additionalProperties": false
+      }
+    },
+    "generated_at": { "type": "string", "format": "date-time" }
+  },
+  "additionalProperties": false
+}

@@ -434,7 +434,7 @@ class RW_WordPress_Client {
 	/**
 	 * Connector routes that only read, allowed while remote actions are paused.
 	 */
-	const PAUSE_READ_ROUTES = array( '/reactwoo-connector/v2/status', '/reactwoo-connector/v2/snapshot-status' );
+	const PAUSE_READ_ROUTES = array( '/reactwoo-connector/v2/status', '/reactwoo-connector/v2/snapshot-status', '/reactwoo-connector/v2/profile' );
 
 	public static function signed_connector_request( $rest_root, $route, $method, $body, $site_id, $secret, $timeout ) {
 		if ( class_exists( 'RW_Portal_Settings' ) && RW_Portal_Settings::remote_actions_paused()

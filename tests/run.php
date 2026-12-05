@@ -1619,7 +1619,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.18' === RW_PORTAL_VERSION
+		&& '0.5.19' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3556,6 +3556,7 @@ require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connect
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-security-scan.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-snapshot.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-rotation.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-profile.php';
 $GLOBALS['rw_registered_routes'] = array();
 RW_Connector::register_routes();
 $connector_routes = $GLOBALS['rw_registered_routes'];
@@ -3608,11 +3609,6 @@ unset( $GLOBALS['rw_options']['rw_connector_site_id'], $GLOBALS['rw_options']['r
 rw_test( 'route_from_url reads rest_route', '/reactwoo/v1/sites/heartbeat' === RW_Connector_Signing::route_from_url( 'https://a.example/index.php?rest_route=%2Freactwoo%2Fv1%2Fsites%2Fheartbeat' ) );
 rw_test( 'route_from_url strips a subdirectory wp-json prefix', '/reactwoo/v1/x' === RW_Connector_Signing::route_from_url( 'https://a.example/shop/wp-json/reactwoo/v1/x' ) );
 
-require __DIR__ . '/legacy-signing.php';
-require __DIR__ . '/kill-switches.php';
-require __DIR__ . '/update-gate.php';
-require __DIR__ . '/secret-rotation.php';
-require __DIR__ . '/origin.php';
 
 
 $update_route = RW_Maint_MainWP_Client::lifecycle_route( 'run_updates', 12 );
@@ -4003,6 +3999,13 @@ rw_test(
 		&& false !== strpos( file_get_contents( __DIR__ . '/../reactwoo-support-portal/templates/partials/customer-actions.php' ), 'updates_status_text' )
 		&& false === strpos( $u_all . $u_busy_copy, "\u{2014}" )
 );
+
+require __DIR__ . '/legacy-signing.php';
+require __DIR__ . '/kill-switches.php';
+require __DIR__ . '/update-gate.php';
+require __DIR__ . '/secret-rotation.php';
+require __DIR__ . '/origin.php';
+require __DIR__ . '/site-profile.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

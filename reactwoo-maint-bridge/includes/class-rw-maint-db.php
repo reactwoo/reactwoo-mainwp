@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.2';
+	const DB_VERSION = '1.3';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -67,6 +67,7 @@ class RW_Maint_DB {
 		$sites_table = self::table( 'sites' );
 		$audit_table = self::table( 'audit_log' );
 		$idem_table  = self::table( 'idempotency' );
+		$jobs_table  = self::table( 'connect_jobs' );
 
 		$sites_sql = "CREATE TABLE {$sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -119,9 +120,36 @@ class RW_Maint_DB {
 			UNIQUE KEY idempotency_key (idempotency_key)
 		) {$charset_collate};";
 
+		$jobs_sql = "CREATE TABLE {$jobs_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			job_id CHAR(26) NOT NULL,
+			idempotency_key VARCHAR(128) NOT NULL,
+			args_hash CHAR(64) NOT NULL,
+			portal_site_id BIGINT(20) UNSIGNED NOT NULL,
+			tenant_id BIGINT(20) UNSIGNED NOT NULL,
+			capability VARCHAR(48) NOT NULL,
+			args LONGTEXT DEFAULT NULL,
+			state VARCHAR(20) NOT NULL,
+			attempts INT(10) UNSIGNED NOT NULL DEFAULT 0,
+			actor VARCHAR(64) DEFAULT NULL,
+			error_code VARCHAR(64) DEFAULT NULL,
+			result LONGTEXT DEFAULT NULL,
+			run_after DATETIME NOT NULL,
+			started_at DATETIME DEFAULT NULL,
+			finished_at DATETIME DEFAULT NULL,
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY job_id (job_id),
+			UNIQUE KEY idempotency_key (idempotency_key),
+			KEY state_run (state, run_after),
+			KEY site_state (portal_site_id, state)
+		) {$charset_collate};";
+
 		dbDelta( $sites_sql );
 		dbDelta( $audit_sql );
 		dbDelta( $idem_sql );
+		dbDelta( $jobs_sql );
 
 		update_option( 'rw_maint_db_version', self::DB_VERSION );
 	}

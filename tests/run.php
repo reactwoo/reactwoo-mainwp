@@ -3546,8 +3546,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.13',
-	false !== strpos( $bridge_php, 'Version: 0.3.13' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.13' )" )
+	'bridge version is 0.3.14',
+	false !== strpos( $bridge_php, 'Version: 0.3.14' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.14' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4063,6 +4063,7 @@ require __DIR__ . '/secret-rotation.php';
 require __DIR__ . '/origin.php';
 require __DIR__ . '/site-profile.php';
 require __DIR__ . '/entitlement.php';
+require __DIR__ . '/connect-gateway.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

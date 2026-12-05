@@ -16,10 +16,12 @@ final class RW_Maint_Bridge {
 		RW_Maint_MainWP::register();
 		RW_Maint_MainWP_Client::register();
 		RW_Maint_Update_Guard::register();
+		RW_Connect_Gateway::register();
 		RW_Maint_Settings::register();
 		RW_Maint_Audit_Admin::register();
 		RW_Maint_Dashboard::register();
 		add_action( 'rest_api_init', array( 'RW_Maint_Rest_Controller', 'register_routes' ) );
+		add_action( 'rest_api_init', array( 'RW_Connect_Rest', 'register_routes' ) );
 	}
 
 	public static function activate() {
@@ -44,6 +46,9 @@ final class RW_Maint_Bridge {
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-mainwp-status.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-update-guard.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-portal-client.php';
+		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-job-store.php';
+		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-gateway.php';
+		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-rest.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-settings.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-audit-admin.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-dashboard.php';

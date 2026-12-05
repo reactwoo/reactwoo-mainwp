@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/entitlement/v1",
   "title": "connect.entitlement/v1",
-  "description": "What a managed site's plan allows now. Served by the Support Portal on GET /reactwoo/v1/hub/sites/{id}/entitlement, signed by the maintenance hub with the shared hub secret (portal 0.5.20+, bridge 0.3.13+). Gateways cache it until valid_until at most (the bridge client caches 5 minutes) and refuse remote writes without it.",
+  "description": "What a managed site's plan allows now. Served by the Support Portal on GET /reactwoo/v1/hub/sites/{id}/entitlement, signed by the maintenance hub with the shared hub secret (portal 0.5.21+, bridge 0.3.13+). Gateways cache it until valid_until at most (the bridge client caches 5 minutes) and refuse remote writes without it.",
   "type": "object",
   "required": ["schema", "tenant_id", "site_id", "subscription_id", "maintenance_plan", "subscription_status", "site_state", "site_url", "remote_actions_paused", "allowances", "capabilities", "plugin_entitlements", "writes_allowed", "reasons", "valid_until"],
   "properties": {

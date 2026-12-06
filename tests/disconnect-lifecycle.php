@@ -62,7 +62,7 @@ rw_test( 'the disconnect route forgets the key and stops heartbeats', ! isset( $
 // Portal tells the site on customer disconnect, before telling the hub.
 $dl_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-account.php' );
 $dl_fn  = substr( $dl_src, strpos( $dl_src, 'private static function handle_disconnect_site' ), 1500 );
-rw_test( 'a customer disconnect tells the website to forget its key', false !== strpos( $dl_fn, 'self::tell_site_disconnected( $site );' ) && strpos( $dl_fn, "array( 'status' => 'disconnected' )" ) < strpos( $dl_fn, 'self::tell_site_disconnected(' ) );
+rw_test( 'a customer disconnect tells the website to forget its key', false !== strpos( $dl_fn, 'self::tell_site_disconnected( $site );' ) && false !== strpos( $dl_fn, "'status'           => 'disconnected'," ) && strpos( $dl_fn, "'status'           => 'disconnected'," ) < strpos( $dl_fn, 'self::tell_site_disconnected(' ) );
 
 $GLOBALS['rw_options'] = $dl_opts;
 RW_Sites::$sites       = $dl_sites_before;

@@ -1651,7 +1651,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.25' === RW_PORTAL_VERSION
+		&& '0.5.26' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -4093,6 +4093,7 @@ require __DIR__ . '/connect-gateway.php';
 require __DIR__ . '/connect-status-page.php';
 require __DIR__ . '/enrol-wait.php';
 require __DIR__ . '/disconnect-lifecycle.php';
+require __DIR__ . '/retest-fixes.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

@@ -17,6 +17,45 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
+if ( ! function_exists( 'rw_connector_uninstall_remove_plugin_dir' ) ) {
+	/**
+	 * Delete one maintenance plugin folder that this connector installed.
+	 *
+	 * @param string $plugins_dir WP_PLUGIN_DIR.
+	 * @param string $slug        mainwp-child or mainwp-child-reports.
+	 * @return bool Whether the folder is gone.
+	 */
+	function rw_connector_uninstall_remove_plugin_dir( $plugins_dir, $slug ) {
+		if ( ! in_array( $slug, array( 'mainwp-child', 'mainwp-child-reports' ), true ) ) {
+			return false;
+		}
+		$base = realpath( (string) $plugins_dir );
+		$path = $base ? $base . DIRECTORY_SEPARATOR . $slug : '';
+		if ( ! $base || ! file_exists( $path ) ) {
+			return true;
+		}
+		$real = realpath( $path );
+		if ( is_link( $path ) || ! $real || dirname( $real ) !== $base || ! is_dir( $real ) ) {
+			return false;
+		}
+		$items = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator( $real, FilesystemIterator::SKIP_DOTS ),
+			RecursiveIteratorIterator::CHILD_FIRST
+		);
+		foreach ( $items as $item ) {
+			$item_path = $item->getPathname();
+			if ( $item->isLink() || ! $item->isDir() ) {
+				@unlink( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.unlink_unlink -- uninstall fallback when WP_Filesystem is unavailable; failure leaves the file for the owner.
+			} else {
+				@rmdir( $item_path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- as above.
+			}
+		}
+		@rmdir( $real ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- as above.
+
+		return ! file_exists( $real );
+	}
+}
+
 $rw_allowed = array( 'mainwp-child/mainwp-child.php', 'mainwp-child-reports/mainwp-child-reports.php' );
 $rw_ours    = array_values( array_intersect( $rw_allowed, (array) get_option( 'rw_connector_installed_components', array() ) ) );
 
@@ -34,9 +73,16 @@ if ( ! empty( $rw_ours ) ) {
 		}
 	}
 	if ( function_exists( 'delete_plugins' ) ) {
-		// Can fail if the server needs FTP credentials; the plugins are then
-		// left inactive and visible, and the owner can delete them.
 		delete_plugins( $rw_ours );
+	}
+	// delete_plugins() needs WordPress's filesystem layer, which is often not
+	// available during an uninstall (it then returns false and leaves the
+	// folders). Remove what is left directly, but only these plugin folders,
+	// only inside the plugins directory, and without following links.
+	if ( defined( 'WP_PLUGIN_DIR' ) ) {
+		foreach ( $rw_ours as $rw_file ) {
+			rw_connector_uninstall_remove_plugin_dir( WP_PLUGIN_DIR, dirname( $rw_file ) );
+		}
 	}
 }
 

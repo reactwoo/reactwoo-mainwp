@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.25
+Stable tag: 0.5.26
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.26 =
+* Fix: a first-time Connect could be refused with "This plan already includes its website" because an earlier attempt that never connected (a timeout, a mistyped address, an abandoned authorisation) still used the plan's website slot. Only live sites and setups in progress count now. Connecting the same address again reuses that row; other abandoned attempts are set aside (superseded). A refusal is audited (maintenance_connect_refused).
+* Fix: disconnect sets the connection state to not started as well as the status to disconnected.
 
 = 0.5.25 =
 * Fix: a heartbeat from a disconnected website is refused (rw_site_disconnected) and no longer marks it connected again. A heartbeat never resumes maintenance the customer paused.

@@ -41,21 +41,52 @@ class RW_Connection_Orchestrator {
 				return new WP_Error( 'rw_site_url_mismatch', 'Use the website address already saved for this connection.', array( 'status' => 409 ) );
 			}
 		} else {
-			$allowed = RW_Maintenance_Entitlements::allows_another_site(
-				$entitlement,
-				RW_Sites::count_sites_for_subscription( $subscription_id )
-			);
-			if ( is_wp_error( $allowed ) ) {
-				return $allowed;
+			$split = RW_Sites::slot_split_for_subscription( $subscription_id );
+			$site  = null;
+			// The same address as an earlier attempt that never connected: set
+			// that row up again instead of adding a second one.
+			foreach ( $split['abandoned'] as $row ) {
+				if ( (int) $row->user_id === (int) $user_id && RW_Site_Url::same_site( $row->site_url, $canonical ) ) {
+					$site = $row;
+					break;
+				}
 			}
 
-			$site_id = self::create_site_row( $user_id, $subscription_id, $canonical );
-			if ( is_wp_error( $site_id ) ) {
-				return $site_id;
+			if ( ! $site ) {
+				$allowed = RW_Maintenance_Entitlements::allows_another_site( $entitlement, count( $split['holding'] ) );
+				if ( is_wp_error( $allowed ) ) {
+					RW_Audit::log(
+						'maintenance_connect_refused',
+						array(
+							'user_id'         => (int) $user_id,
+							'subscription_id' => (int) $subscription_id,
+							'error_code'      => $allowed->get_error_code(),
+						)
+					);
+					return $allowed;
+				}
+
+				$site_id = self::create_site_row( $user_id, $subscription_id, $canonical );
+				if ( is_wp_error( $site_id ) ) {
+					return $site_id;
+				}
+				$site = RW_Sites::get_site( $site_id );
 			}
-			$site = RW_Sites::get_site( $site_id );
 			self::apply_site_details( $site, $details );
-			$site = RW_Sites::get_site( $site_id );
+			$site = RW_Sites::get_site( (int) $site->id );
+
+			// Earlier attempts that never connected no longer show on the account.
+			foreach ( $split['abandoned'] as $row ) {
+				if ( (int) $row->id !== (int) $site->id ) {
+					RW_Sites::update_site(
+						(int) $row->id,
+						array(
+							'status'                => 'disconnected',
+							'connection_error_code' => 'superseded',
+						)
+					);
+				}
+			}
 		}
 
 		$existing_snapshot = $subscription->get_meta( RW_Maintenance_Entitlements::SNAPSHOT_META, true );
@@ -765,6 +796,39 @@ class RW_Connection_Orchestrator {
 	 * @param object $site Managed site row.
 	 * @return bool
 	 */
+	/**
+	 * Which of a subscription's sites use a website slot.
+	 *
+	 * Holding: live (connected, paused or in error after connecting), or a
+	 * setup in progress. Abandoned: never connected and no setup in progress.
+	 * Disconnected sites are in neither.
+	 *
+	 * @param object[] $rows Managed site rows.
+	 * @param int[]    $open_site_ids Sites with an open connection attempt.
+	 * @return array{holding:object[],abandoned:object[]}
+	 */
+	public static function slot_split( array $rows, array $open_site_ids ) {
+		$open  = array_map( 'intval', $open_site_ids );
+		$split = array(
+			'holding'   => array(),
+			'abandoned' => array(),
+		);
+		foreach ( $rows as $row ) {
+			$status = isset( $row->status ) ? (string) $row->status : '';
+			if ( 'disconnected' === $status ) {
+				continue;
+			}
+			$live = in_array( $status, array( 'connected', 'suspended', 'error' ), true ) || ! empty( $row->connected_at );
+			if ( $live || in_array( (int) $row->id, $open, true ) ) {
+				$split['holding'][] = $row;
+			} else {
+				$split['abandoned'][] = $row;
+			}
+		}
+
+		return $split;
+	}
+
 	public static function record_is_connected( $site ) {
 		if ( ! is_object( $site ) ) {
 			return false;

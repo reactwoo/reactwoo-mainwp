@@ -187,6 +187,33 @@ class RW_Connection_Attempts {
 		return $row;
 	}
 
+	/**
+	 * Sites with a setup in progress: an attempt that has neither finished nor
+	 * expired.
+	 *
+	 * @param int[] $site_ids Managed site ids.
+	 * @return int[]
+	 */
+	public static function open_site_ids( array $site_ids ) {
+		global $wpdb;
+
+		$site_ids = array_values( array_filter( array_map( 'absint', $site_ids ) ) );
+		if ( empty( $site_ids ) ) {
+			return array();
+		}
+		$table        = RW_DB::table( 'connection_attempts' );
+		$placeholders = implode( ',', array_fill( 0, count( $site_ids ), '%d' ) );
+		$params       = array_merge( $site_ids, array( gmdate( 'Y-m-d H:i:s' ) ) );
+		$found        = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT DISTINCT managed_site_id FROM {$table} WHERE managed_site_id IN ({$placeholders}) AND completed_at IS NULL AND expires_at >= %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name and %d placeholders only.
+				$params
+			)
+		);
+
+		return array_map( 'intval', is_array( $found ) ? $found : array() );
+	}
+
 	public static function get_by_state( $state ) {
 		global $wpdb;
 

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.22
+Stable tag: 0.5.23
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.23 =
+* Fix: deleting this plugin now also removes the maintenance plugin folders it installed when WordPress cannot delete them itself (no filesystem access during uninstall). Only those two folders, only inside the plugins directory, and links are never followed.
 
 = 0.5.22 =
 * Fix: when the customer disconnects the website, it forgets its connection key and stops sending heartbeats. A signed disconnect call from ReactWoo does this straight away. If the website was offline at the time, it does it on its next heartbeat, when ReactWoo replies that it is disconnected.

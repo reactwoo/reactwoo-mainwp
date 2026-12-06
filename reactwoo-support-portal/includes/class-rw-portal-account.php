@@ -1263,6 +1263,13 @@ class RW_Portal_Account {
 				return $site;
 			}
 		}
+		// All disconnected: show the website the customer disconnected, not an
+		// earlier attempt that was set aside when they connected another address.
+		foreach ( $sites as $site ) {
+			if ( ! isset( $site->connection_error_code ) || 'superseded' !== $site->connection_error_code ) {
+				return $site;
+			}
+		}
 
 		return $sites[0];
 	}
@@ -1976,7 +1983,13 @@ class RW_Portal_Account {
 			return;
 		}
 
-		RW_Sites::update_site( (int) $site->id, array( 'status' => 'disconnected' ) );
+		RW_Sites::update_site(
+			(int) $site->id,
+			array(
+				'status'           => 'disconnected',
+				'connection_state' => RW_Connection_State::NOT_STARTED,
+			)
+		);
 		self::tell_site_disconnected( $site );
 		$maint_result = RW_Maint_Client::update_site_status( $site, 'disconnect' );
 		if ( is_wp_error( $maint_result ) ) {

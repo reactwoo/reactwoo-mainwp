@@ -4,7 +4,7 @@
 
 **Who:** Grok (cPanel, WP-CLI, portal and maint admin). **Time:** about 1 hour per run. **Where:** staging portal, maint and a **disposable** WordPress site. Never use a customer site.
 
-Versions: portal 0.5.25 (staging), bridge 0.3.16 (maint), connector 0.5.22 from the catalogue.
+Versions: portal 0.5.26 (staging), bridge 0.3.16 (maint), connector 0.5.23.
 
 ## 0. Set up
 

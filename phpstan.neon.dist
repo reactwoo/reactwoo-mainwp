@@ -1,0 +1,27 @@
+includes:
+    - vendor/szepeviktor/phpstan-wordpress/extension.neon
+    - phpstan-baseline.neon
+
+parameters:
+    level: 5
+    phpVersion: 70400
+    paths:
+        - reactwoo-support-connector
+        - reactwoo-support-portal
+        - reactwoo-maint-bridge
+    excludePaths:
+        analyse:
+            - reactwoo-support-portal/downloads/*
+    bootstrapFiles:
+        - tools/static/phpstan-bootstrap.php
+    scanFiles:
+        - vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
+    dynamicConstantNames:
+        - RW_CONNECTOR_REMOTE_DISABLED
+        - RW_MAINT_REMOTE_ACTIONS_PAUSED
+        - RW_PORTAL_REMOTE_ACTIONS_PAUSED
+        - MAINWP_CHILD_VERSION
+        - AUTH_KEY
+        - SECURE_AUTH_KEY
+    reportUnmatchedIgnoredErrors: true
+    treatPhpDocTypesAsCertain: false

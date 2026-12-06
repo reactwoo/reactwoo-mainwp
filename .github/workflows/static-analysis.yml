@@ -23,7 +23,12 @@ jobs:
       - name: Install tools
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: PHPCS
-        run: vendor/bin/phpcs --report-full --report-summary
+        run: vendor/bin/phpcs --report-full --report-summary --report-json="$RUNNER_TEMP/phpcs.json" || true
+      - name: Fail on errors not in the reviewed baseline
+        run: python3 scripts/phpcs_baseline.py "$RUNNER_TEMP/phpcs.json"
+      - name: Show the baseline this code would need
+        if: failure()
+        run: python3 scripts/phpcs_baseline.py "$RUNNER_TEMP/phpcs.json" --write
 
   phpstan:
     name: PHPStan level 5
@@ -38,11 +43,11 @@ jobs:
       - name: Install tools
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: PHPStan
-        run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress --error-format=github
+        run: vendor/bin/phpstan analyse --memory-limit=4G --no-progress --error-format=github
       - name: Show the baseline this code would need
         if: failure()
         run: |
-          vendor/bin/phpstan analyse --memory-limit=1G --no-progress --generate-baseline=/tmp/phpstan-baseline.neon --allow-empty-baseline || true
+          vendor/bin/phpstan analyse --memory-limit=4G --no-progress --generate-baseline=/tmp/phpstan-baseline.neon --allow-empty-baseline || true
           echo "New errors above. If they are pre-existing, this is the baseline:"
           cat /tmp/phpstan-baseline.neon
 

@@ -24,6 +24,6 @@
     },
     "scripts": {
         "lint": "phpcs",
-        "analyse": "phpstan analyse --memory-limit=1G --no-progress"
+        "analyse": "phpstan analyse --memory-limit=4G --no-progress"
     }
 }

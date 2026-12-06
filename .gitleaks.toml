@@ -9,4 +9,6 @@ useDefault = true
 description = "Deterministic fake keys used by the test harness"
 regexes = [
   '''str_repeat\(\s*'[0-9a-f]{1,4}'\s*,\s*\d+\s*\)''',
+  # Fake Wordfence licence key in tests/wordfence-onboarding.php.
+  '''abc123def4567890''',
 ]

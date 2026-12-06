@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<ruleset name="ReactWoo maintenance plugins">
+	<description>Security and compatibility rules for the three plugins. Full WordPress style is not enforced on existing code.</description>
+
+	<file>reactwoo-support-connector</file>
+	<file>reactwoo-support-portal</file>
+	<file>reactwoo-maint-bridge</file>
+
+	<exclude-pattern>*/vendor/*</exclude-pattern>
+	<exclude-pattern>*/downloads/*</exclude-pattern>
+	<exclude-pattern>*/assets/*</exclude-pattern>
+
+	<arg name="extensions" value="php"/>
+	<arg name="colors"/>
+	<arg value="sp"/>
+	<arg name="parallel" value="8"/>
+
+	<!-- Every plugin declares Requires PHP: 7.4. -->
+	<config name="testVersion" value="7.4-"/>
+	<config name="minimum_wp_version" value="6.0"/>
+	<rule ref="PHPCompatibilityWP"/>
+
+	<!-- Security: output escaping, nonces, input sanitising, SQL. -->
+	<rule ref="WordPress.Security"/>
+	<rule ref="WordPress.DB.PreparedSQL"/>
+	<rule ref="WordPress.DB.PreparedSQLPlaceholders"/>
+	<rule ref="WordPress.PHP.NoSilencedErrors"/>
+	<rule ref="WordPress.PHP.DontExtract"/>
+	<rule ref="WordPress.PHP.RestrictedPHPFunctions"/>
+	<rule ref="WordPress.WP.DeprecatedFunctions"/>
+	<rule ref="Generic.PHP.Syntax"/>
+	<rule ref="Generic.PHP.BacktickOperator"/>
+	<rule ref="Squiz.PHP.Eval"/>
+</ruleset>

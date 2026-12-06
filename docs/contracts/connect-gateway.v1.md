@@ -8,7 +8,7 @@ Namespace `reactwoo-connect/v1` on the maint bridge (0.3.14+). Only the Support 
 | `POST /jobs/{job_id}/status` | `tenant_id` | 200 job, 404 if missing or another tenant |
 | `POST /jobs/{job_id}/cancel` | `tenant_id` | 200 cancelled; 409 if already started |
 
-Job: `job_id` (26 hex), `state`, `capability`, `portal_site_id`, `attempts`, `error_code`, `result`, `created_at`, `finished_at`. Arguments and idempotency keys are never returned.
+Job (`connect.job/v1`, schema `connect-job.v1.schema.json`): `schema`, `job_id` (26 hex), `state`, `capability`, `portal_site_id`, `attempts`, `error_code` (null when none), `result`, `created_at`, `finished_at` (RFC 3339 UTC, null until finished). Arguments and idempotency keys are never returned. Errors use the WordPress REST shape `{code, message, data: {status}}` (`connect-error.v1.schema.json`).
 
 States: `queued → executing → completed | failed | unknown_outcome`, or `queued → cancelled`. A write that dies or crashes mid-run is `unknown_outcome` and is never retried automatically.
 

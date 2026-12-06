@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/site_profile/v1",
   "title": "connect.site_profile/v1",
+  "x-status": "stable",
   "description": "Signed, read-only site profile returned by GET /reactwoo-connector/v2/profile (connector 0.5.20+). No secrets, no personal data, no full plugin list.",
   "type": "object",
   "required": ["schema", "site_id", "protocol", "connector_version", "origin", "environment", "wp_version", "php_version", "multisite", "builder", "woocommerce", "maintenance", "capabilities", "generated_at"],

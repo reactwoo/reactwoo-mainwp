@@ -1,0 +1,7 @@
+{
+    "code": "rw_connect_not_entitled",
+    "message": "Remote changes are not allowed for this site: subscription_not_active.",
+    "data": {
+        "status": 403
+    }
+}

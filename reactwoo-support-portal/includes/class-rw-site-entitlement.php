@@ -29,7 +29,24 @@ class RW_Site_Entitlement {
 			return new WP_Error( 'rw_site_missing', 'Managed site not found.', array( 'status' => 404 ) );
 		}
 
-		return self::build( $site, self::subscription( (int) $site->subscription_id ) );
+		return self::wire( self::build( $site, self::subscription( (int) $site->subscription_id ) ) );
+	}
+
+	/**
+	 * JSON-ready form: maps stay JSON objects even when empty (PHP would send
+	 * an empty array as []), as connect.entitlement/v1 requires.
+	 *
+	 * @param array<string,mixed> $entitlement From build().
+	 * @return array<string,mixed>
+	 */
+	public static function wire( array $entitlement ) {
+		foreach ( array( 'capabilities', 'allowances' ) as $key ) {
+			if ( isset( $entitlement[ $key ] ) && is_array( $entitlement[ $key ] ) && array() === $entitlement[ $key ] ) {
+				$entitlement[ $key ] = new stdClass();
+			}
+		}
+
+		return $entitlement;
 	}
 
 	/**

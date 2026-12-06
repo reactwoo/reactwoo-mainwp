@@ -36,6 +36,7 @@ update_option( RW_Site_Profile::option( 81 ), array( 'profile' => array( 'capabi
 // ---- Portal: building the answer ----
 $en_now = 1800000000;
 $en     = RW_Site_Entitlement::build( $en_site, new RW_Test_Entitlement_Subscription( 'active', 'standard' ), $en_now );
+rw_contract_sample( 'entitlement.v1', 'active', RW_Site_Entitlement::wire( $en ) );
 rw_test( 'an active maintenance site with a profile may receive writes', true === $en['writes_allowed'] && array() === $en['reasons'] );
 rw_test( 'the answer carries the contract fields', 'connect.entitlement/v1' === $en['schema'] && 12 === $en['tenant_id'] && 81 === $en['site_id'] && 'standard' === $en['maintenance_plan'] && 'active' === $en['subscription_status'] && 'connected' === $en['site_state'] );
 rw_test( 'it is valid for one hour', gmdate( 'c', $en_now + 3600 ) === $en['valid_until'] );
@@ -53,6 +54,7 @@ foreach ( $en_cases as $en_reason => $en_args ) {
 	rw_test( "writes are refused with reason {$en_reason}", false === $en_r['writes_allowed'] && in_array( $en_reason, $en_r['reasons'], true ) );
 }
 $en_pc = RW_Site_Entitlement::build( $en_site, new RW_Test_Entitlement_Subscription( 'pending-cancel', 'standard' ), $en_now );
+rw_contract_sample( 'entitlement.v1', 'pending-cancel', RW_Site_Entitlement::wire( $en_pc ) );
 rw_test( 'a cancelled-but-paid-up subscription still allows writes', true === $en_pc['writes_allowed'] );
 $GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 1;
 $en_p = RW_Site_Entitlement::build( $en_site, new RW_Test_Entitlement_Subscription( 'active', 'standard' ), $en_now );
@@ -116,6 +118,8 @@ rw_test( 'an unreachable portal is an error', is_wp_error( RW_Maint_Portal_Clien
 
 $en_schema = json_decode( file_get_contents( __DIR__ . '/../docs/contracts/entitlement.v1.schema.json' ), true );
 $en_full   = RW_Site_Entitlement::build( $en_site, null, $en_now );
+rw_contract_sample( 'entitlement.v1', 'no-subscription', RW_Site_Entitlement::wire( $en_full ) );
+rw_test( 'an entitlement with no capabilities is sent as a JSON object, not a list', '{}' === wp_json_encode( RW_Site_Entitlement::wire( array( 'capabilities' => array() ) )['capabilities'] ) );
 rw_test(
 	'the entitlement matches the published JSON Schema',
 	array() === array_diff( $en_schema['required'], array_keys( $en_full ) )

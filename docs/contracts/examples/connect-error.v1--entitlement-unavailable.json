@@ -1,0 +1,7 @@
+{
+    "code": "rw_connect_entitlement_unavailable",
+    "message": "The site's entitlement could not be confirmed.",
+    "data": {
+        "status": 503
+    }
+}

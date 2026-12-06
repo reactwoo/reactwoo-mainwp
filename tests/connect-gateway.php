@@ -125,6 +125,7 @@ RW_Maint_Audit::$events  = array();
 $cg_ok = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'snapshot-0001' ) );
 $cg_id = is_array( $cg_ok ) ? $cg_ok[1]['job_id'] : '';
 rw_test( 'an allowed write is queued (201)', is_array( $cg_ok ) && 201 === $cg_ok[0] && 'queued' === $cg_ok[1]['state'] && 1 === preg_match( '/^[a-f0-9]{26}$/', $cg_id ) );
+rw_contract_sample( 'connect-job.v1', 'queued', $cg_ok[1] );
 $cg_sched = wp_json_encode( $GLOBALS['rw_scheduled'] );
 rw_test( 'it is handed to the background runner and audited', false !== strpos( $cg_sched, 'rw_connect_run_job' ) && false !== strpos( $cg_sched, $cg_id ) && 'connect_job_queued' === RW_Maint_Audit::$events[0]['event'] );
 rw_test( 'the public view hides the arguments and idempotency key', ! isset( $cg_ok[1]['args'] ) && ! isset( $cg_ok[1]['idempotency_key'] ) );
@@ -132,9 +133,13 @@ $cg_again = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'snapshot-00
 rw_test( 'repeating the same request returns the same job (200)', is_array( $cg_again ) && 200 === $cg_again[0] && $cg_id === $cg_again[1]['job_id'] && 2 === count( $cg_store->jobs ) );
 $cg_conf = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'snapshot-0001', array( 'args' => array( 'purpose' => 'other' ) ) ) );
 rw_test( 'reusing a key for a different request is refused (409)', is_wp_error( $cg_conf ) && 'rw_connect_idempotency_conflict' === $cg_conf->get_error_code() );
+foreach ( array( 'entitlement-unavailable' => $cg_down, 'tenant-mismatch' => $cg_x, 'not-entitled' => $cg_n, 'idempotency-conflict' => $cg_conf ) as $cg_label => $cg_err ) {
+	rw_contract_sample( 'connect-error.v1', $cg_label, array( 'code' => $cg_err->get_error_code(), 'message' => $cg_err->get_error_message(), 'data' => $cg_err->get_error_data() ) );
+}
 
 // ---- Running ----
 rw_test( 'without an executor the job fails cleanly', 'failed' === RW_Connect_Gateway::run_job( $cg_id ) && 'rw_connect_no_executor' === $cg_store->jobs[ $cg_id ]['error_code'] && 1 === (int) $cg_store->jobs[ $cg_id ]['attempts'] );
+rw_contract_sample( 'connect-job.v1', 'failed', RW_Connect_Gateway::public_job( $cg_store->jobs[ $cg_id ] ) );
 rw_test( 'a finished job is never run twice', null === RW_Connect_Gateway::run_job( $cg_id ) );
 rw_test( 'the site lock is released after a run', array() === $cg_store->locked );
 
@@ -145,6 +150,7 @@ RW_Connect_Gateway::register_executor( 'snapshot.create', static function ( $job
 } );
 $cg_j2 = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'snapshot-0002' ) )[1]['job_id'];
 rw_test( 'with an executor the job completes and keeps its result', 'completed' === RW_Connect_Gateway::run_job( $cg_j2 ) && 1 === $cg_calls && array( 'backup_ref' => 'rwsnap_x', 'site' => 91 ) === RW_Connect_Gateway::public_job( $cg_store->jobs[ $cg_j2 ] )['result'] );
+rw_contract_sample( 'connect-job.v1', 'completed', RW_Connect_Gateway::public_job( $cg_store->jobs[ $cg_j2 ] ) );
 
 $cg_j3 = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'snapshot-0003' ) )[1]['job_id'];
 $cg_ent( 91, array( 'writes_allowed' => false, 'reasons' => array( 'remote_actions_paused' ) ) );

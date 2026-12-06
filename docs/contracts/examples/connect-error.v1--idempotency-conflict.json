@@ -1,0 +1,7 @@
+{
+    "code": "rw_connect_idempotency_conflict",
+    "message": "This idempotency key was used for a different request.",
+    "data": {
+        "status": 409
+    }
+}

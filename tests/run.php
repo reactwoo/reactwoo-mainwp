@@ -14,6 +14,25 @@ define( 'ABSPATH', __DIR__ . '/' );
 
 $failures = 0;
 
+/**
+ * Keep a real payload for the contract check (scripts/contract_check.py).
+ * Written to $RW_CONTRACT_OUT/<contract>--<label>.json when that is set.
+ *
+ * @param string $contract Schema file stem, e.g. entitlement.v1.
+ * @param string $label Short label.
+ * @param mixed  $payload Payload as the code returns it.
+ */
+function rw_contract_sample( $contract, $label, $payload ) {
+	$dir = getenv( 'RW_CONTRACT_OUT' );
+	if ( ! $dir ) {
+		return;
+	}
+	if ( ! is_dir( $dir ) ) {
+		mkdir( $dir, 0777, true );
+	}
+	file_put_contents( rtrim( $dir, '/' ) . '/' . $contract . '--' . $label . '.json', json_encode( $payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES ) );
+}
+
 function rw_test( $name, $ok ) {
 	global $failures;
 	if ( $ok ) {
@@ -1629,7 +1648,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.22' === RW_PORTAL_VERSION
+		&& '0.5.23' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3546,8 +3565,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.14',
-	false !== strpos( $bridge_php, 'Version: 0.3.14' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.14' )" )
+	'bridge version is 0.3.15',
+	false !== strpos( $bridge_php, 'Version: 0.3.15' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.15' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

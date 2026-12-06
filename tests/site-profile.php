@@ -16,6 +16,7 @@ RW_Connector_Secret_Box::store( 'rw_connector_site_secret', str_repeat( '6f', 32
 
 // ---- Connector ----
 $sp = RW_Connector_Profile::build();
+rw_contract_sample( 'site-profile.v1', 'default', $sp );
 $sp_required = array( 'schema', 'site_id', 'protocol', 'connector_version', 'origin', 'environment', 'wp_version', 'php_version', 'multisite', 'builder', 'woocommerce', 'maintenance', 'capabilities', 'generated_at' );
 rw_test( 'the profile has every contract field', array() === array_diff( $sp_required, array_keys( $sp ) ) && 'connect.site_profile/v1' === $sp['schema'] && 71 === $sp['site_id'] );
 $sp_json = wp_json_encode( $sp );
@@ -33,6 +34,7 @@ unset( $GLOBALS['rw_options']['rw_connector_remote_disabled'] );
 RW_Connector_Origin::enrolled();
 $GLOBALS['rw_home_url'] = 'https://copy.example.com';
 $sp_clone = RW_Connector_Profile::build();
+rw_contract_sample( 'site-profile.v1', 'address-changed', $sp_clone );
 $sp_cc    = array_column( $sp_clone['capabilities'], 'state', 'id' );
 rw_test( 'a clone reports environment clone and write capabilities off', 'clone' === $sp_clone['environment'] && 'disabled_origin_changed' === $sp_cc['key.rotate'] && 'enabled' === $sp_cc['diagnostics.read'] );
 $sp_ts      = (string) time();

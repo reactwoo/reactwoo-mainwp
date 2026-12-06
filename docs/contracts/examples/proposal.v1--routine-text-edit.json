@@ -1,0 +1,33 @@
+{
+    "schema": "connect.proposal/v1",
+    "proposal_id": "01JDX4Q7Z8K2M3N4P5R6S7T8V9",
+    "request_id": "rwf_item:4412",
+    "tenant_id": 18,
+    "site_id": 812,
+    "ability": "content.post.update_text",
+    "args": {
+        "post_id": 55,
+        "block_path": "2/0",
+        "text": "Open 9–5, Mon–Fri"
+    },
+    "target": {
+        "type": "post",
+        "id": 55,
+        "version": "rev:9931",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "diff": {
+        "before": "Open 9–6",
+        "after": "Open 9–5, Mon–Fri"
+    },
+    "risk": "routine",
+    "charge_class": "routine_edit",
+    "estimated_usage": {
+        "routine_edits": 1
+    },
+    "preview": {
+        "desktop": "https://reactwoo.com/preview/a",
+        "mobile": "https://reactwoo.com/preview/b"
+    },
+    "expires_at": "2026-11-29T09:00:00Z"
+}

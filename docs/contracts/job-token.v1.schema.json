@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/job-token/v1",
+  "title": "connect.job_token/v1 (C5)",
+  "x-status": "draft",
+  "description": "Claims of the signed token a site receives when it polls for work. Signed with a gateway key the site trusts by kid. Phase 0 draft for Phase 4 (react-cloud docs/connect/phase-0/05-contracts.md). Not served by any endpoint yet; may change without a version bump until marked stable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "iss",
+    "aud",
+    "jti",
+    "op",
+    "target",
+    "args_digest",
+    "exp"
+  ],
+  "properties": {
+    "iss": {
+      "const": "connect-gateway"
+    },
+    "aud": {
+      "type": "string",
+      "pattern": "^site:[1-9][0-9]*$"
+    },
+    "jti": {
+      "type": "string",
+      "pattern": "^job:[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "op": {
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z_]+)+$",
+      "description": "Capability / ability id, e.g. content.post.update_text"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "post",
+            "option",
+            "plugin",
+            "theme",
+            "site"
+          ]
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "args_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "exp": {
+      "type": "integer",
+      "minimum": 1700000000
+    }
+  }
+}

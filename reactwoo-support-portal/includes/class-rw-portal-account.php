@@ -1947,15 +1947,16 @@ class RW_Portal_Account {
 	 * @return true|WP_Error
 	 */
 	public static function tell_site_disconnected( $site ) {
-		$secret = RW_Tokens::get_site_secret( (int) $site->id );
+		$site_id = isset( $site->id ) ? (int) $site->id : 0;
+		$secret  = RW_Tokens::get_site_secret( $site_id );
 		if ( ! $secret || empty( $site->site_url ) ) {
 			return new WP_Error( 'rw_site_not_told', 'No connection key to revoke.' );
 		}
-		$result = RW_WordPress_Client::connector_command( (string) $site->site_url, '/reactwoo-connector/v2/disconnect', (string) wp_json_encode( array( 'reason' => 'customer_disconnect' ) ), (int) $site->id, $secret, 15 );
+		$result = RW_WordPress_Client::connector_command( (string) $site->site_url, '/reactwoo-connector/v2/disconnect', (string) wp_json_encode( array( 'reason' => 'customer_disconnect' ) ), $site_id, $secret, 15 );
 		RW_Audit::log(
 			is_wp_error( $result ) ? 'site_disconnect_notice_failed' : 'site_disconnect_notice_sent',
 			array(
-				'managed_site_id' => (int) $site->id,
+				'managed_site_id' => $site_id,
 				'user_id'         => isset( $site->user_id ) ? (int) $site->user_id : 0,
 				'error_code'      => is_wp_error( $result ) ? $result->get_error_code() : '',
 			)

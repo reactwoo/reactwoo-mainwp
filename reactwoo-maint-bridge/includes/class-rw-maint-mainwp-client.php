@@ -206,15 +206,18 @@ class RW_Maint_MainWP_Client {
 	 */
 	public static function disconnect_site( $site ) {
 		$mainwp_site_id = ! empty( $site->mainwp_site_id ) ? (int) $site->mainwp_site_id : 0;
+		$portal_site_id = isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0;
+		$user_id        = isset( $site->user_id ) ? (int) $site->user_id : 0;
+		$row_id         = isset( $site->id ) ? (int) $site->id : 0;
 		$removed        = self::send_lifecycle_action( $site, 'purge' );
 		if ( ! is_wp_error( $removed ) ) {
-			RW_Maint_Sites::update_site( (int) $site->id, array( 'mainwp_site_id' => 0 ) );
+			RW_Maint_Sites::update_site( $row_id, array( 'mainwp_site_id' => 0 ) );
 			$site->mainwp_site_id = 0;
 			RW_Maint_Audit::log(
 				'mainwp_site_removed',
 				array(
-					'portal_site_id' => (int) $site->portal_site_id,
-					'user_id'        => (int) $site->user_id,
+					'portal_site_id' => $portal_site_id,
+					'user_id'        => $user_id,
 					'mainwp_site_id' => $mainwp_site_id,
 				)
 			);
@@ -224,8 +227,8 @@ class RW_Maint_MainWP_Client {
 		RW_Maint_Audit::log(
 			'mainwp_site_remove_failed',
 			array(
-				'portal_site_id' => (int) $site->portal_site_id,
-				'user_id'        => (int) $site->user_id,
+				'portal_site_id' => $portal_site_id,
+				'user_id'        => $user_id,
 				'mainwp_site_id' => $mainwp_site_id,
 				'error'          => $removed->get_error_message(),
 			)
@@ -298,8 +301,8 @@ class RW_Maint_MainWP_Client {
 			RW_Maint_Audit::log(
 				'mainwp_action_paused',
 				array(
-					'portal_site_id' => (int) $site->portal_site_id,
-					'user_id'        => (int) $site->user_id,
+					'portal_site_id' => isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0,
+					'user_id'        => isset( $site->user_id ) ? (int) $site->user_id : 0,
 					'action'         => $action,
 				)
 			);

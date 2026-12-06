@@ -47,7 +47,7 @@ $GLOBALS['rw_request_handler'] = static function ( $url, $args ) use ( &$ew_call
 	return array( 'response' => array( 'code' => 404 ), 'headers' => array(), 'body' => '{}' );
 };
 
-$ew_attempt = (object) array( 'id' => 5, 'rest_root' => 'https://shop.example.com/wp-json/', 'user_id' => 12, 'subscription_id' => 900, 'managed_site_id' => 9 );
+$ew_attempt = (object) array( 'id' => 5, 'rest_root' => 'https://example.com/wp-json/', 'user_id' => 12, 'subscription_id' => 900, 'managed_site_id' => 9 );
 $ew_wait    = new ReflectionMethod( 'RW_Connection_Orchestrator', 'wait_for_child' );
 $ew_wait->setAccessible( true );
 $ew_start  = microtime( true );

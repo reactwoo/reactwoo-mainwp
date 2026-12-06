@@ -598,7 +598,10 @@ class RW_Connection_Orchestrator {
 				if ( self::status_failure_is_terminal( $status ) ) {
 					return new WP_Error( 'components_install_failed', 'We could not confirm maintenance setup on your website. Try Connect WordPress again.' );
 				}
-			} elseif ( ! empty( $status['child_active'] ) && ! empty( $status['uniqueid'] ) ) {
+			} elseif ( ! empty( $status['child_active'] ) ) {
+				// The signed status response no longer carries the maintenance
+				// connection ID (connector 0.5.12+, finding F1); provision_components()
+				// reads it from POST /identity next.
 				return $status;
 			}
 			if ( time() >= $deadline ) {
@@ -630,6 +633,7 @@ class RW_Connection_Orchestrator {
 
 	private static function fail_and_revoke( $attempt, $user_login, $password, $state, $code, $message ) {
 		self::revoke_quietly( $attempt, $user_login, $password );
+		self::audit_failure( $attempt, $state, $code );
 		$site = RW_Sites::get_site( (int) $attempt->managed_site_id );
 		$keep = self::record_is_connected( $site ) && RW_Connection_State::CONNECTED !== (string) $state;
 		self::mark_attempt_site( $attempt, $state, $code, $message );
@@ -639,6 +643,28 @@ class RW_Connection_Orchestrator {
 			}
 		}
 		self::finish_redirect( $message, 'error' );
+	}
+
+	/**
+	 * Record why an enrolment stopped (components_timeout, bootstrap_failed, ...).
+	 *
+	 * @param object $attempt Connection attempt.
+	 * @param string $state Resulting connection state.
+	 * @param string $code Error code.
+	 * @return void
+	 */
+	public static function audit_failure( $attempt, $state, $code ) {
+		RW_Audit::log(
+			'maintenance_connection_failed',
+			array(
+				'user_id'         => isset( $attempt->user_id ) ? (int) $attempt->user_id : 0,
+				'subscription_id' => isset( $attempt->subscription_id ) ? (int) $attempt->subscription_id : 0,
+				'managed_site_id' => isset( $attempt->managed_site_id ) ? (int) $attempt->managed_site_id : 0,
+				'error_code'      => sanitize_key( (string) $code ),
+				'state'           => sanitize_key( (string) $state ),
+				'attempt_id'      => isset( $attempt->id ) ? (int) $attempt->id : 0,
+			)
+		);
 	}
 
 	private static function revoke_quietly( $attempt, $user_login, $password ) {

@@ -540,6 +540,9 @@ function remove_query_arg( $key, $url ) {
 function wp_remote_request( $url, $args = array() ) {
 	global $rw_requests;
 	$rw_requests[] = array( 'url' => $url, 'args' => $args );
+	if ( isset( $GLOBALS['rw_request_handler'] ) && is_callable( $GLOBALS['rw_request_handler'] ) ) {
+		return call_user_func( $GLOBALS['rw_request_handler'], $url, $args );
+	}
 	return array(
 		'response' => array( 'code' => 200 ),
 		'body'     => '{"id":44}',
@@ -1648,7 +1651,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.23' === RW_PORTAL_VERSION
+		&& '0.5.24' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -4084,6 +4087,7 @@ require __DIR__ . '/site-profile.php';
 require __DIR__ . '/entitlement.php';
 require __DIR__ . '/connect-gateway.php';
 require __DIR__ . '/connect-status-page.php';
+require __DIR__ . '/enrol-wait.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

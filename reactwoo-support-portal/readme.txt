@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.23
+Stable tag: 0.5.24
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.24 =
+* Fix: connecting a new website timed out at "Setup timed out while preparing maintenance". Since connector 0.5.12 the signed status response no longer includes the maintenance connection ID (security finding F1), but the portal still waited for it there. It now waits only for the maintenance agent to be active, then reads the ID from the identity call as before.
+* New: every failed connection attempt writes a maintenance_connection_failed audit event, with the error code, state and attempt.
 
 = 0.5.23 =
 * Fix: the entitlement endpoint sends empty capabilities and allowances as JSON objects ({}), not lists ([]), as connect.entitlement/v1 requires.

@@ -1,0 +1,54 @@
+{
+    "schema": "connect.site_profile/v1",
+    "site_id": 71,
+    "protocol": "v3",
+    "connector_version": "0.0.0-test",
+    "origin": "https://shop.example.com",
+    "environment": "production",
+    "wp_version": "6.8",
+    "php_version": "8.3.6",
+    "multisite": false,
+    "builder": {
+        "elementor": "",
+        "elementor_pro": "",
+        "atomic": "",
+        "atomic_pro": ""
+    },
+    "woocommerce": {
+        "version": "",
+        "hpos": false
+    },
+    "maintenance": {
+        "child_active": true,
+        "child_version": "",
+        "reports_active": false
+    },
+    "capabilities": [
+        {
+            "id": "diagnostics.read",
+            "version": 1,
+            "state": "enabled"
+        },
+        {
+            "id": "snapshot.create",
+            "version": 1,
+            "state": "enabled"
+        },
+        {
+            "id": "security.scan",
+            "version": 1,
+            "state": "unsupported"
+        },
+        {
+            "id": "components.install",
+            "version": 1,
+            "state": "enabled"
+        },
+        {
+            "id": "key.rotate",
+            "version": 1,
+            "state": "enabled"
+        }
+    ],
+    "generated_at": "2026-12-06T06:36:51+00:00"
+}

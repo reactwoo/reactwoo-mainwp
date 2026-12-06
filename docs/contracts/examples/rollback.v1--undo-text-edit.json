@@ -1,0 +1,15 @@
+{
+    "schema": "connect.rollback/v1",
+    "rollback_id": "01JDX5A1B2C3D4E5F6G7H8J9K0",
+    "job_id": "01JDX4Q7Z8K2M3N4P5R6S7T8V9",
+    "tenant_id": 18,
+    "site_id": 812,
+    "ability": "content.post.update_text",
+    "target": {
+        "type": "post",
+        "id": 55,
+        "version": "rev:9932"
+    },
+    "rollback_ref": "rev:9931",
+    "approval_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

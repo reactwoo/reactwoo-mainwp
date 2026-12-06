@@ -1,0 +1,37 @@
+# ReactWoo Connect contracts
+
+JSON Schemas (draft 2020-12) for the messages Connect sends between the site, the Support Portal and the gateway on maint. CI (`.github/workflows/contracts.yml`) checks them on every pull request.
+
+| Schema | Contract | Status | Producer → consumer |
+|---|---|---|---|
+| `site-profile.v1` | C1 site profile | stable | connector → portal |
+| `entitlement.v1` | C2 entitlement | stable | portal → bridge gateway |
+| `connect-job.v1` | C5 job (Phase 1 public view) | stable | bridge gateway → portal |
+| `connect-error.v1` | gateway errors | stable | bridge gateway → portal |
+| `proposal.v1` | C3 proposed change | draft | gateway (Phase 4) |
+| `approval.v1` | C4 approval | draft | portal → gateway (Phase 4) |
+| `job-token.v1` | C5 job token | draft | gateway → site (Phase 4) |
+| `result.v1` | C6 result | draft | site → gateway (Phase 4) |
+| `rollback.v1` | C7 rollback | draft | portal → gateway (Phase 4) |
+
+## What CI checks
+
+1. Every schema is valid and marked `x-status: stable` or `draft`.
+2. Every schema has at least one example in `examples/<schema>--<label>.json`, and every example validates.
+3. The real payloads the PHP code builds during `tests/run.php` are saved (`RW_CONTRACT_OUT`) and must validate. Tests add one with `rw_contract_sample( '<schema>', '<label>', $payload )`.
+4. A **stable** schema may not change in a breaking way compared with the base branch. Breaking means: a property removed, a field newly required or no longer required, a type narrowed, an enum value removed, a `const`, pattern or limit changed, or `additionalProperties` closed. Draft schemas may change freely.
+
+## Rules for changing a contract
+
+- Additive changes (a new optional field, a new enum value, a wider type) can go in the same version. **Consumers must ignore unknown fields and treat unknown enum values as "not available"**.
+- Anything breaking needs a new file, such as `entitlement.v2.schema.json`. Serve both versions until every consumer has moved over, then retire v1 in a separate PR.
+- Maps are JSON objects even when empty (`{}`, never `[]`).
+- Times are RFC 3339 in UTC.
+
+Run locally:
+
+```sh
+RW_CONTRACT_OUT=/tmp/cs php tests/run.php > /dev/null
+python3 scripts/test_contract_check.py
+python3 scripts/contract_check.py --samples /tmp/cs --base origin/main
+```

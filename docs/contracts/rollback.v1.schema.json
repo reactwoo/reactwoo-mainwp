@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/rollback/v1",
+  "title": "connect.rollback/v1 (C7)",
+  "x-status": "draft",
+  "description": "Request to undo a completed job. target.version must equal the job's after_ref; if the site has changed since, the job stops and escalates rather than overwriting newer content. Needs its own approval (C4). Phase 0 draft for Phase 4 (react-cloud docs/connect/phase-0/05-contracts.md). Not served by any endpoint yet; may change without a version bump until marked stable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "rollback_id",
+    "job_id",
+    "tenant_id",
+    "site_id",
+    "ability",
+    "target",
+    "rollback_ref",
+    "approval_digest"
+  ],
+  "properties": {
+    "schema": {
+      "const": "connect.rollback/v1"
+    },
+    "rollback_id": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "ULID"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "ULID"
+    },
+    "tenant_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "site_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ability": {
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z_]+)+$",
+      "description": "Capability / ability id, e.g. content.post.update_text"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "type",
+        "id",
+        "version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "post",
+            "option",
+            "plugin",
+            "theme",
+            "site"
+          ]
+        },
+        "id": {
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "rollback_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "approval_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    }
+  }
+}

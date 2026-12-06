@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.22
+Stable tag: 0.5.23
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.23 =
+* Fix: the entitlement endpoint sends empty capabilities and allowances as JSON objects ({}), not lists ([]), as connect.entitlement/v1 requires.
 
 = 0.5.22 =
 * New: the site plugin download has a "What this adds to your website" note. It lists the plugins connecting installs, says the two maintenance plugins are hidden from the Plugins list, mentions safety snapshots, and points to Tools > ReactWoo Connect.

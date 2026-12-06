@@ -1,0 +1,16 @@
+{
+    "schema": "connect.result/v1",
+    "job_id": "01JDX4Q7Z8K2M3N4P5R6S7T8V9",
+    "outcome": "success",
+    "before_ref": "rev:9931",
+    "after_ref": "rev:9932",
+    "rollback_ref": "rev:9931",
+    "verification": [
+        {
+            "check": "render_contains",
+            "passed": true
+        }
+    ],
+    "started_at": "2026-11-28T09:10:00Z",
+    "finished_at": "2026-11-28T09:10:04Z"
+}

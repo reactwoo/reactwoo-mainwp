@@ -1,0 +1,39 @@
+name: Connect contracts
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+
+      - name: Install JSON Schema validator
+        run: python3 -m pip install --quiet "jsonschema>=4.18,<5"
+
+      - name: Collect real payloads from the plugin tests
+        run: RW_CONTRACT_OUT="$RUNNER_TEMP/contract-samples" php tests/run.php > /dev/null
+
+      - name: Test the contract checker
+        run: python3 scripts/test_contract_check.py
+
+      - name: Validate schemas, examples and payloads; refuse breaking changes
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+        run: python3 scripts/contract_check.py --samples "$RUNNER_TEMP/contract-samples" --base "$BASE_REF"

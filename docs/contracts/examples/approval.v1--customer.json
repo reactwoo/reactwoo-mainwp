@@ -1,0 +1,15 @@
+{
+    "schema": "connect.approval/v1",
+    "proposal_id": "01JDX4Q7Z8K2M3N4P5R6S7T8V9",
+    "proposal_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "actor": {
+        "type": "customer",
+        "user_id": 18
+    },
+    "tenant_id": 18,
+    "site_id": 812,
+    "ability": "content.post.update_text",
+    "target_version": "rev:9931",
+    "nonce": "n_7f3c9a1e5b2d4f60",
+    "expires_at": "2026-11-28T12:00:00Z"
+}

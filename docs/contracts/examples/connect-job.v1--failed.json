@@ -1,0 +1,12 @@
+{
+    "schema": "connect.job/v1",
+    "job_id": "ad73302bec3279fbc3d9665b58",
+    "state": "failed",
+    "capability": "snapshot.create",
+    "portal_site_id": 91,
+    "attempts": 1,
+    "error_code": "rw_connect_no_executor",
+    "result": null,
+    "created_at": "2026-12-06T06:36:51Z",
+    "finished_at": "2026-12-06T06:36:51Z"
+}

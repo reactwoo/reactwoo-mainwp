@@ -1,0 +1,25 @@
+{
+    "schema": "connect.entitlement/v1",
+    "tenant_id": 12,
+    "site_id": 81,
+    "subscription_id": 900,
+    "maintenance_plan": "standard",
+    "subscription_status": "active",
+    "site_state": "connected",
+    "site_url": "https://shop.example.com",
+    "remote_actions_paused": false,
+    "allowances": {
+        "support_minutes": {
+            "included": 0,
+            "purchased": 0
+        }
+    },
+    "capabilities": {
+        "snapshot.create": "enabled",
+        "security.scan": "unsupported"
+    },
+    "plugin_entitlements": [],
+    "writes_allowed": true,
+    "reasons": [],
+    "valid_until": "2027-01-15T09:00:00+00:00"
+}

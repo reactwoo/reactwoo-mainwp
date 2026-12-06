@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/approval/v1",
+  "title": "connect.approval/v1 (C4)",
+  "x-status": "draft",
+  "description": "A person's approval of one exact proposal. Any change to the proposal changes proposal_digest and voids the approval. Phase 0 draft for Phase 4 (react-cloud docs/connect/phase-0/05-contracts.md). Not served by any endpoint yet; may change without a version bump until marked stable.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "proposal_id",
+    "proposal_digest",
+    "actor",
+    "tenant_id",
+    "site_id",
+    "ability",
+    "target_version",
+    "nonce",
+    "expires_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "connect.approval/v1"
+    },
+    "proposal_id": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$",
+      "description": "ULID"
+    },
+    "proposal_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "actor": {
+      "type": "object",
+      "required": [
+        "type",
+        "user_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "customer",
+            "reactwoo_staff"
+          ]
+        },
+        "user_id": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "tenant_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "site_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ability": {
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z_]+)+$",
+      "description": "Capability / ability id, e.g. content.post.update_text"
+    },
+    "target_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 16
+    },
+    "expires_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$"
+    }
+  }
+}

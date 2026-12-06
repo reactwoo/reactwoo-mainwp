@@ -1,0 +1,13 @@
+{
+    "iss": "connect-gateway",
+    "aud": "site:812",
+    "jti": "job:01JDX4Q7Z8K2M3N4P5R6S7T8V9",
+    "op": "content.post.update_text",
+    "target": {
+        "type": "post",
+        "id": 55,
+        "version": "rev:9931"
+    },
+    "args_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "exp": 1764320400
+}

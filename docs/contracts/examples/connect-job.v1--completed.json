@@ -1,0 +1,15 @@
+{
+    "schema": "connect.job/v1",
+    "job_id": "253a50c01821208d7f8317bac7",
+    "state": "completed",
+    "capability": "snapshot.create",
+    "portal_site_id": 91,
+    "attempts": 1,
+    "error_code": null,
+    "result": {
+        "backup_ref": "rwsnap_x",
+        "site": 91
+    },
+    "created_at": "2026-12-06T06:36:51Z",
+    "finished_at": "2026-12-06T06:36:51Z"
+}

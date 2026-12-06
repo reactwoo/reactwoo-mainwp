@@ -360,16 +360,33 @@ class RW_Connect_Gateway {
 		$result = isset( $job['result'] ) && is_string( $job['result'] ) ? json_decode( $job['result'], true ) : null;
 
 		return array(
+			'schema'         => 'connect.job/v1',
 			'job_id'         => (string) $job['job_id'],
 			'state'          => (string) $job['state'],
 			'capability'     => (string) $job['capability'],
 			'portal_site_id' => (int) $job['portal_site_id'],
 			'attempts'       => isset( $job['attempts'] ) ? (int) $job['attempts'] : 0,
-			'error_code'     => isset( $job['error_code'] ) ? (string) $job['error_code'] : '',
+			'error_code'     => isset( $job['error_code'] ) && '' !== (string) $job['error_code'] ? (string) $job['error_code'] : null,
 			'result'         => is_array( $result ) ? $result : null,
-			'created_at'     => isset( $job['created_at'] ) ? (string) $job['created_at'] : '',
-			'finished_at'    => isset( $job['finished_at'] ) ? (string) $job['finished_at'] : '',
+			'created_at'     => self::iso_time( isset( $job['created_at'] ) ? $job['created_at'] : '' ),
+			'finished_at'    => self::iso_time( isset( $job['finished_at'] ) ? $job['finished_at'] : '' ),
 		);
+	}
+
+	/**
+	 * Stored UTC 'Y-m-d H:i:s' as RFC 3339, or null when empty.
+	 *
+	 * @param mixed $value Stored time.
+	 * @return string|null
+	 */
+	public static function iso_time( $value ) {
+		$value = (string) $value;
+		if ( '' === $value || '0000-00-00 00:00:00' === $value ) {
+			return null;
+		}
+		$time = strtotime( $value . ' UTC' );
+
+		return false === $time ? null : gmdate( 'Y-m-d\\TH:i:s\\Z', $time );
 	}
 
 	/**

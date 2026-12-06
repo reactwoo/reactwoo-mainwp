@@ -1,0 +1,111 @@
+{
+  "_review": [
+    "Reviewed 2026-12-06 (P1-11). All 151 errors are false positives; none needs a code change.",
+    "PreparedSQL (76): only table names from RW_DB::table()/RW_Maint_DB::table()/$wpdb->prefix are interpolated; WHERE clauses are built from fixed fragments with placeholders and run through prepare(); identifiers in snapshot export and update guard are regex-validated; columns are whitelisted; ids are absint/int cast.",
+    "NonceVerification.Missing (37): customer handlers in RW_Portal_Account and RW_Portal_Customer_Actions are private or only called from handle_actions(), after wp_verify_nonce + single-use action token + ownership. Support-site admin handlers verify their own nonce first. Support offers read a service domain on WooCommerce add-to-cart, which has no nonce by design; the value is sanitised.",
+    "EscapeOutput (22): values are escaped into a variable before echo, or by local esc()/format_datetime()/render_message_cell() helpers that call esc_attr/esc_html; paginate_links() is core and escapes its own output.",
+    "ValidatedSanitizedInput (15): sanitised inside the helper that receives the value (state_from_callback_query, assign, posted_service_domain_for_line); the mainwp-client header read saves and restores $_SERVER['HTTP_AUTHORIZATION'] around an internal REST dispatch.",
+    "PHPCompatibility NewUniformVariableSyntax (1): $transient->$bucket[ $file ] in class-rw-whitelabel.php behaves as intended on PHP 7.4+. Write it as $transient->{$bucket}[ $file ] next time the connector is released."
+  ],
+  "errors": {
+    "reactwoo-maint-bridge/includes/class-rw-maint-audit-admin.php": {
+      "WordPress.DB.PreparedSQL.NotPrepared": 3,
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 3
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-audit.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-cleanup.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-idempotency.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 2,
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 1,
+      "WordPress.Security.ValidatedSanitizedInput.MissingUnslash": 1
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-mainwp-clients.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 6
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-mainwp-status.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 8,
+      "WordPress.DB.PreparedSQL.NotPrepared": 2
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-settings.php": {
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 1
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-sites.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 2
+    },
+    "reactwoo-maint-bridge/includes/class-rw-maint-update-guard.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1,
+      "WordPress.DB.PreparedSQL.NotPrepared": 4
+    },
+    "reactwoo-maint-bridge/includes/connect/class-rw-connect-job-store.php": {
+      "WordPress.DB.PreparedSQL.NotPrepared": 8
+    },
+    "reactwoo-support-connector/includes/class-rw-connector-snapshot.php": {
+      "WordPress.DB.PreparedSQL.NotPrepared": 2
+    },
+    "reactwoo-support-connector/includes/class-rw-whitelabel.php": {
+      "PHPCompatibility.Variables.NewUniformVariableSyntax.Found": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-audit.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-connection-attempts.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 6
+    },
+    "reactwoo-support-portal/includes/class-rw-connection-orchestrator.php": {
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 3,
+      "WordPress.Security.ValidatedSanitizedInput.MissingUnslash": 2
+    },
+    "reactwoo-support-portal/includes/class-rw-db.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 2
+    },
+    "reactwoo-support-portal/includes/class-rw-maintenance-emails.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-portal-account.php": {
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 7,
+      "WordPress.Security.NonceVerification.Missing": 27,
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-portal-audit-admin.php": {
+      "WordPress.DB.PreparedSQL.NotPrepared": 3,
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 3
+    },
+    "reactwoo-support-portal/includes/class-rw-portal-customer-actions.php": {
+      "WordPress.Security.NonceVerification.Missing": 8,
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 2
+    },
+    "reactwoo-support-portal/includes/class-rw-portal-sites-admin.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1,
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-sites.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 10,
+      "WordPress.DB.PreparedSQL.NotPrepared": 5
+    },
+    "reactwoo-support-portal/includes/class-rw-support-credits.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-support-ledger.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 3
+    },
+    "reactwoo-support-portal/includes/class-rw-support-offers.php": {
+      "WordPress.Security.NonceVerification.Missing": 2,
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 1,
+      "WordPress.Security.ValidatedSanitizedInput.MissingUnslash": 1
+    },
+    "reactwoo-support-portal/includes/class-rw-support-site-admin.php": {
+      "WordPress.Security.EscapeOutput.OutputNotEscaped": 7,
+      "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 3
+    },
+    "reactwoo-support-portal/includes/class-rw-tokens.php": {
+      "WordPress.DB.PreparedSQL.InterpolatedNotPrepared": 2
+    }
+  }
+}

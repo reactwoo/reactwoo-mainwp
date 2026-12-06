@@ -24,6 +24,8 @@ jobs:
         run: composer install --no-interaction --no-progress --prefer-dist
       - name: PHPCS
         run: vendor/bin/phpcs --report-full --report-summary --report-json="$RUNNER_TEMP/phpcs.json" || true
+      - name: Test the baseline checker
+        run: python3 scripts/test_phpcs_baseline.py
       - name: Fail on errors not in the reviewed baseline
         run: python3 scripts/phpcs_baseline.py "$RUNNER_TEMP/phpcs.json"
       - name: Show the baseline this code would need

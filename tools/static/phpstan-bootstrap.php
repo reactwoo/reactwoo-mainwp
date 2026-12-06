@@ -2,9 +2,10 @@
 /**
  * Constants the plugins define at runtime, for PHPStan.
  */
-define( 'ABSPATH', '/tmp/wordpress/' );
-define( 'WP_CONTENT_DIR', '/tmp/wordpress/wp-content' );
-define( 'WP_PLUGIN_DIR', '/tmp/wordpress/wp-content/plugins' );
+// ABSPATH, WP_CONTENT_DIR and WP_PLUGIN_DIR come from the WordPress stubs.
+// Salts are defined in wp-config.php; the secret box checks defined() first.
+define( 'AUTH_KEY', 'phpstan' );
+define( 'SECURE_AUTH_KEY', 'phpstan' );
 define( 'RW_CONNECTOR_VERSION', '0.0.0' );
 define( 'RW_CONNECTOR_FILE', __FILE__ );
 define( 'RW_CONNECTOR_DIR', __DIR__ . '/' );

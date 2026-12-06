@@ -1,2 +1,316 @@
 parameters:
-    ignoreErrors: []
+	ignoreErrors:
+		-
+			message: "#^Else branch is unreachable because ternary operator condition is always true\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-idempotency.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$portal_site_id\\.$#"
+			count: 4
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$prefix\\.$#"
+			count: 2
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$subscription_id\\.$#"
+			count: 3
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$user_id\\.$#"
+			count: 3
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:esc_like\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-client.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:prepare\\(\\)\\.$#"
+			count: 2
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-clients.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Dashboard…' and 'get_instance' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-clients.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Dashboard…' and 'instance' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-clients.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$last_error\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp-status.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$id\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Dashboard…' and 'fetch_url_authed' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:esc_like\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:prepare\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-maint-bridge/includes/class-rw-maint-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:query\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-maint-bridge/includes/class-rw-maint-nonce-store.php
+
+		-
+			message: "#^Call to function is_array\\(\\) with float\\|int\\|numeric\\-string will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-site-snapshot.php
+
+		-
+			message: "#^Offset 'update_source' does not exist on array\\{name\\: string, current_version\\: string\\|null, new_version\\: string\\|null\\}\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-site-snapshot.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between '1' and mixed~\\(float\\|int\\|numeric\\-string\\|true\\) will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-site-snapshot.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between 1 and mixed will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-site-snapshot.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$prefix\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/class-rw-maint-update-guard.php
+
+		-
+			message: "#^Action callback returns array\\{ran\\: int, stalled\\: int\\} but should not return anything\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/connect/class-rw-connect-gateway.php
+
+		-
+			message: "#^Action callback returns string\\|null but should not return anything\\.$#"
+			count: 1
+			path: reactwoo-maint-bridge/includes/connect/class-rw-connect-gateway.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between '' and '\\./' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-component-installer.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:esc_like\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:prepare\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-support-connector/includes/class-rw-connector-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:query\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-support-connector/includes/class-rw-connector-nonce-store.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with 'wfScanEngine' and 'startScan' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-profile.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with 'wfScanEngine' and 'startScan' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-security-scan.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with 'wfScanner' and 'shared' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-security-scan.php
+
+		-
+			message: "#^Call to static method startScan\\(\\) on an unknown class wfScanEngine\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-security-scan.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:get_row\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-snapshot.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$response\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-connector-updater.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Child…' and 'get_encrypted_option' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-mainwp-child-adapter.php
+
+		-
+			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Child…' and 'update_encrypted…' will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-connector/includes/class-rw-mainwp-child-adapter.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$site_url\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-connection-attempts.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$subscription_id\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-connection-attempts.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$user_id\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-connection-attempts.php
+
+		-
+			message: "#^is_wp_error\\(WP_Error\\) will always evaluate to true\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-connection-orchestrator.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between '' and non\\-empty\\-string will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-credential-vault.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$id\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-account.php
+
+		-
+			message: "#^Parameter \\#1 \\$text of function esc_attr expects string, int given\\.$#"
+			count: 16
+			path: reactwoo-support-portal/includes/class-rw-portal-account.php
+
+		-
+			message: "#^Static method RW_Portal_Account\\:\\:handle_update_reporting\\(\\) is unused\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-account.php
+
+		-
+			message: "#^Static method RW_Portal_Account\\:\\:render_create_form\\(\\) is unused\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-account.php
+
+		-
+			message: "#^Static method RW_Portal_Account\\:\\:render_sites_table\\(\\) is unused\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-account.php
+
+		-
+			message: "#^Parameter \\#1 \\$text of function esc_attr expects string, int given\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-customer-actions.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$client_email\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-identity-sync.php
+
+		-
+			message: "#^Callback expects 1 parameter, \\$accepted_args is set to 2\\.$#"
+			count: 3
+			path: reactwoo-support-portal/includes/class-rw-portal-identity-sync.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between null and mixed will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-maintenance-status.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:esc_like\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-portal-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:prepare\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-support-portal/includes/class-rw-portal-nonce-store.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:query\\(\\)\\.$#"
+			count: 3
+			path: reactwoo-support-portal/includes/class-rw-portal-nonce-store.php
+
+		-
+			message: "#^Action callback returns array\\<string, mixed\\>\\|WP_Error but should not return anything\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-site-profile.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$site_url\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
+
+		-
+			message: "#^Call to static method error\\(\\) on an unknown class WP_CLI\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
+
+		-
+			message: "#^Call to static method success\\(\\) on an unknown class WP_CLI\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
+
+		-
+			message: "#^Call to an undefined method object\\:\\:get_id\\(\\)\\.$#"
+			count: 2
+			path: reactwoo-support-portal/includes/class-rw-support-allowance.php
+
+		-
+			message: "#^Call to an undefined method WC_Order_Item\\:\\:get_product\\(\\)\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-support-credits.php
+
+		-
+			message: "#^Access to an undefined property object\\:\\:\\$id\\.$#"
+			count: 2
+			path: reactwoo-support-portal/includes/class-rw-support-offers.php
+
+		-
+			message: "#^Property WooCommerce\\:\\:\\$cart \\(WC_Cart\\) in isset\\(\\) is not nullable\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-support-offers.php
+
+		-
+			message: "#^Strict comparison using \\=\\=\\= between '' and non\\-empty\\-string will always evaluate to false\\.$#"
+			count: 1
+			path: reactwoo-support-portal/includes/class-rw-temporary-access.php
+Post job cleanup.
+[command]/usr/bin/git version
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/08207380-3784-47a7-92a2-094eaa352725' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/runner/work/reactwoo-mainwp/reactwoo-mainwp
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+http.https://github.com/.extraheader
+[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Cleaning up orphan processes

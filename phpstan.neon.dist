@@ -21,5 +21,7 @@ parameters:
         - RW_MAINT_REMOTE_ACTIONS_PAUSED
         - RW_PORTAL_REMOTE_ACTIONS_PAUSED
         - MAINWP_CHILD_VERSION
+        - AUTH_KEY
+        - SECURE_AUTH_KEY
     reportUnmatchedIgnoredErrors: true
     treatPhpDocTypesAsCertain: false

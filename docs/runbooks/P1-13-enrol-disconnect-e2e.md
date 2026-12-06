@@ -4,7 +4,7 @@
 
 **Who:** Grok (cPanel, WP-CLI, portal and maint admin). **Time:** about 1 hour per run. **Where:** staging portal, maint and a **disposable** WordPress site. Never use a customer site.
 
-Versions: portal 0.5.23 (staging), bridge 0.3.15 (maint), connector 0.5.21 from the catalogue.
+Versions: portal 0.5.26 (staging), bridge 0.3.16 (maint), connector 0.5.23.
 
 ## 0. Set up
 
@@ -28,7 +28,7 @@ wp db query "SELECT portal_site_id, status, mainwp_site_id FROM $(wp db prefix)r
 | 1.3 | In the portal, choose **Connect WordPress**, enter CHILD's address and approve the WordPress authorisation screen | The portal returns to the account page with the site **Connected** within about a minute. No error notice. |
 | 1.4 | On CHILD, open Tools → ReactWoo Connect | Status **Connected**, managed from the staging portal host. The maintenance agent and activity log are **Active** and **Hidden**. No "MainWP" anywhere on the page. |
 | 1.5 | On CHILD, open Plugins as an ordinary administrator | Only the ReactWoo connector is listed. The two maintenance plugins don't appear. |
-| 1.6 | On CHILD, Users → Application Passwords for the authorising admin | The temporary ReactWoo application password has been **revoked** (none left). |
+| 1.6 | On CHILD, Users → Application Passwords for the authorising admin | The temporary **ReactWoo-Maintenance-setup** application password has been **revoked** (none left). |
 | 1.7 | On maint, MainWP → Sites | Exactly **one** entry for CHILD, connected |
 | 1.8 | Staging portal admin, Support Portal → Managed Sites | CHILD is listed with a profile summary (versions and environment) after the first heartbeat (wait up to 1 hour, or run `wp cron event run rw_connector_heartbeat` on CHILD) |
 
@@ -46,8 +46,8 @@ Record the portal site ID (Managed Sites) and the MainWP site ID (maint).
 | # | Do | Expect | Undo |
 |---|---|---|---|
 | 3.1 | On CHILD: `wp option update rw_connector_remote_disabled 1` | Tools → ReactWoo Connect says **Connected, remote access off**. CUSTOMER → Request backup is refused with a clear message, and nothing changes on CHILD. | `wp option update rw_connector_remote_disabled 0` |
-| 3.2 | On maint: `wp option update rw_maint_remote_actions_paused 1` | Every customer remote action is refused (paused); status reads still work | `wp option update rw_maint_remote_actions_paused 0` |
-| 3.3 | Staging portal admin → Support Portal → Managed Sites → **Rotate key** for CHILD | Succeeds. Within 15 minutes a heartbeat still lands (`wp cron event run rw_connector_heartbeat`, then the portal's last-seen time updates). CUSTOMER → Check site still works with the new key. | — |
+| 3.2 | On maint: `wp option update rw_maint_remote_actions_paused 1` | Every customer action that reaches the site is refused as paused, **including Check site and sync** (`last_check_at` doesn't change). Status reads and Disconnect still work. | `wp option update rw_maint_remote_actions_paused 0` |
+| 3.3 | Staging portal admin → Support Portal → Managed Sites (`admin.php?page=rw-portal-sites`) → **Rotate key** for CHILD | Succeeds. Within 15 minutes a heartbeat still lands (`wp cron event run rw_connector_heartbeat`, then the portal's last-seen time updates). CUSTOMER → Check site still works with the new key. | — |
 
 ## 4. Disconnect
 
@@ -55,13 +55,11 @@ Record the portal site ID (Managed Sites) and the MainWP site ID (maint).
 |---|---|---|
 | 4.1 | As CUSTOMER, **Disconnect** CHILD | The portal shows Disconnected, and every customer action on it is refused |
 | 4.2 | On maint: the two queries from step 0 | `rw_maint_sites.status = disconnected` |
-| 4.3 | On maint, MainWP → Sites | **Record exactly what you see** for CHILD: still listed (disconnected), or removed? See the note below. |
-| 4.4 | On CHILD: `wp option get rw_connector_site_id` and `wp option get rw_connector_portal_url` | **Record the values.** See the note below. |
-| 4.5 | On CHILD: `wp cron event run rw_connector_heartbeat`, then check the portal | **Record** whether the portal accepted the heartbeat (did last-seen change?) |
+| 4.3 | On maint, MainWP → Sites | CHILD is **removed**. The maint audit log shows `mainwp_site_removed`. |
+| 4.4 | On CHILD: `wp option get rw_connector_site_id`, `wp option get rw_connector_portal_url`, `wp option get rw_connector_site_secret` | All three are **gone**: the portal told the site to forget its key. The portal audit log shows `site_disconnect_notice_sent`. |
+| 4.5 | Offline case. Before 4.1, save the three options from 4.4 (`wp option get … --format=json > /tmp/rw-key.json`). After 4.4, put them back with `wp option update`, as if CHILD had been offline when the customer disconnected. Then run `wp cron event run rw_connector_heartbeat` on CHILD. | The portal **refuses** the heartbeat (`site_heartbeat_refused` in its audit log). CHILD stays **Disconnected**, the customer page does **not** say "protected", and the three options are **gone** again on CHILD. |
 
-> **Known gaps this step checks (please report what you see; don't fix them):**
-> - In the code, disconnect asks MainWP to *disconnect* the site, not *remove* it. The backlog expects it to be removed.
-> - Disconnect doesn't tell CHILD to forget its key, so the connector keeps its enrolment until the plugin is deleted or the site re-enrols.
+> Fixed in portal 0.5.25, connector 0.5.22 and bridge 0.3.16: disconnect now removes the site from MainWP and makes the website forget its key.
 
 ## 5. Re-enrol
 
@@ -69,14 +67,14 @@ Record the portal site ID (Managed Sites) and the MainWP site ID (maint).
 |---|---|---|
 | 5.1 | As CUSTOMER, **Connect WordPress** again for CHILD (or **Reconnect** if offered) | Connected within about a minute |
 | 5.2 | Staging portal admin, Support Portal → Managed Sites | **The same portal site ID** as in step 1. No second row for CHILD. |
-| 5.3 | maint: the step 0 queries | Exactly **one** `mainwp_wp` row and one `rw_maint_sites` row for CHILD, status active |
+| 5.3 | maint: the step 0 queries | Exactly **one** `mainwp_wp` row (a new MainWP ID) and one `rw_maint_sites` row for CHILD, status active. The portal audit log has `maintenance_setup_completed` and no `mainwp_action_failed`. |
 | 5.4 | CHILD, Tools → ReactWoo Connect | Connected, with a new "connected since" date |
 | 5.5 | CUSTOMER → Check site | Works |
 
 ## 6. Remove completely
 
 1. As CUSTOMER, Disconnect.
-2. On CHILD: deactivate and delete the ReactWoo connector. **Expect:** the maintenance agent and activity log now **appear** in Plugins, and you can delete them.
+2. On CHILD: deactivate and delete the ReactWoo connector. **Expect:** the maintenance agent and activity log are **deactivated and deleted with it** (they were installed by ReactWoo), and no `rw_connector_` options remain (`wp option list --search='rw_connector_*'`). The `rw_connector_child_link_backup` option and `wp-content/reactwoo-private` are kept on purpose.
 3. On maint, remove CHILD from MainWP if it's still there.
 4. Delete CHILD.
 

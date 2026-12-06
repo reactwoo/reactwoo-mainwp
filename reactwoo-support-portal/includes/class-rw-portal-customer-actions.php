@@ -50,7 +50,7 @@ class RW_Portal_Customer_Actions {
 	 */
 	public static function register() {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_download_report' ), 4 );
-		add_action( self::POLL_HOOK, array( __CLASS__, 'poll_backup_job' ), 10, 1 );
+		add_action( self::POLL_HOOK, array( __CLASS__, 'run_backup_poll' ), 10, 1 );
 		add_action( self::UPDATES_POLL_HOOK, array( __CLASS__, 'poll_updates_job' ), 10, 1 );
 	}
 
@@ -100,6 +100,16 @@ class RW_Portal_Customer_Actions {
 				'Tick the confirmation checkbox before this action can run.'
 			);
 			return true;
+		}
+
+		if ( ( 'request_backup' === $action || 'run_updates' === $action ) && self::backup_job_in_progress( (int) $site->id ) ) {
+			// Ask the website now rather than trust a record the scheduled check
+			// may not have refreshed yet.
+			$poll = self::poll_backup_job( (int) $site->id );
+			if ( is_wp_error( $poll ) && in_array( $poll->get_error_code(), array( 'rw_connector_remote_disabled', 'rw_remote_actions_paused' ), true ) ) {
+				self::set_card_notice( $user_id, $action, 'warning', self::friendly_error( $poll ) );
+				return true;
+			}
 		}
 
 		if ( ( 'request_backup' === $action || 'run_updates' === $action ) && self::backup_job_in_progress( (int) $site->id ) ) {
@@ -289,9 +299,17 @@ class RW_Portal_Customer_Actions {
 	 * @param int $site_id Portal site id.
 	 * @return bool
 	 */
-	public static function backup_job_in_progress( $site_id ) {
+	const BACKUP_STALE_AFTER = 3600;
+
+	public static function backup_job_in_progress( $site_id, $now = null ) {
 		$job = get_option( self::backup_job_option( $site_id ) );
-		return is_array( $job ) && isset( $job['state'] ) && in_array( $job['state'], array( 'queued', 'running' ), true );
+		if ( ! is_array( $job ) || ! isset( $job['state'] ) || ! in_array( $job['state'], array( 'queued', 'running' ), true ) ) {
+			return false;
+		}
+		// A record that has not finished within an hour no longer blocks a new request.
+		$now = null === $now ? time() : (int) $now;
+
+		return empty( $job['started_at'] ) || $now - (int) $job['started_at'] < self::BACKUP_STALE_AFTER;
 	}
 
 	/**
@@ -347,22 +365,33 @@ class RW_Portal_Customer_Actions {
 	}
 
 	/**
-	 * WP-Cron: ask the website how its snapshot is going.
+	 * WP-Cron hook: ask the website how its snapshot is going.
 	 *
 	 * @param int $site_id Portal site id.
 	 * @return void
+	 */
+	public static function run_backup_poll( $site_id ) {
+		self::poll_backup_job( $site_id );
+	}
+
+	/**
+	 * Ask the website how its snapshot is going and store the answer.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return array<string,mixed>|WP_Error|null The website's answer, or null when no job is running.
 	 */
 	public static function poll_backup_job( $site_id ) {
 		$site_id = (int) $site_id;
 		$job     = get_option( self::backup_job_option( $site_id ) );
 		if ( ! is_array( $job ) || empty( $job['job_id'] ) || ! in_array( $job['state'], array( 'queued', 'running' ), true ) ) {
-			return;
+			return null;
 		}
 		$site   = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( $site_id ) : null;
 		$secret = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( $site_id ) : '';
 		if ( ! $site || ! is_string( $secret ) || '' === $secret ) {
-			self::apply_backup_status( $site_id, new WP_Error( 'rw_connector_secret_missing', 'The website is no longer connected.' ) );
-			return;
+			$missing = new WP_Error( 'rw_connector_secret_missing', 'The website is no longer connected.' );
+			self::apply_backup_status( $site_id, $missing );
+			return $missing;
 		}
 		$result = RW_WordPress_Client::connector_command(
 			(string) $site->site_url,
@@ -373,6 +402,8 @@ class RW_Portal_Customer_Actions {
 			20
 		);
 		self::apply_backup_status( $site_id, $result );
+
+		return $result;
 	}
 
 	/**

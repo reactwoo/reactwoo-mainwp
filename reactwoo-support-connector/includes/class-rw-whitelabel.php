@@ -31,6 +31,47 @@ class RW_Whitelabel {
 		add_action( 'all_admin_notices', array( __CLASS__, 'silence_notices' ), 0 );
 		add_action( 'network_admin_notices', array( __CLASS__, 'silence_notices' ), 0 );
 		add_action( 'admin_init', array( __CLASS__, 'block_admin_pages' ) );
+		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'dequeue_hidden_assets' ), 999 );
+		add_action( 'admin_print_footer_scripts', array( __CLASS__, 'dequeue_hidden_assets' ), 0 );
+	}
+
+	/**
+	 * The hidden plugins load admin scripts on every screen (one names
+	 * "MainWP Child Reports" in its text). Their screens are blocked, so drop
+	 * their scripts and styles too while the site is managed.
+	 *
+	 * @return void
+	 */
+	public static function dequeue_hidden_assets() {
+		if ( ! self::hiding() ) {
+			return;
+		}
+		foreach ( array( 'wp_scripts' => 'wp_dequeue_script', 'wp_styles' => 'wp_dequeue_style' ) as $global => $dequeue ) {
+			if ( empty( $GLOBALS[ $global ] ) || ! is_object( $GLOBALS[ $global ] ) || empty( $GLOBALS[ $global ]->registered ) || ! function_exists( $dequeue ) ) {
+				continue;
+			}
+			foreach ( $GLOBALS[ $global ]->registered as $handle => $asset ) {
+				$src = is_object( $asset ) && isset( $asset->src ) ? (string) $asset->src : '';
+				if ( '' !== $src && self::asset_is_hidden( $src ) ) {
+					call_user_func( $dequeue, $handle );
+				}
+			}
+		}
+	}
+
+	/**
+	 * @param string $src Asset URL.
+	 * @return bool
+	 */
+	public static function asset_is_hidden( $src ) {
+		$path = (string) wp_parse_url( $src, PHP_URL_PATH );
+		foreach ( array( 'mainwp-child', 'mainwp-child-reports' ) as $dir ) {
+			if ( false !== strpos( $path, '/plugins/' . $dir . '/' ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	public static function hiding() {
@@ -129,7 +170,7 @@ class RW_Whitelabel {
 				continue;
 			}
 			foreach ( self::hidden_files() as $file ) {
-				unset( $transient->$bucket[ $file ] );
+				unset( $transient->{$bucket}[ $file ] );
 			}
 		}
 

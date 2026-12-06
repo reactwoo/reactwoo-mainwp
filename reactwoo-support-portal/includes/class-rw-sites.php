@@ -39,18 +39,34 @@ class RW_Sites {
 		);
 	}
 
+	/**
+	 * Sites that use one of the plan's website slots: live sites and sites with
+	 * a setup in progress. A site that never connected and has no open setup
+	 * (a failed or abandoned attempt, a mistyped address) does not.
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @return int
+	 */
 	public static function count_sites_for_subscription( $subscription_id ) {
-		global $wpdb;
+		$split = self::slot_split_for_subscription( $subscription_id );
 
-		$table = RW_DB::table( 'managed_sites' );
+		return count( $split['holding'] );
+	}
 
-		return (int) $wpdb->get_var(
-			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$table} WHERE subscription_id = %d AND status != %s",
-				$subscription_id,
-				'disconnected'
-			)
-		);
+	/**
+	 * @param int $subscription_id Subscription.
+	 * @return array{holding:object[],abandoned:object[]}
+	 */
+	public static function slot_split_for_subscription( $subscription_id ) {
+		$rows = self::get_sites_by_subscription( (int) $subscription_id );
+		$rows = is_array( $rows ) ? $rows : array();
+		$ids  = array();
+		foreach ( $rows as $row ) {
+			$ids[] = (int) $row->id;
+		}
+		$open = class_exists( 'RW_Connection_Attempts' ) ? RW_Connection_Attempts::open_site_ids( $ids ) : array();
+
+		return RW_Connection_Orchestrator::slot_split( $rows, $open );
 	}
 
 	public static function count_other_sites_for_subscription( $subscription_id, $except_site_id ) {

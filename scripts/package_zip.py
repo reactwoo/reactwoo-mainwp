@@ -9,8 +9,24 @@ import re
 import zipfile
 from pathlib import Path
 
-INCLUDE_DIRS = ["includes"]
-INCLUDE_FILES = ["reactwoo-support-connector.php", "readme.txt"]
+# Every file in the plugin folder is packed (a hand-kept list once dropped
+# uninstall.php). Hidden files are skipped.
+#
+# The zip is reproducible: sorted entries, fixed timestamps and permissions,
+# stored without compression so zlib versions cannot change the bytes. The
+# same commit always gives the same sha256, so the catalogue's sha256 can be
+# checked against a local build.
+FIXED_DATE = (1980, 1, 1, 0, 0, 0)
+
+
+def plugin_files(source: Path) -> list[Path]:
+    files = []
+    for root, dirs, names in os.walk(source):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for name in names:
+            if not name.startswith("."):
+                files.append(Path(root) / name)
+    return sorted(files, key=lambda p: p.relative_to(source).as_posix())
 
 
 def main() -> None:
@@ -32,20 +48,14 @@ def main() -> None:
     if out.exists():
         out.unlink()
 
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-        for dirname in INCLUDE_DIRS:
-            dirpath = source / dirname
-            if not dirpath.is_dir():
-                continue
-            for root, _dirs, files in os.walk(dirpath):
-                for filename in files:
-                    filepath = Path(root) / filename
-                    rel = filepath.relative_to(source).as_posix()
-                    zf.write(filepath, arcname=f"{folder}/{rel}")
-        for filename in INCLUDE_FILES:
-            filepath = source / filename
-            if filepath.is_file():
-                zf.write(filepath, arcname=f"{folder}/{filename}")
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as zf:
+        for filepath in plugin_files(source):
+            rel = filepath.relative_to(source).as_posix()
+            info = zipfile.ZipInfo(f"{folder}/{rel}", date_time=FIXED_DATE)
+            info.compress_type = zipfile.ZIP_STORED
+            info.external_attr = (0o100644 & 0xFFFF) << 16
+            info.create_system = 3
+            zf.writestr(info, filepath.read_bytes())
 
     with zipfile.ZipFile(out, "r") as zf:
         names = zf.namelist()

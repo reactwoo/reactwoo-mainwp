@@ -110,7 +110,7 @@ class RW_Connector {
 		$headers = RW_Connector_Signing::build_route_headers( 'POST', $route, $body, $site_id, $secret );
 		$headers['Content-Type'] = 'application/json';
 
-		wp_remote_post(
+		$response = wp_remote_post(
 			$endpoint,
 			array(
 				'timeout'     => 20,
@@ -119,6 +119,33 @@ class RW_Connector {
 				'body'        => $body,
 			)
 		);
+
+		self::handle_heartbeat_response( $response );
+	}
+
+	/**
+	 * If the portal says this website was disconnected (for example while it was
+	 * offline when the customer disconnected it), forget the connection. Only
+	 * that exact answer clears anything; other errors are ignored.
+	 *
+	 * @param array|WP_Error $response Heartbeat response.
+	 * @return bool Whether the enrolment was cleared.
+	 */
+	public static function handle_heartbeat_response( $response ) {
+		if ( is_wp_error( $response ) || ! is_array( $response ) ) {
+			return false;
+		}
+		$code = isset( $response['response']['code'] ) ? (int) $response['response']['code'] : 0;
+		if ( 403 !== $code ) {
+			return false;
+		}
+		$data = json_decode( isset( $response['body'] ) ? (string) $response['body'] : '', true );
+		if ( ! is_array( $data ) || ! isset( $data['code'] ) || 'rw_site_disconnected' !== $data['code'] ) {
+			return false;
+		}
+		self::clear_enrolment();
+
+		return true;
 	}
 
 	private static function schedule_heartbeat() {

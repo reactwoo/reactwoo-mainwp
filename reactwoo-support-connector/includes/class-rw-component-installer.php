@@ -175,6 +175,24 @@ class RW_Component_Installer {
 	 * @param string $slug Allowlisted slug.
 	 * @return array|WP_Error
 	 */
+	const INSTALLED_OPTION = 'rw_connector_installed_components';
+
+	/**
+	 * Remember a plugin this connector downloaded and installed itself, so
+	 * uninstalling the connector removes it. Plugins that were already on the
+	 * site are never recorded, and never removed.
+	 *
+	 * @param string $file Plugin file.
+	 * @return void
+	 */
+	public static function record_installed( $file ) {
+		$files = (array) get_option( self::INSTALLED_OPTION, array() );
+		if ( ! in_array( $file, $files, true ) ) {
+			$files[] = $file;
+			update_option( self::INSTALLED_OPTION, array_values( $files ), false );
+		}
+	}
+
 	private static function ensure_slug( $slug ) {
 		$catalog = self::catalog();
 		$file    = $catalog[ $slug ]['plugin_file'];
@@ -217,6 +235,8 @@ class RW_Component_Installer {
 		if ( is_wp_error( $installed ) ) {
 			return $installed;
 		}
+
+		self::record_installed( $file );
 
 		$activated = activate_plugin( $file, '', false, true );
 		if ( is_wp_error( $activated ) ) {

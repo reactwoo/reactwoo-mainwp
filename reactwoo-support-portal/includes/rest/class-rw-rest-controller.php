@@ -350,6 +350,22 @@ class RW_Rest_Controller {
 
 		$params = (array) $request->get_json_params();
 		$site   = RW_Sites::get_site( $site_id );
+		if ( ! $site ) {
+			return new WP_Error( 'rw_site_unknown', 'Site not found.', array( 'status' => 404 ) );
+		}
+
+		// A disconnected site stays disconnected until the customer reconnects it.
+		// The connector forgets its key when it sees this exact code.
+		if ( isset( $site->status ) && 'disconnected' === $site->status ) {
+			RW_Audit::log(
+				'site_heartbeat_refused',
+				array(
+					'managed_site_id' => $site_id,
+					'reason'          => 'disconnected',
+				)
+			);
+			return new WP_Error( 'rw_site_disconnected', 'This website has been disconnected from ReactWoo. Reconnect it from your ReactWoo account.', array( 'status' => 403 ) );
+		}
 
 		// A clone or unreconnected move must not refresh the real site's status.
 		if ( class_exists( 'RW_Site_Origin' ) ) {
@@ -363,11 +379,15 @@ class RW_Rest_Controller {
 			'last_seen' => current_time( 'mysql', true ),
 		);
 
-		$v2_pending = $site
-			&& isset( $site->connection_method )
+		// A heartbeat proves the site is reachable; it never resumes maintenance
+		// the customer paused (suspended) or undoes a disconnect.
+		$status_locked = isset( $site->status ) && in_array( $site->status, array( 'suspended', 'disconnected' ), true );
+		$keep_status   = $status_locked || (
+			isset( $site->connection_method )
 			&& 'v2' === $site->connection_method
-			&& ( empty( $site->connection_state ) || RW_Connection_State::CONNECTED !== $site->connection_state );
-		if ( ! $v2_pending ) {
+			&& ( empty( $site->connection_state ) || RW_Connection_State::CONNECTED !== $site->connection_state )
+		);
+		if ( ! $keep_status ) {
 			$update['status'] = 'connected';
 		}
 

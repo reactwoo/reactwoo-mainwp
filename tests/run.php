@@ -540,6 +540,9 @@ function remove_query_arg( $key, $url ) {
 function wp_remote_request( $url, $args = array() ) {
 	global $rw_requests;
 	$rw_requests[] = array( 'url' => $url, 'args' => $args );
+	if ( isset( $GLOBALS['rw_request_handler'] ) && is_callable( $GLOBALS['rw_request_handler'] ) ) {
+		return call_user_func( $GLOBALS['rw_request_handler'], $url, $args );
+	}
 	return array(
 		'response' => array( 'code' => 200 ),
 		'body'     => '{"id":44}',
@@ -1648,7 +1651,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.23' === RW_PORTAL_VERSION
+		&& '0.5.26' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3177,6 +3180,10 @@ if ( ! class_exists( 'RW_Sites' ) ) {
 			}
 			return null;
 		}
+
+		public static function update_site( $site_id, array $data ) {
+			return self::update_identity( $site_id, $data );
+		}
 	}
 }
 
@@ -3565,8 +3572,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.15',
-	false !== strpos( $bridge_php, 'Version: 0.3.15' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.15' )" )
+	'bridge version is 0.3.16',
+	false !== strpos( $bridge_php, 'Version: 0.3.16' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.16' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -3975,7 +3982,7 @@ rw_test(
 	'the portal says a snapshot has started, not that it is saved, and schedules a progress check',
 	false !== strpos( $queued_msg, 'Snapshot started' ) && false === stripos( $queued_msg, 'saved' )
 		&& false !== strpos( $busy_msg, 'already being saved' )
-		&& RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& RW_Portal_Customer_Actions::backup_job_in_progress( 21, $p_now )
 		&& RW_Portal_Customer_Actions::POLL_HOOK === $poll['hook'] && array( 21 ) === $poll['args'] && $p_now + 60 === $poll['time']
 		&& false !== strpos( $progress_text, 'Snapshot in progress' )
 );
@@ -3986,7 +3993,7 @@ $done_text = RW_Portal_Customer_Actions::backup_status_text( 21 );
 rw_test(
 	'progress checks continue while running and record the reference when done',
 	$rescheduled && 2 === count( $GLOBALS['rw_scheduled'] )
-		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21, $p_now )
 		&& 'rwsnap_20261130T080000Z_aaaa1111' === get_option( 'rw_portal_backup_21' )['backup_ref']
 		&& false !== strpos( $done_text, 'Latest snapshot saved' ) && false !== strpos( $done_text, 'rwsnap_20261130T080000Z_aaaa1111' )
 );
@@ -4003,7 +4010,7 @@ rw_test(
 	'failures and give-ups are shown honestly on the card, without em dashes',
 	false !== strpos( $failed_text, 'was not saved' ) && false !== strpos( $failed_text, '256 MB' )
 		&& false !== strpos( $unknown_text, 'could not confirm' )
-		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21 )
+		&& ! RW_Portal_Customer_Actions::backup_job_in_progress( 21, $p_now )
 		&& false === strpos( $all_copy, "\u{2014}" )
 );
 
@@ -4084,6 +4091,9 @@ require __DIR__ . '/site-profile.php';
 require __DIR__ . '/entitlement.php';
 require __DIR__ . '/connect-gateway.php';
 require __DIR__ . '/connect-status-page.php';
+require __DIR__ . '/enrol-wait.php';
+require __DIR__ . '/disconnect-lifecycle.php';
+require __DIR__ . '/retest-fixes.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

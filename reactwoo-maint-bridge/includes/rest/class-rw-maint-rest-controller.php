@@ -166,7 +166,7 @@ class RW_Maint_Rest_Controller {
 	/**
 	 * Routes refused while remote actions are paused.
 	 */
-	const PAUSE_BLOCKED_ROUTES = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan' );
+	const PAUSE_BLOCKED_ROUTES = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan', 'check', 'sync' );
 
 	public static function authorize_request( WP_REST_Request $request ) {
 		$verified = RW_Maint_Security::verify_signed_request( $request );

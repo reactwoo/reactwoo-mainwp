@@ -19,6 +19,9 @@ jobs:
       - name: Check connector catalog version rules
         run: python3 scripts/test_resolve_connector_release.py
 
+      - name: Release zip contains every plugin file and is reproducible
+        run: python3 scripts/test_package_zip.py
+
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:

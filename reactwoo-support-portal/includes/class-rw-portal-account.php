@@ -18,6 +18,46 @@ class RW_Portal_Account {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_block_unlicensed_endpoint' ), 9 );
 		add_action( 'wp_enqueue_scripts', array( __CLASS__, 'enqueue_assets' ) );
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_download_site_plugin' ) );
+		add_action( 'template_redirect', array( __CLASS__, 'maybe_handle_actions_early' ), 20 );
+	}
+
+	/** @var bool Whether this request's form post has been processed. */
+	private static $actions_handled = false;
+
+	/**
+	 * Process the account form before any output, so actions that redirect
+	 * (Connect WordPress goes to the website's authorisation screen) can send
+	 * their Location header. render() used to do this mid-page, which only
+	 * worked when the server happened to buffer output.
+	 *
+	 * @return void
+	 */
+	public static function maybe_handle_actions_early() {
+		if ( empty( $_POST['rw_portal_action'] ) || ! function_exists( 'is_user_logged_in' ) || ! is_user_logged_in() ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- presence check only; handle_actions() verifies the nonce.
+			return;
+		}
+		if ( ! function_exists( 'is_wc_endpoint_url' ) || ! is_wc_endpoint_url( self::ENDPOINT ) ) {
+			return;
+		}
+		if ( ! function_exists( 'wcs_get_users_subscriptions' ) ) {
+			return;
+		}
+		$decision = self::endpoint_response( get_current_user_id(), self::selected_subscription_id() );
+		if ( empty( $decision['allow'] ) ) {
+			return;
+		}
+		self::run_actions_once();
+	}
+
+	/**
+	 * @return void
+	 */
+	private static function run_actions_once() {
+		if ( self::$actions_handled ) {
+			return;
+		}
+		self::$actions_handled = true;
+		self::handle_actions();
 	}
 
 	/**
@@ -371,7 +411,7 @@ class RW_Portal_Account {
 			return;
 		}
 
-		self::handle_actions();
+		self::run_actions_once();
 
 		if ( ! RW_Maintenance_Entitlements::portal_v2_enabled() ) {
 			echo '<p>Maintenance setup is not available on this account yet.</p>';
@@ -1898,6 +1938,32 @@ class RW_Portal_Account {
 		self::add_notice( 'Enrollment token generated.', 'success' );
 	}
 
+	/**
+	 * Ask the website to forget its connection key and stop heartbeats. Best
+	 * effort: if it is offline, its next heartbeat is refused with
+	 * rw_site_disconnected and it forgets the key then.
+	 *
+	 * @param object $site Site row.
+	 * @return true|WP_Error
+	 */
+	public static function tell_site_disconnected( $site ) {
+		$secret = RW_Tokens::get_site_secret( (int) $site->id );
+		if ( ! $secret || empty( $site->site_url ) ) {
+			return new WP_Error( 'rw_site_not_told', 'No connection key to revoke.' );
+		}
+		$result = RW_WordPress_Client::connector_command( (string) $site->site_url, '/reactwoo-connector/v2/disconnect', (string) wp_json_encode( array( 'reason' => 'customer_disconnect' ) ), (int) $site->id, $secret, 15 );
+		RW_Audit::log(
+			is_wp_error( $result ) ? 'site_disconnect_notice_failed' : 'site_disconnect_notice_sent',
+			array(
+				'managed_site_id' => (int) $site->id,
+				'user_id'         => isset( $site->user_id ) ? (int) $site->user_id : 0,
+				'error_code'      => is_wp_error( $result ) ? $result->get_error_code() : '',
+			)
+		);
+
+		return is_wp_error( $result ) ? $result : true;
+	}
+
 	private static function handle_disconnect_site( $user_id ) {
 		$site = self::load_site_for_user( $user_id );
 		if ( ! $site ) {
@@ -1910,6 +1976,7 @@ class RW_Portal_Account {
 		}
 
 		RW_Sites::update_site( (int) $site->id, array( 'status' => 'disconnected' ) );
+		self::tell_site_disconnected( $site );
 		$maint_result = RW_Maint_Client::update_site_status( $site, 'disconnect' );
 		if ( is_wp_error( $maint_result ) ) {
 			RW_Audit::log(

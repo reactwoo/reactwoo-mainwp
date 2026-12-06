@@ -166,7 +166,7 @@ class RW_Portal_Sites_Admin {
 					'page'      => self::MENU_SLUG,
 					'rw_notice' => $notice,
 				),
-				admin_url( 'tools.php' )
+				admin_url( 'admin.php' )
 			)
 		);
 		exit;
@@ -226,7 +226,7 @@ class RW_Portal_Sites_Admin {
 					'rw_export_nonce' => $nonce,
 				)
 			),
-			admin_url( 'tools.php' )
+			admin_url( 'admin.php' )
 		);
 
 		echo '<p><a class="button button-primary" href="' . esc_url( $url ) . '">Export CSV</a></p>';
@@ -250,7 +250,7 @@ class RW_Portal_Sites_Admin {
 						'site_id'   => (int) $site->id,
 						'rw_nonce'  => $nonce,
 					),
-					admin_url( 'tools.php' )
+					admin_url( 'admin.php' )
 				);
 
 				$override_label = $site->enroll_url_override ? 'Disable' : 'Enable';
@@ -261,7 +261,7 @@ class RW_Portal_Sites_Admin {
 						'site_id'   => (int) $site->id,
 						'rw_nonce'  => wp_create_nonce( 'rw_rotate_key_' . (int) $site->id ),
 					),
-					admin_url( 'tools.php' )
+					admin_url( 'admin.php' )
 				);
 
 				echo '<tr>';
@@ -359,7 +359,7 @@ class RW_Portal_Sites_Admin {
 					'page'  => self::MENU_SLUG,
 				)
 			),
-			admin_url( 'tools.php' )
+			admin_url( 'admin.php' )
 		);
 
 		echo '<div class="tablenav"><div class="tablenav-pages">';

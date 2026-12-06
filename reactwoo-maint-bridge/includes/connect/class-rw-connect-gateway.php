@@ -4,6 +4,8 @@
  * them against the site's entitlement and profile, and runs them in the
  * background, one at a time per site.
  *
+ * A hub pause (rw_maint_remote_actions_paused) refuses and stops every job.
+ *
  * Phase 1 ships the job lifecycle with no site-changing executors: a job for
  * a capability without a registered executor fails cleanly
  * (rw_connect_no_executor). Executors are added with register_executor().
@@ -152,8 +154,8 @@ class RW_Connect_Gateway {
 			return self::error( 'rw_connect_idempotency_conflict', 'This idempotency key was used for a different request.', 409 );
 		}
 
-		$writes = self::CAPABILITIES[ $capability ];
-		if ( $writes && class_exists( 'RW_Maint_Settings' ) && RW_Maint_Settings::remote_actions_paused() ) {
+		// A pause stops every job that would reach a customer site, reads included.
+		if ( class_exists( 'RW_Maint_Settings' ) && RW_Maint_Settings::remote_actions_paused() ) {
 			return self::error( 'rw_remote_actions_paused', 'Remote actions are paused by ReactWoo.', 503 );
 		}
 
@@ -233,7 +235,7 @@ class RW_Connect_Gateway {
 			if ( is_wp_error( $check ) ) {
 				return self::finish( $job, 'failed', $check->get_error_code(), null );
 			}
-			if ( $writes && class_exists( 'RW_Maint_Settings' ) && RW_Maint_Settings::remote_actions_paused() ) {
+			if ( class_exists( 'RW_Maint_Settings' ) && RW_Maint_Settings::remote_actions_paused() ) {
 				return self::finish( $job, 'failed', 'rw_remote_actions_paused', null );
 			}
 			if ( ! isset( self::$executors[ $job['capability'] ] ) ) {

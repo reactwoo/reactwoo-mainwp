@@ -89,11 +89,11 @@ $rw_ks_bridge = static function ( $route, $nonce ) {
 $GLOBALS['rw_options']['rw_maint_portal_secret'] = str_repeat( 'ab', 32 );
 rw_test( 'unpaused, the hub accepts a signed backup request', true === RW_Maint_Rest_Controller::authorize_request( $rw_ks_bridge( '/reactwoo-maint/v1/backup', 'kb-1' ) ) );
 $GLOBALS['rw_options']['rw_maint_remote_actions_paused'] = 1;
-foreach ( array( 'backup', 'run-updates', 'security-scan', 'enroll', 'resume', 'reconnect' ) as $i => $rw_ks_route ) {
+foreach ( array( 'backup', 'run-updates', 'security-scan', 'enroll', 'resume', 'reconnect', 'check', 'sync' ) as $i => $rw_ks_route ) {
 	$rw_ks_res = RW_Maint_Rest_Controller::authorize_request( $rw_ks_bridge( '/reactwoo-maint/v1/' . $rw_ks_route, 'kb-p' . $i ) );
 	rw_test( "while paused the hub refuses {$rw_ks_route}", is_wp_error( $rw_ks_res ) && 'rw_remote_actions_paused' === $rw_ks_res->get_error_code() && 503 === $rw_ks_res->get_error_data()['status'] );
 }
-foreach ( array( 'suspend', 'disconnect', 'offboard', 'check', 'sync', 'status', 'test' ) as $i => $rw_ks_route ) {
+foreach ( array( 'suspend', 'disconnect', 'offboard', 'status', 'test' ) as $i => $rw_ks_route ) {
 	rw_test( "while paused the hub still allows {$rw_ks_route}", true === RW_Maint_Rest_Controller::authorize_request( $rw_ks_bridge( '/reactwoo-maint/v1/' . $rw_ks_route, 'kb-a' . $i ) ) );
 }
 $rw_ks_forged = RW_Maint_Rest_Controller::authorize_request( new WP_REST_Request( '{}', array( 'x-rw-signature' => str_repeat( 'f', 64 ), 'x-rw-timestamp' => (string) time(), 'x-rw-nonce' => 'kb-f', 'x-rw-path' => '/reactwoo-maint/v1/backup' ), 'POST', '/reactwoo-maint/v1/backup' ) );

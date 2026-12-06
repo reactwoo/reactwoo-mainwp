@@ -196,7 +196,41 @@ class RW_Maint_MainWP_Client {
 		self::send_lifecycle_action( $site, 'resume' );
 	}
 
+	/**
+	 * A disconnected customer site is removed from MainWP, so no stale entry is
+	 * left and re-enrolment adds a fresh one. If removal fails the site is at
+	 * least disconnected in MainWP, and the failure is audited.
+	 *
+	 * @param object $site Bridge site row.
+	 * @return array|WP_Error
+	 */
 	public static function disconnect_site( $site ) {
+		$mainwp_site_id = ! empty( $site->mainwp_site_id ) ? (int) $site->mainwp_site_id : 0;
+		$removed        = self::send_lifecycle_action( $site, 'purge' );
+		if ( ! is_wp_error( $removed ) ) {
+			RW_Maint_Sites::update_site( (int) $site->id, array( 'mainwp_site_id' => 0 ) );
+			$site->mainwp_site_id = 0;
+			RW_Maint_Audit::log(
+				'mainwp_site_removed',
+				array(
+					'portal_site_id' => (int) $site->portal_site_id,
+					'user_id'        => (int) $site->user_id,
+					'mainwp_site_id' => $mainwp_site_id,
+				)
+			);
+			return $removed;
+		}
+
+		RW_Maint_Audit::log(
+			'mainwp_site_remove_failed',
+			array(
+				'portal_site_id' => (int) $site->portal_site_id,
+				'user_id'        => (int) $site->user_id,
+				'mainwp_site_id' => $mainwp_site_id,
+				'error'          => $removed->get_error_message(),
+			)
+		);
+
 		return self::send_lifecycle_action( $site, 'disconnect' );
 	}
 
@@ -247,9 +281,29 @@ class RW_Maint_MainWP_Client {
 
 
 
+	/**
+	 * Actions that only reduce access. They still run while remote actions are
+	 * paused, so a site can be taken offline during an incident.
+	 */
+	const PAUSE_ALLOWED_ACTIONS = array( 'suspend', 'disconnect', 'purge' );
+
 	private static function send_lifecycle_action( $site, $action ) {
 		if ( ! $site || empty( $site->mainwp_site_id ) ) {
 			return new WP_Error( 'rw_mainwp_missing_site', 'Operational site is not connected.' );
+		}
+
+		// One gate for every path that reaches a customer site through MainWP
+		// (REST, cron, enrolment), including checks and syncs.
+		if ( RW_Maint_Settings::remote_actions_paused() && ! in_array( $action, self::PAUSE_ALLOWED_ACTIONS, true ) ) {
+			RW_Maint_Audit::log(
+				'mainwp_action_paused',
+				array(
+					'portal_site_id' => (int) $site->portal_site_id,
+					'user_id'        => (int) $site->user_id,
+					'action'         => $action,
+				)
+			);
+			return new WP_Error( 'rw_remote_actions_paused', 'Remote actions are paused by ReactWoo. Your website is not affected. Please try again later.', array( 'status' => 503 ) );
 		}
 
 		$path = self::default_action_path( $action, $site );

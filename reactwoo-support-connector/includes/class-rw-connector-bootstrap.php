@@ -38,6 +38,16 @@ class RW_Connector_Bootstrap {
 
 		register_rest_route(
 			'reactwoo-connector/v2',
+			'/disconnect',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( __CLASS__, 'disconnect' ),
+				'permission_callback' => array( __CLASS__, 'verify_signature' ),
+			)
+		);
+
+		register_rest_route(
+			'reactwoo-connector/v2',
 			'/heartbeat',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,
@@ -53,6 +63,18 @@ class RW_Connector_Bootstrap {
 		}
 
 		return new WP_Error( 'rw_connector_forbidden', 'An administrator must approve this connection.', array( 'status' => 403 ) );
+	}
+
+	/**
+	 * The customer disconnected this website in their ReactWoo account: forget
+	 * the connection key and stop sending heartbeats. Signed by the portal.
+	 *
+	 * @return WP_REST_Response|array
+	 */
+	public static function disconnect() {
+		RW_Connector::clear_enrolment();
+
+		return rest_ensure_response( array( 'disconnected' => true ) );
 	}
 
 	public static function verify_signature( WP_REST_Request $request ) {

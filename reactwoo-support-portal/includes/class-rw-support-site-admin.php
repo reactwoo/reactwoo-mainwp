@@ -216,7 +216,7 @@ class RW_Support_Site_Admin {
 		$nonce_ok = function_exists( 'wp_verify_nonce' ) ? (bool) wp_verify_nonce( $nonce, $action ) : false;
 		$result = self::assign( $target, $id, $raw, self::can_assign(), $nonce_ok );
 		$arg    = ! empty( $result['ok'] ) ? 'assigned' : ( isset( $result['code'] ) ? (string) $result['code'] : 'invalid_host' );
-		$url    = function_exists( 'admin_url' ) ? admin_url( 'tools.php?page=' . RW_Portal_Sites_Admin::MENU_SLUG ) : '';
+		$url    = function_exists( 'admin_url' ) ? admin_url( 'admin.php?page=' . RW_Portal_Sites_Admin::MENU_SLUG ) : '';
 		$url    = add_query_arg( 'rw_site_assign', $arg, $url );
 		if ( function_exists( 'wp_safe_redirect' ) ) {
 			wp_safe_redirect( $url );

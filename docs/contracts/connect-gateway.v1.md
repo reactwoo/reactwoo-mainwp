@@ -18,7 +18,7 @@ Checks at intake (fail closed) and again, uncached, just before a write runs:
 |---|---|---|
 | `rw_connect_invalid` / `rw_connect_unknown_capability` | 400 / 413 | Bad request |
 | `rw_connect_idempotency_conflict` | 409 | Key reused for different arguments |
-| `rw_remote_actions_paused` | 503 | Hub paused (writes only) |
+| `rw_remote_actions_paused` | 503 | Hub paused (every job, reads included) |
 | `rw_connect_entitlement_unavailable` | 503 | Portal entitlement could not be fetched |
 | `rw_connect_tenant_mismatch` | 403 | Site belongs to another customer |
 | `rw_connect_capability_unavailable` | 409 | Capability not `enabled` for the site |

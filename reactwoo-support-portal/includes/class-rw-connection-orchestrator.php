@@ -138,7 +138,7 @@ class RW_Connection_Orchestrator {
 
 		return add_query_arg(
 			array(
-				'app_name'    => rawurlencode( 'ReactWoo Maintenance' ),
+				'app_name'    => rawurlencode( 'ReactWoo-Maintenance-setup' ),
 				'app_id'      => rawurlencode( (string) $app_id ),
 				'success_url' => rawurlencode( $success ),
 				'reject_url'  => rawurlencode( $reject ),
@@ -455,6 +455,7 @@ class RW_Connection_Orchestrator {
 
 		if ( ! $operational ) {
 			$message = is_wp_error( $enroll ) ? $enroll->get_error_message() : 'Maintenance setup did not finish the first connection check.';
+			self::audit_failure( $attempt, RW_Connection_State::ACTION_REQUIRED, 'management_not_connected' );
 			self::mark_attempt_site( $attempt, RW_Connection_State::ACTION_REQUIRED, 'management_not_connected', $message );
 			self::finish_redirect( $message, 'error' );
 		}
@@ -771,6 +772,12 @@ class RW_Connection_Orchestrator {
 
 		$state  = isset( $site->connection_state ) ? (string) $site->connection_state : '';
 		$status = isset( $site->status ) ? (string) $site->status : '';
+
+		// A site the customer disconnected or paused is not live, whatever its
+		// last connection state says; a new attempt must not mark it connected.
+		if ( in_array( $status, array( 'disconnected', 'suspended' ), true ) ) {
+			return false;
+		}
 
 		return RW_Connection_State::CONNECTED === $state || 'connected' === $status;
 	}

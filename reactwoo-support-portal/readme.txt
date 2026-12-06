@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.24
+Stable tag: 0.5.25
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,16 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.25 =
+* Fix: a heartbeat from a disconnected website is refused (rw_site_disconnected) and no longer marks it connected again. A heartbeat never resumes maintenance the customer paused.
+* Fix: disconnecting a website tells it to forget its connection key.
+* Fix: starting or failing to re-enrol a disconnected website no longer shows it as protected. Only a completed setup does.
+* Fix: Connect WordPress redirects to the website's authorisation screen first time. Account actions are now processed before the page renders.
+* Fix: Managed Sites (Rotate key, URL override, pages) and Audit Log links point at admin.php, where these pages live.
+* Fix: with remote access turned off on the website, a backup request shows that refusal instead of "a snapshot is already being saved". A snapshot record stuck for over an hour no longer blocks new backups.
+* New: a hub that does not finish the first check during setup is audited (maintenance_connection_failed).
+* The temporary application password is named ReactWoo-Maintenance-setup.
 
 = 0.5.24 =
 * Fix: connecting a new website timed out at "Setup timed out while preparing maintenance". Since connector 0.5.12 the signed status response no longer includes the maintenance connection ID (security finding F1), but the portal still waited for it there. It now waits only for the maintenance agent to be active, then reads the ID from the identity call as before.

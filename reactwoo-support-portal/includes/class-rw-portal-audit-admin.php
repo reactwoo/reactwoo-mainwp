@@ -99,7 +99,7 @@ class RW_Portal_Audit_Admin {
 					'page'   => self::MENU_SLUG,
 					'action' => $value,
 				),
-				admin_url( 'tools.php' )
+				admin_url( 'admin.php' )
 			);
 
 			echo '<a class="button" style="margin-right:6px;" href="' . esc_url( $url ) . '">' . esc_html( $label ) . '</a>';
@@ -118,7 +118,7 @@ class RW_Portal_Audit_Admin {
 					'rw_export_nonce'  => $nonce,
 				)
 			),
-			admin_url( 'tools.php' )
+			admin_url( 'admin.php' )
 		);
 
 		echo '<p><a class="button button-primary" href="' . esc_url( $url ) . '">Export CSV</a></p>';
@@ -169,7 +169,7 @@ class RW_Portal_Audit_Admin {
 					'page'  => self::MENU_SLUG,
 				)
 			),
-			admin_url( 'tools.php' )
+			admin_url( 'admin.php' )
 		);
 
 		echo '<div class="tablenav"><div class="tablenav-pages">';

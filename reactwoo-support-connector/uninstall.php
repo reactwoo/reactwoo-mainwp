@@ -68,7 +68,7 @@ if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
 }
 
 global $wpdb;
-if ( isset( $wpdb ) && is_object( $wpdb ) && method_exists( $wpdb, 'query' ) ) {
+if ( isset( $wpdb ) && $wpdb instanceof wpdb ) {
 	// Replay-protection nonces (expire after 5 minutes anyway).
 	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( '_rw_nonce_' ) . '%' ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- core options table name; the value is prepared.
 }

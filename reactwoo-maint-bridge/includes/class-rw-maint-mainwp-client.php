@@ -12,7 +12,7 @@ class RW_Maint_MainWP_Client {
 		add_action( 'rw_maint_mainwp_sync_reporting', array( __CLASS__, 'sync_reporting' ), 10, 3 );
 		add_action( 'rw_maint_mainwp_suspend_site', array( __CLASS__, 'suspend_site' ), 10, 1 );
 		add_action( 'rw_maint_mainwp_resume_site', array( __CLASS__, 'resume_site' ), 10, 1 );
-		add_action( 'rw_maint_mainwp_disconnect_site', array( __CLASS__, 'disconnect_site' ), 10, 1 );
+		add_action( 'rw_maint_mainwp_disconnect_site', array( __CLASS__, 'on_disconnect_site' ), 10, 1 );
 		add_action( 'rw_maint_mainwp_check_site', array( __CLASS__, 'check_site' ), 10, 1 );
 		add_action( 'rw_maint_mainwp_sync_site', array( __CLASS__, 'sync_site' ), 10, 1 );
 		add_action( 'rw_maint_mainwp_reconnect_site', array( __CLASS__, 'reconnect_site' ), 10, 1 );
@@ -204,6 +204,16 @@ class RW_Maint_MainWP_Client {
 	 * @param object $site Bridge site row.
 	 * @return array|WP_Error
 	 */
+	/**
+	 * Action hook for rw_maint_mainwp_disconnect_site.
+	 *
+	 * @param object $site Bridge site row.
+	 * @return void
+	 */
+	public static function on_disconnect_site( $site ) {
+		self::disconnect_site( $site );
+	}
+
 	public static function disconnect_site( $site ) {
 		$mainwp_site_id = ! empty( $site->mainwp_site_id ) ? (int) $site->mainwp_site_id : 0;
 		$portal_site_id = isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0;

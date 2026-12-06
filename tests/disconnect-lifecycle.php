@@ -195,7 +195,10 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	define( 'WP_UNINSTALL_PLUGIN', 'reactwoo-support-connector/reactwoo-support-connector.php' );
 }
 $dl_real_wpdb = $GLOBALS['wpdb'];
-$GLOBALS['wpdb'] = new class() {
+if ( ! class_exists( 'wpdb' ) ) {
+	eval( 'class wpdb {}' );
+}
+$GLOBALS['wpdb'] = new class() extends wpdb {
 	public $options = 'wp_options';
 	public $queries = array();
 	public function esc_like( $t ) {

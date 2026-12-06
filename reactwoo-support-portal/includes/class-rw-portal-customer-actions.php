@@ -50,7 +50,7 @@ class RW_Portal_Customer_Actions {
 	 */
 	public static function register() {
 		add_action( 'template_redirect', array( __CLASS__, 'maybe_download_report' ), 4 );
-		add_action( self::POLL_HOOK, array( __CLASS__, 'poll_backup_job' ), 10, 1 );
+		add_action( self::POLL_HOOK, array( __CLASS__, 'run_backup_poll' ), 10, 1 );
 		add_action( self::UPDATES_POLL_HOOK, array( __CLASS__, 'poll_updates_job' ), 10, 1 );
 	}
 
@@ -365,10 +365,20 @@ class RW_Portal_Customer_Actions {
 	}
 
 	/**
-	 * WP-Cron: ask the website how its snapshot is going.
+	 * WP-Cron hook: ask the website how its snapshot is going.
 	 *
 	 * @param int $site_id Portal site id.
 	 * @return void
+	 */
+	public static function run_backup_poll( $site_id ) {
+		self::poll_backup_job( $site_id );
+	}
+
+	/**
+	 * Ask the website how its snapshot is going and store the answer.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return array<string,mixed>|WP_Error|null The website's answer, or null when no job is running.
 	 */
 	public static function poll_backup_job( $site_id ) {
 		$site_id = (int) $site_id;

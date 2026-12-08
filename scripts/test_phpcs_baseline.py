@@ -44,7 +44,7 @@ counts, _ = pb.error_counts(report(("reactwoo-maint-bridge/includes/new.php", "W
 check("warnings never fail", pb.new_errors(counts, base) == [])
 
 real = pb.load_baseline()
-check("the committed baseline lists 151 reviewed errors", sum(sum(v.values()) for v in real.values()) == 151)
+check("the committed baseline lists 155 reviewed errors", sum(sum(v.values()) for v in real.values()) == 155)
 check("every baselined path is inside a plugin", all(p.startswith(pb.PLUGINS) for p in real))
 
 sys.exit(1 if failures else 0)

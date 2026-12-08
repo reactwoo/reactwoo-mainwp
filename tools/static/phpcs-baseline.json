@@ -1,8 +1,8 @@
 {
   "_review": [
-    "Reviewed 2026-12-06 (P1-11). All 151 errors are false positives; none needs a code change.",
+    "Reviewed 2026-12-06 (P1-11). All 155 errors are false positives; none needs a code change (151 reviewed 2026-12-06, 4 added 2026-12-08).",
     "PreparedSQL (76): only table names from RW_DB::table()/RW_Maint_DB::table()/$wpdb->prefix are interpolated; WHERE clauses are built from fixed fragments with placeholders and run through prepare(); identifiers in snapshot export and update guard are regex-validated; columns are whitelisted; ids are absint/int cast.",
-    "NonceVerification.Missing (37): customer handlers in RW_Portal_Account and RW_Portal_Customer_Actions are private or only called from handle_actions(), after wp_verify_nonce + single-use action token + ownership. Support-site admin handlers verify their own nonce first. Support offers read a service domain on WooCommerce add-to-cart, which has no nonce by design; the value is sanitised.",
+    "NonceVerification.Missing (41): customer handlers in RW_Portal_Account and RW_Portal_Customer_Actions are private or only called from handle_actions(), after wp_verify_nonce + single-use action token + ownership. Added 2026-12-08 (portal 0.5.27): four reads of the posted action name, used only as a label in the portal_action_refused audit entry on paths that refuse; nothing runs on them. Support-site admin handlers verify their own nonce first. Support offers read a service domain on WooCommerce add-to-cart, which has no nonce by design; the value is sanitised.",
     "EscapeOutput (22): values are escaped into a variable before echo, or by local esc()/format_datetime()/render_message_cell() helpers that call esc_attr/esc_html; paginate_links() is core and escapes its own output.",
     "ValidatedSanitizedInput (15): sanitised inside the helper that receives the value (state_from_callback_query, assign, posted_service_domain_for_line); the mainwp-client header read saves and restores $_SERVER['HTTP_AUTHORIZATION'] around an internal REST dispatch.",
     "PHPCompatibility NewUniformVariableSyntax (1): $transient->$bucket[ $file ] in class-rw-whitelabel.php behaves as intended on PHP 7.4+. Write it as $transient->{$bucket}[ $file ] next time the connector is released."
@@ -70,7 +70,7 @@
     },
     "reactwoo-support-portal/includes/class-rw-portal-account.php": {
       "WordPress.Security.EscapeOutput.OutputNotEscaped": 7,
-      "WordPress.Security.NonceVerification.Missing": 27,
+      "WordPress.Security.NonceVerification.Missing": 29,
       "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 1
     },
     "reactwoo-support-portal/includes/class-rw-portal-audit-admin.php": {
@@ -78,7 +78,7 @@
       "WordPress.Security.EscapeOutput.OutputNotEscaped": 3
     },
     "reactwoo-support-portal/includes/class-rw-portal-customer-actions.php": {
-      "WordPress.Security.NonceVerification.Missing": 8,
+      "WordPress.Security.NonceVerification.Missing": 10,
       "WordPress.Security.ValidatedSanitizedInput.InputNotSanitized": 2
     },
     "reactwoo-support-portal/includes/class-rw-portal-sites-admin.php": {

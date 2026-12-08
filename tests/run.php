@@ -4095,6 +4095,7 @@ require __DIR__ . '/enrol-wait.php';
 require __DIR__ . '/disconnect-lifecycle.php';
 require __DIR__ . '/retest-fixes.php';
 require __DIR__ . '/connector-loader.php';
+require __DIR__ . '/connector-0525.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

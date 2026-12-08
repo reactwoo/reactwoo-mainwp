@@ -6,15 +6,53 @@
  * (never ones that were already on the site), then everything the connector
  * stored. Deactivating the connector does none of this.
  *
+ * The safety snapshots in wp-content/reactwoo-private/snapshots hold copies of
+ * the database, so they are deleted too (only the connector's own snapshot
+ * files; anything else there is left).
+ *
  * Kept on purpose: rw_connector_child_link_backup (the site's previous
- * maintenance link, saved when ReactWoo took over) and the safety snapshots in
- * wp-content/reactwoo-private.
+ * maintenance link, saved when ReactWoo took over).
  *
  * @package ReactWoo_Support_Connector
  */
 
 if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
+}
+
+if ( ! function_exists( 'rw_connector_uninstall_remove_snapshots' ) ) {
+	/**
+	 * Delete the connector's safety snapshots and partial exports, then the
+	 * snapshot folders if they are empty. Only files with the connector's own
+	 * names are removed; links are never followed.
+	 *
+	 * @param string $content_dir WP_CONTENT_DIR.
+	 * @return int Files deleted.
+	 */
+	function rw_connector_uninstall_remove_snapshots( $content_dir ) {
+		$content = realpath( (string) $content_dir );
+		if ( ! $content ) {
+			return 0;
+		}
+		$private   = $content . DIRECTORY_SEPARATOR . 'reactwoo-private';
+		$snapshots = $private . DIRECTORY_SEPARATOR . 'snapshots';
+		if ( ! is_dir( $snapshots ) || is_link( $private ) || is_link( $snapshots ) || realpath( $snapshots ) !== $snapshots ) {
+			return 0;
+		}
+		$deleted = 0;
+		foreach ( (array) scandir( $snapshots ) as $name ) {
+			$ours = 1 === preg_match( '/^rwsnap_[0-9]{8}T[0-9]{6}Z_[a-f0-9]{8,32}\.zip(\.partial.*)?$/', (string) $name )
+				|| 1 === preg_match( '/^\.partial-[A-Za-z0-9_-]+\.sql$/', (string) $name );
+			$path = $snapshots . DIRECTORY_SEPARATOR . $name;
+			if ( $ours && ! is_link( $path ) && is_file( $path ) && @unlink( $path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.unlink_unlink -- uninstall clean-up; failure leaves the file for the owner.
+				++$deleted;
+			}
+		}
+		@rmdir( $snapshots ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- only succeeds when empty.
+		@rmdir( $private );   // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged,WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- only succeeds when empty.
+
+		return $deleted;
+	}
 }
 
 if ( ! function_exists( 'rw_connector_uninstall_remove_plugin_dir' ) ) {
@@ -111,6 +149,10 @@ foreach ( array(
 
 if ( function_exists( 'wp_clear_scheduled_hook' ) ) {
 	wp_clear_scheduled_hook( 'rw_connector_heartbeat' );
+}
+
+if ( defined( 'WP_CONTENT_DIR' ) ) {
+	rw_connector_uninstall_remove_snapshots( WP_CONTENT_DIR );
 }
 
 global $wpdb;

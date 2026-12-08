@@ -63,9 +63,7 @@ rw_test( 'status reads still work on the copy', true === RW_Connector_Signing::v
 $GLOBALS['rw_options']['rw_connector_portal_url'] = 'https://reactwoo.com';
 $GLOBALS['rw_requests'] = array();
 RW_Connector::send_heartbeat();
-$or_hb   = end( $GLOBALS['rw_requests'] );
-$or_body = is_array( $or_hb ) ? json_decode( $or_hb['args']['body'], true ) : array();
-rw_test( 'the heartbeat reports the new address and the change', 'https://staging.shop.example.com' === $or_body['site_url'] && true === $or_body['origin_changed'] );
+rw_test( 'a copy sends no heartbeat, so it never reports as the original (0.5.25)', array() === $GLOBALS['rw_requests'] );
 
 RW_Connector::persist_enrolment( 'https://reactwoo.com', 61, str_repeat( '5e', 32 ), array() );
 rw_test( 'reconnecting at the new address records it and clears the flag', 'staging.shop.example.com' === get_option( 'rw_connector_enrolled_origin' ) && false === RW_Connector_Origin::changed() );

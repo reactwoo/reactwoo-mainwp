@@ -111,7 +111,14 @@ $jh = array(
 );
 $g1   = $post( (string) $jobs_url, $jh, $job_body );
 $data = json_decode( (string) wp_remote_retrieve_body( $g1 ), true );
-$check( 'G1 a job for CHILD on behalf of another customer is refused (tenant mismatch)', 403 === (int) wp_remote_retrieve_response_code( $g1 ) && is_array( $data ) && isset( $data['code'] ) && 'rw_connect_tenant_mismatch' === $data['code'], $code( $g1 ) . ' ' . ( is_array( $data ) && isset( $data['code'] ) ? $data['code'] : '' ) );
+$g1_code = is_array( $data ) && isset( $data['code'] ) ? (string) $data['code'] : '';
+if ( 503 === (int) wp_remote_retrieve_response_code( $g1 ) && 'rw_connect_entitlement_unavailable' === $g1_code ) {
+	// Refused, but for the wrong reason: the hub could not ask the portal who owns the site.
+	echo "BLOCKED G1 the hub could not confirm the site's owner (503 rw_connect_entitlement_unavailable). Set maint Settings > MainWP Bridge > Support Portal URL (92b) and rerun.\n";
+	++$fails;
+} else {
+	$check( 'G1 a job for CHILD on behalf of another customer is refused (tenant mismatch)', 403 === (int) wp_remote_retrieve_response_code( $g1 ) && 'rw_connect_tenant_mismatch' === $g1_code, $code( $g1 ) . ' ' . $g1_code );
+}
 $g2 = wp_remote_post( (string) $jobs_url, array( 'headers' => array( 'Content-Type' => 'application/json' ), 'body' => $job_body, 'timeout' => 20, 'redirection' => 0 ) );
 $check( 'G2 an unsigned gateway request is refused', $refused( $g2 ), $code( $g2 ) );
 

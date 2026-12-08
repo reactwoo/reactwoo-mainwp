@@ -21,7 +21,10 @@ class RW_Connector {
 	}
 
 	public static function activate() {
-		self::schedule_heartbeat();
+		// A site that is not enrolled has nothing to report.
+		if ( self::get_site_id() ) {
+			self::schedule_heartbeat();
+		}
 	}
 
 	private static function load_dependencies() {

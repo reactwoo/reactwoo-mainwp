@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.23
+Stable tag: 0.5.24
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.5.24 =
+* Performance: on a logged-out visitor's page the connector now reads only its small loader (2 files instead of 16) and runs nothing. It loads in full for admin, cron, WP-CLI and REST requests, for logged-in visitors, and when its own scheduled jobs run. Measured: about 0.1 ms per page without opcache (was 2.5 ms), 0.04 ms with opcache (was 0.35 ms).
+* A website that is not enrolled no longer schedules an hourly heartbeat; deactivating the plugin clears it.
 
 = 0.5.23 =
 * Fix: deleting this plugin now also removes the maintenance plugin folders it installed when WordPress cannot delete them itself (no filesystem access during uninstall). Only those two folders, only inside the plugins directory, and links are never followed.

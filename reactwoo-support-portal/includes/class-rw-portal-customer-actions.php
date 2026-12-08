@@ -895,6 +895,10 @@ class RW_Portal_Customer_Actions {
 
 		$site = RW_Sites::get_site( $site_id );
 		if ( ! $site || (int) $site->user_id !== (int) $user_id ) {
+			if ( class_exists( 'RW_Portal_Account' ) ) {
+				$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : '';
+				RW_Portal_Account::audit_refusal( (int) $user_id, 'site_not_owned', $action, 0, $site_id );
+			}
 			self::notice( 'Site not found.', 'error' );
 			return null;
 		}
@@ -1151,6 +1155,9 @@ class RW_Portal_Customer_Actions {
 		$site    = $site_id ? RW_Sites::get_site( $site_id ) : null;
 		$user_id = get_current_user_id();
 		if ( ! $site || (int) $site->user_id !== (int) $user_id ) {
+			if ( class_exists( 'RW_Portal_Account' ) ) {
+				RW_Portal_Account::audit_refusal( (int) $user_id, 'site_not_owned', 'download_report', 0, $site_id );
+			}
 			wp_die( esc_html__( 'Site not found.', 'reactwoo-support-portal' ), '', array( 'response' => 404 ) );
 		}
 		self::stream_report_pdf( $site, $user_id );

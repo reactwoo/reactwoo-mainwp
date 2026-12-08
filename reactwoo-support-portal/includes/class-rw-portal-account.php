@@ -1751,6 +1751,13 @@ class RW_Portal_Account {
 				'message' => 'Security check failed.',
 			);
 		if ( empty( $decision['allow'] ) ) {
+			self::audit_refusal(
+				$user_id,
+				isset( $decision['code'] ) ? (string) $decision['code'] : 'denied',
+				sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ),
+				$subscription_id,
+				$site_id
+			);
 			self::add_notice( isset( $decision['message'] ) ? (string) $decision['message'] : 'Security check failed.', 'error' );
 			return;
 		}
@@ -2147,11 +2154,45 @@ class RW_Portal_Account {
 
 		$site = RW_Sites::get_site( $site_id );
 		if ( ! $site || (int) $site->user_id !== (int) $user_id ) {
+			$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : '';
+			self::audit_refusal( $user_id, 'site_not_owned', $action, 0, $site_id );
 			self::add_notice( 'Site not found.', 'error' );
 			return null;
 		}
 
 		return $site;
+	}
+
+	/**
+	 * Record a refused account action. The customer only sees a generic
+	 * notice; the audit log is where ReactWoo sees the attempt.
+	 *
+	 * Logged-out posts are not recorded, so anonymous traffic cannot fill
+	 * the table. The requested IDs go in the message, not the
+	 * managed_site_id column, so a refusal never shows against another
+	 * customer's site.
+	 *
+	 * @param int    $user_id         Customer making the request.
+	 * @param string $reason          Refusal code (csrf, replay, no_plan, ownership, site_not_owned).
+	 * @param string $action          Requested action.
+	 * @param int    $subscription_id Requested subscription.
+	 * @param int    $site_id         Requested site.
+	 * @return void
+	 */
+	public static function audit_refusal( $user_id, $reason, $action, $subscription_id, $site_id ) {
+		if ( (int) $user_id <= 0 || ! class_exists( 'RW_Audit' ) ) {
+			return;
+		}
+		RW_Audit::log(
+			'portal_action_refused',
+			array(
+				'user_id'                => (int) $user_id,
+				'reason'                 => sanitize_key( (string) $reason ),
+				'action'                 => sanitize_key( (string) $action ),
+				'requested_subscription' => (int) $subscription_id,
+				'requested_site'         => (int) $site_id,
+			)
+		);
 	}
 
 	private static function add_notice( $message, $type = 'success' ) {

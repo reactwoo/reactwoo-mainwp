@@ -159,7 +159,7 @@ class RW_Connector_Status_Page {
 			case 'remote_off':
 				return array( __( 'Connected, remote access off', 'reactwoo-support-connector' ), __( 'Remote access has been turned off on this website, so maintenance actions from your ReactWoo account are refused.', 'reactwoo-support-connector' ) );
 			case 'address_changed':
-				return array( __( 'Paused: address changed', 'reactwoo-support-connector' ), __( 'This website\'s address has changed since it was connected, so maintenance actions are paused. Reconnect it from your ReactWoo account, or disconnect it if this is a copy such as a staging site.', 'reactwoo-support-connector' ) );
+				return array( __( 'Paused: address changed', 'reactwoo-support-connector' ), __( 'This website\'s address has changed since it was connected, so maintenance actions are paused and it no longer reports to ReactWoo. Reconnect it from your ReactWoo account, or disconnect it if this is a copy such as a staging site.', 'reactwoo-support-connector' ) );
 			case 'key_unreadable':
 				return array( __( 'Disconnected: key unreadable', 'reactwoo-support-connector' ), __( 'The stored connection key can no longer be read, usually because the security keys in wp-config.php changed. Reconnect this website from your ReactWoo account.', 'reactwoo-support-connector' ) );
 			default:
@@ -228,7 +228,7 @@ class RW_Connector_Status_Page {
 		echo '</ul>';
 
 		echo '<h2>' . esc_html__( 'Stopping ReactWoo maintenance', 'reactwoo-support-connector' ) . '</h2>';
-		echo '<p>' . esc_html__( 'Disconnect this website from your ReactWoo account first, then deactivate and delete this plugin. Once this plugin is deactivated, the maintenance agent and activity log reappear in your Plugins list and you can remove them there too.', 'reactwoo-support-connector' ) . '</p>';
+		echo '<p>' . esc_html__( 'Disconnect this website from your ReactWoo account first, then deactivate and delete this plugin. Deleting it also removes the maintenance agent and activity log it installed, and its safety snapshots.', 'reactwoo-support-connector' ) . '</p>';
 		echo '</div>';
 	}
 }

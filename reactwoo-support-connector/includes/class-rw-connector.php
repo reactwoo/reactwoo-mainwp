@@ -94,6 +94,13 @@ class RW_Connector {
 			return;
 		}
 
+		// A copy of a website (staging, a clone, a restored backup elsewhere)
+		// still holds the original's connection key. It must not report as the
+		// original, so it stays silent until it is reconnected or disconnected.
+		if ( self::heartbeat_paused_for_copy() ) {
+			return;
+		}
+
 		$route    = '/reactwoo/v1/sites/heartbeat';
 		$endpoint = rtrim( $portal_url, '/' ) . '/index.php?rest_route=' . rawurlencode( $route );
 		$timezone = function_exists( 'wp_timezone_string' ) ? (string) wp_timezone_string() : (string) get_option( 'timezone_string' );
@@ -134,6 +141,14 @@ class RW_Connector {
 	 * @param array|WP_Error $response Heartbeat response.
 	 * @return bool Whether the enrolment was cleared.
 	 */
+	/**
+	 * @return bool Whether this website's address differs from the one it was
+	 *              connected at, so heartbeats are paused.
+	 */
+	public static function heartbeat_paused_for_copy() {
+		return class_exists( 'RW_Connector_Origin' ) && RW_Connector_Origin::changed();
+	}
+
 	public static function handle_heartbeat_response( $response ) {
 		if ( is_wp_error( $response ) || ! is_array( $response ) ) {
 			return false;

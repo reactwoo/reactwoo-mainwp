@@ -105,8 +105,11 @@ $cg_down = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'portal-down-
 rw_test( 'without an entitlement the gateway refuses with 503 and stores nothing', is_wp_error( $cg_down ) && 'rw_connect_entitlement_unavailable' === $cg_down->get_error_code() && 503 === $cg_down->get_error_data()['status'] && array() === $cg_store->jobs );
 
 $cg_ent( 91 );
+RW_Maint_Audit::$events = array();
 $cg_x = RW_Connect_Gateway::create( $cg_req( 'snapshot.create', 'cross-tenant-1', array( 'tenant_id' => 13 ) ) );
 rw_test( 'another customer cannot create jobs on this site (403)', is_wp_error( $cg_x ) && 'rw_connect_tenant_mismatch' === $cg_x->get_error_code() && 403 === $cg_x->get_error_data()['status'] );
+$cg_xa = isset( RW_Maint_Audit::$events[0] ) ? RW_Maint_Audit::$events[0] : array();
+rw_test( 'the cross-customer refusal is in the hub audit log', isset( $cg_xa['event'] ) && 'connect_job_refused' === $cg_xa['event'] && 'rw_connect_tenant_mismatch' === $cg_xa['data']['error_code'] && 13 === $cg_xa['data']['user_id'] && 91 === $cg_xa['data']['portal_site_id'] );
 $cg_u = RW_Connect_Gateway::create( $cg_req( 'security.scan', 'unsupported-1' ) );
 rw_test( 'an action the site cannot do is refused with 409', is_wp_error( $cg_u ) && 'rw_connect_capability_unavailable' === $cg_u->get_error_code() );
 $cg_ent( 91, array( 'writes_allowed' => false, 'reasons' => array( 'subscription_not_active' ) ) );

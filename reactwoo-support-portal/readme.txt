@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.26
+Stable tag: 0.5.27
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.27 =
+* Security audit: a refused account action is now written to the audit log as portal_action_refused, with the customer, the reason (csrf, replay, no_plan, ownership, site_not_owned), the action and the requested IDs. Before, it was only shown to the customer as a notice. The requested site is recorded in the message, not against that site, so it never appears on another customer's records. Logged-out posts are not recorded.
+* The same applies to the ownership checks inside the site actions and the report download.
 
 = 0.5.26 =
 * Fix: a first-time Connect could be refused with "This plan already includes its website" because an earlier attempt that never connected (a timeout, a mistyped address, an abandoned authorisation) still used the plan's website slot. Only live sites and setups in progress count now. Connecting the same address again reuses that row; other abandoned attempts are set aside (superseded). A refusal is audited (maintenance_connect_refused).

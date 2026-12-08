@@ -161,6 +161,16 @@ class RW_Connect_Gateway {
 
 		$check = self::authorise( $site_id, $tenant_id, $capability, false );
 		if ( is_wp_error( $check ) ) {
+			self::audit(
+				'connect_job_refused',
+				array(
+					'portal_site_id' => $site_id,
+					'tenant_id'      => $tenant_id,
+					'job_id'         => '',
+					'capability'     => $capability,
+				),
+				array( 'error_code' => $check->get_error_code() )
+			);
 			return $check;
 		}
 

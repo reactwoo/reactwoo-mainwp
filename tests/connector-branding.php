@@ -39,9 +39,9 @@ rw_test( 'P2-01 the login logo has an accessible name', 'Maintained by ReactWoo'
 $cb_footer = RW_Connector_Branding::admin_footer( 'Thank you for creating with WordPress.' );
 rw_test( 'P2-01 the admin footer says Managed by ReactWoo, linked, with a new-tab warning', 'Managed by <a href="https://reactwoo.com/" target="_blank" rel="noopener">ReactWoo<span class="screen-reader-text"> (opens in a new tab)</span></a>' === $cb_footer );
 $cb_css = $cb_styles();
-rw_test( 'P2-01 the login styles use the bundled logo at 320x84 and the accent colour', false !== strpos( $cb_css, 'url("' . RW_Connector_Branding::asset_url( 'reactwoo-login-logo-640x168.png' ) . '")' ) && false !== strpos( RW_Connector_Branding::asset_url( 'x.png' ), 'reactwoo-support-connector/assets/branding/x.png' ) && false !== strpos( $cb_css, 'width:min(100%,320px)' ) && false !== strpos( $cb_css, 'height:84px' ) && false !== strpos( $cb_css, '#7D4DFF' ) );
+rw_test( 'P2-01 the login styles use the bundled logo at 212x76 and the accent colour', false !== strpos( $cb_css, 'url("' . RW_Connector_Branding::asset_url( 'reactwoo-login-logo.png' ) . '")' ) && false !== strpos( RW_Connector_Branding::asset_url( 'x.png' ), 'reactwoo-support-connector/assets/branding/x.png' ) && false !== strpos( $cb_css, 'width:min(100%,212px)' ) && false !== strpos( $cb_css, 'height:76px' ) && false !== strpos( $cb_css, '#7D4DFF' ) );
 rw_test( 'P2-01 focus stays visible on the login page', false !== strpos( $cb_css, 'outline:2px solid #7D4DFF' ) );
-rw_test( 'P2-01 the bundled logo is in the plugin', is_file( __DIR__ . '/../reactwoo-support-connector/assets/branding/reactwoo-login-logo-640x168.png' ) && is_file( __DIR__ . '/../reactwoo-support-connector/assets/branding/index.php' ) );
+rw_test( 'P2-01 the bundled logo is in the plugin', is_file( __DIR__ . '/../reactwoo-support-connector/assets/branding/reactwoo-login-logo.png' ) && is_file( __DIR__ . '/../reactwoo-support-connector/assets/branding/index.php' ) );
 
 // An agency profile (P2-13) overrides field by field; bad values fall back.
 update_option(
@@ -57,7 +57,7 @@ update_option(
 	false
 );
 $cb_p = RW_Connector_Branding::profile();
-rw_test( 'P2-01 an agency profile replaces the name, link, logo, colour and footer', 'Acme Web Care' === $cb_p['name'] && 'https://acme.example/' === $cb_p['url'] && 'https://acme.example/logo.png' === $cb_p['login_logo'] && '#0A7C55' === $cb_p['accent'] && '240' === $cb_p['logo_width'] && '84' === $cb_p['logo_height'] );
+rw_test( 'P2-01 an agency profile replaces the name, link, logo, colour and footer', 'Acme Web Care' === $cb_p['name'] && 'https://acme.example/' === $cb_p['url'] && 'https://acme.example/logo.png' === $cb_p['login_logo'] && '#0A7C55' === $cb_p['accent'] && '240' === $cb_p['logo_width'] && '76' === $cb_p['logo_height'] );
 rw_test( 'P2-01 the agency footer reads naturally', 0 === strpos( RW_Connector_Branding::admin_footer( '' ), 'Looked after by <a href="https://acme.example/"' ) );
 
 $cb_bad = RW_Connector_Branding::sanitise(

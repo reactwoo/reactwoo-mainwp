@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.32
+Stable tag: 0.5.33
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.33 =
+* Email fallback, portal side (ReactWoo Connect P2-06). With ReactWoo Flow 0.8.0, a support email from a customer's address is filed against their connected website (when they have one, or the email names it). Flow still holds the request until the account holder confirms it or an operator verifies the sender.
 
 = 0.5.32 =
 * Agency branding (ReactWoo Connect P2-13). ReactWoo can mark a customer as an agency (user profile, "ReactWoo agency branding"). Agencies get a "Your branding" panel in My Account: agency name, support name, https website link, button colour (must keep white text readable, 4.5:1), admin footer and a login logo (PNG, JPEG or WebP up to 300 KB, re-encoded to PNG; SVG is not accepted). Saving sends a signed connect.branding/v1 profile to each of the agency's connected sites (connector 0.9.0+); a site that could not be reached is sent it again after its next heartbeat. "Go back to ReactWoo branding", or turning agency off, sends an empty profile. Audited as agency_branding_saved, _reset, _enabled and _disabled.

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.6.0
+Stable tag: 0.7.1
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,15 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.7.1 =
+* Fix: on a website where the admin footer already shows "Managed by ReactWoo", the connector no longer adds the same line a second time. The footer shows it once.
+
+= 0.7.0 =
+* New: ReactWoo branding on connected websites. The login page shows the ReactWoo logo, linked to ReactWoo and labelled "Maintained by ReactWoo" for screen readers, and the admin footer says "Managed by ReactWoo". The public website is not changed. This replaces the White Label extension's branding.
+* The branding comes from a profile, so an agency's own name, link, logo, colour and footer can replace ReactWoo's later. Unsafe values in a profile are ignored.
+* The login page loads only the small branding file, not the whole plugin.
+* The ReactWoo Connect page (Tools) explains the branding. To turn it off, add define( 'RW_CONNECTOR_BRANDING', false ); to wp-config.php.
 
 = 0.6.0 =
 * New: a Get support page in the admin menu (administrators only). Choose what you need, describe it, optionally add the page address, and send it to ReactWoo. You get a reference straight away and we reply by email.

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.5.25
+Stable tag: 0.6.0
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,11 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.6.0 =
+* New: a Get support page in the admin menu (administrators only). Choose what you need, describe it, optionally add the page address, and send it to ReactWoo. You get a reference straight away and we reply by email.
+* Requests are signed with this website's connection key, so ReactWoo knows which website and account they are from. A copy of the website at another address can't send requests.
+* If a request is refused (for example too many in an hour), the message explains why and what you typed is kept.
 
 = 0.5.25 =
 * Fix: a copy of a connected website (a staging clone, or a backup restored at another address) no longer sends heartbeats with the original's connection key. It stays silent until it is reconnected or disconnected, so it can never report as the original.

@@ -15,6 +15,7 @@ class RW_Connector {
 		RW_Connector_Updater::init();
 		RW_Whitelabel::register();
 		RW_Connector_Status_Page::register();
+		RW_Connector_Support_Page::register();
 		add_action( 'rest_api_init', array( __CLASS__, 'register_routes' ) );
 		add_action( self::HEARTBEAT_HOOK, array( __CLASS__, 'send_heartbeat' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'render_secret_notice' ) );
@@ -38,6 +39,7 @@ class RW_Connector {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-whitelabel.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-status-page.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-support-page.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-bootstrap.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-updater.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-security-scan.php';

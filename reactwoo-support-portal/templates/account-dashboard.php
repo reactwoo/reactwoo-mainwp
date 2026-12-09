@@ -39,7 +39,9 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 			<h2 id="rw-maint-dash-title"><?php echo $needs_attention ? 'Needs attention' : 'Your website is protected'; ?></h2>
 			<p class="rw-maint-lead"><?php echo $needs_attention ? 'A check on this website needs attention.' : 'We are keeping WordPress, plugins and themes up to date, backing up your site and running regular security checks.'; ?></p>
 			<div class="rw-maint-actions">
-				<?php if ( ! empty( $rw_view['support_mailto'] ) ) : ?>
+				<?php if ( $site ) : ?>
+					<a class="rw-maint-button" href="#rw-maint-support">Request support</a>
+				<?php elseif ( ! empty( $rw_view['support_mailto'] ) ) : ?>
 					<a class="rw-maint-button" href="<?php echo esc_url( $rw_view['support_mailto'] ); ?>">Request support</a>
 				<?php endif; ?>
 				<a class="rw-maint-button-secondary" href="#rw-maint-reports">View latest report</a>
@@ -130,7 +132,9 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 						<?php echo esc_html( (string) $purchased_for_site ); ?> purchased minutes remain for <?php echo esc_html( $support_host ); ?>.
 					<?php endif; ?>
 				</p>
-				<?php if ( ! empty( $rw_view['support_mailto'] ) ) : ?>
+				<?php if ( $site ) : ?>
+					<?php RW_Portal_Account::render_support_form( $site, ! empty( $rw_view['support_mailto'] ) ? (string) $rw_view['support_mailto'] : '' ); ?>
+				<?php elseif ( ! empty( $rw_view['support_mailto'] ) ) : ?>
 					<a class="rw-maint-button" href="<?php echo esc_url( $rw_view['support_mailto'] ); ?>">Request support</a>
 				<?php endif; ?>
 				<?php if ( $site ) : ?>

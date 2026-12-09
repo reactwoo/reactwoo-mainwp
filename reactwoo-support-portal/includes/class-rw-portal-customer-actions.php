@@ -896,7 +896,7 @@ class RW_Portal_Customer_Actions {
 		$site = RW_Sites::get_site( $site_id );
 		if ( ! $site || (int) $site->user_id !== (int) $user_id ) {
 			if ( class_exists( 'RW_Portal_Account' ) ) {
-				$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : '';
+				$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- label for the refusal audit only; nothing runs on this path.
 				RW_Portal_Account::audit_refusal( (int) $user_id, 'site_not_owned', $action, 0, $site_id );
 			}
 			self::notice( 'Site not found.', 'error' );

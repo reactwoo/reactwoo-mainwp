@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/support-receipt/v1",
+  "title": "connect.support-receipt/v1",
+  "x-status": "draft",
+  "description": "The portal's answer to a support request. Errors use the WordPress REST error shape (code, message, data.status); data.field names the invalid field on 400, and data.retry_after is given on 429.",
+  "type": "object",
+  "required": ["schema", "reference", "status", "duplicate", "category", "received_at"],
+  "properties": {
+    "schema": { "const": "support-receipt.v1" },
+    "reference": {
+      "description": "What the customer quotes to support.",
+      "type": "string",
+      "pattern": "^RW-[0-9]+$"
+    },
+    "status": { "enum": ["received"] },
+    "duplicate": {
+      "description": "True when this repeats a request already filed; no new request was created.",
+      "type": "boolean"
+    },
+    "category": { "enum": ["website_change", "problem", "improvement", "question"] },
+    "received_at": { "type": "string", "format": "date-time" }
+  }
+}

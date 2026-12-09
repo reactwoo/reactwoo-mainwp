@@ -1651,7 +1651,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.27' === RW_PORTAL_VERSION
+		&& '0.5.28' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -4097,6 +4097,7 @@ require __DIR__ . '/refusal-audit.php';
 require __DIR__ . '/retest-fixes.php';
 require __DIR__ . '/connector-loader.php';
 require __DIR__ . '/connector-0525.php';
+require __DIR__ . '/support-requests.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

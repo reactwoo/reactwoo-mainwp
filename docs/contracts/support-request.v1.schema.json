@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/support-request/v1",
+  "title": "connect.support-request/v1",
+  "x-status": "draft",
+  "description": "A customer support request sent by a managed site's Get support page to POST /reactwoo/v1/support/requests, signed with the site's key (X-RW-Site-ID, X-RW-Timestamp, X-RW-Nonce, X-RW-Signature). My Account sends the same fields from a logged-in form. Draft until the connector's Get support page (P2-03) ships.",
+  "type": "object",
+  "required": ["category", "description", "site_url"],
+  "properties": {
+    "schema": { "const": "support-request.v1" },
+    "request_id": {
+      "description": "Caller-chosen idempotency key. A repeat with the same ID returns the first receipt.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{8,64}$"
+    },
+    "category": { "enum": ["website_change", "problem", "improvement", "question"] },
+    "description": { "type": "string", "minLength": 10, "maxLength": 5000 },
+    "subject": { "type": "string", "maxLength": 150 },
+    "page_url": {
+      "description": "A page on this site (same host as site_url).",
+      "type": "string",
+      "pattern": "^https?://",
+      "maxLength": 2000
+    },
+    "site_url": {
+      "description": "The site's own address. Must match the connected site exactly, so a copy cannot file requests as the real site.",
+      "type": "string",
+      "pattern": "^https?://"
+    },
+    "origin_changed": { "type": "boolean" },
+    "contact": {
+      "description": "The person asking, from the site's WordPress user.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 254 }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "properties": {
+        "wp_version": { "type": "string", "maxLength": 100 },
+        "php_version": { "type": "string", "maxLength": 100 },
+        "connector_version": { "type": "string", "maxLength": 100 },
+        "theme": { "type": "string", "maxLength": 100 }
+      }
+    }
+  }
+}

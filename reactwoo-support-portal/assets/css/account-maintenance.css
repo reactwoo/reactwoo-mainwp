@@ -337,7 +337,9 @@
 
 .rw-maint-form input[type="url"],
 .rw-maint-form input[type="text"],
-.rw-maint-form input[type="email"] {
+.rw-maint-form input[type="email"],
+.rw-maint-form select,
+.rw-maint-form textarea {
 	width: 100%;
 	min-height: 48px;
 	padding: 10px 14px;
@@ -348,9 +350,36 @@
 	font: inherit;
 }
 
-.rw-maint-form input:focus {
+.rw-maint-form textarea {
+	min-height: 120px;
+	resize: vertical;
+}
+
+.rw-maint-form input:focus,
+.rw-maint-form select:focus,
+.rw-maint-form textarea:focus {
 	outline: 3px solid #c4b5fd;
 	outline-offset: 2px;
+}
+
+/* Fields on light and dark cards need a visible edge (WCAG 1.4.11). */
+.rw-maint-panel .rw-maint-form input[type="url"],
+.rw-maint-panel .rw-maint-form input[type="text"],
+.rw-maint-panel .rw-maint-form input[type="email"],
+.rw-maint-panel .rw-maint-form select,
+.rw-maint-panel .rw-maint-form textarea {
+	border-color: var(--rw-muted);
+	background: var(--rw-card);
+}
+
+.rw-maint-support-form {
+	margin-top: 16px;
+}
+
+.rw-maint-support-form .rw-maint-helper {
+	margin: -4px 0 0;
+	font-size: 13px;
+	color: var(--rw-muted);
 }
 
 .rw-maint-button,

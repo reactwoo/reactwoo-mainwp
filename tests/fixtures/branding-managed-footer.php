@@ -6,7 +6,7 @@
  * directly and returns null, so the connector receives null or ''.
  */
 define( 'ABSPATH', sys_get_temp_dir() . '/' );
-define( 'MAIN' . 'WP_CHILD_VERSION', '6.5.1' );
+require_once __DIR__ . '/child-651-branding-stub.php'; // defines the namespaced branding class, no version constant
 $GLOBALS['opts'] = array( 'rw_connector_site_id' => 9 );
 function get_option( $k, $d = false ) { return array_key_exists( $k, $GLOBALS['opts'] ) ? $GLOBALS['opts'][ $k ] : $d; }
 function apply_filters( $h, $v ) { return $v; }

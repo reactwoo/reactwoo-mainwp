@@ -109,6 +109,19 @@ foreach ( array( 'footer_empty', 'no_extra', 'ext_disabled', 'wp_branding_off', 
 	rw_test( "0.7.1-rc2 no dashboard footer printed ({$cb_case}): the connector adds its line for null and empty", is_array( $cb_mg ) && false === $cb_mg[ $cb_case ]['printed'] && $cb_own === $cb_mg[ $cb_case ]['null'] && $cb_own === $cb_mg[ $cb_case ]['empty'] );
 }
 
+// rc3: the staging footer, reproduced with a stub of the 6.5.1 branding class
+// (namespaced, callback array( &$this, 'admin_footer_text' ) at priority 14,
+// echoes and returns null). No plugin version constant is defined.
+$cb_hook = json_decode( (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/branding-child-651-hook.php' ) . ' 2>&1' ), true );
+$cb_plain_line = 'Managed by <a href="https://reactwoo.com/">ReactWoo</a>';
+rw_test( '0.7.1-rc3 staging footer: the earlier branding callback is detected without a version constant', is_array( $cb_hook ) && true === $cb_hook['staging_footer_set']['detected'] );
+rw_test( '0.7.1-rc3 staging footer: the rendered footer shows the line once', is_array( $cb_hook ) && $cb_plain_line === $cb_hook['staging_footer_set']['rendered'] );
+rw_test( '0.7.1-rc3 no earlier branding callback (footer empty): the connector adds its line', is_array( $cb_hook ) && false === $cb_hook['footer_empty']['detected'] && $cb_own === $cb_hook['footer_empty']['rendered'] );
+rw_test( '0.7.1-rc3 no earlier branding callback (branding extension disabled): the connector adds its line', is_array( $cb_hook ) && false === $cb_hook['ext_disabled']['detected'] && $cb_own === $cb_hook['ext_disabled']['rendered'] );
+rw_test( '0.7.1-rc3 fallback when the hook list cannot be read: loaded branding class plus stored setting', is_array( $cb_hook ) && true === $cb_hook['fallback_setting_on']['detected'] );
+$cb_stub_src = (string) file_get_contents( __DIR__ . '/fixtures/child-651-branding-stub.php' );
+rw_test( '0.7.1-rc3 the stub keeps the 6.5.1 registration shape (namespace, class, priority 14, instance callback)', false !== strpos( $cb_stub_src, 'namespace ' . 'Main' . 'WP\\Child {' ) && false !== strpos( $cb_stub_src, 'class ' . 'Main' . 'WP_Child_Branding {' ) && false !== strpos( $cb_stub_src, "add_filter( 'admin_footer_text', array( &\$this, 'admin_footer_text' ), 14 );" ) );
+
 // Printed directly when the login stylesheet handle is not queued, inline otherwise.
 rw_test( 'P2-01 login styles are added inline to the login stylesheet, or printed in their own style tag', 1 === preg_match( '/^(<style id="rw-connector-branding">body\.login|body\.login)/', $cb_styles() ) );
 

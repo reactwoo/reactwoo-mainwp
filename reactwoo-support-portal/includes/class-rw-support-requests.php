@@ -56,7 +56,7 @@ class RW_Support_Requests {
 	 * @return bool
 	 */
 	public static function available() {
-		return (bool) apply_filters( 'rw_portal_support_flow_available', class_exists( 'RWF_Intake' ) && method_exists( 'RWF_Intake', 'create_item' ) );
+		return (bool) apply_filters( 'rw_portal_support_flow_available', class_exists( 'RWF_Intake' ) );
 	}
 
 	/**

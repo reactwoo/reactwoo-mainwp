@@ -16,6 +16,7 @@ parameters:
         - tools/static/phpstan-bootstrap.php
     scanFiles:
         - vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
+        - tools/static/stubs/reactwoo-flow.php
     dynamicConstantNames:
         - RW_CONNECTOR_REMOTE_DISABLED
         - RW_MAINT_REMOTE_ACTIONS_PAUSED

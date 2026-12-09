@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.27
+Stable tag: 0.5.28
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,14 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.28 =
+* Support requests (ReactWoo Connect P2-04). My Account → Maintenance now has a Request support form (what you need, details, optional page address) that files the request in ReactWoo Flow and shows a reference. Email stays as a fallback link.
+* New signed endpoint POST /reactwoo/v1/support/requests for the site's Get support page (P2-03). It needs the site's signature, an exact site address (copies are refused), a connected site and an active plan.
+* Limits: 5 requests per site an hour and 20 a day. A retried request (same request ID, or the same text within 10 minutes) returns the first reference instead of filing again.
+* The audit log records support_request_created, support_request_refused and support_request_failed without the request text.
+* Form fields (select, textarea) are styled and have a visible edge on light and dark cards.
+* The four refusal-audit reads from 0.5.27 carry inline code-check notes, and the code-check allowance is back to 151.
 
 = 0.5.27 =
 * Security audit: a refused account action is now written to the audit log as portal_action_refused, with the customer, the reason (csrf, replay, no_plan, ownership, site_not_owned), the action and the requested IDs. Before, it was only shown to the customer as a notice. The requested site is recorded in the message, not against that site, so it never appears on another customer's records. Logged-out posts are not recorded.

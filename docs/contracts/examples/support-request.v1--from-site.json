@@ -1,0 +1,10 @@
+{
+  "schema": "support-request.v1",
+  "request_id": "3f9c2d7e-41b0-4c5a-9e11-2a6b8d0f5c33",
+  "category": "problem",
+  "description": "The contact form shows a spinner and never sends since this morning.",
+  "page_url": "https://client.example.com/contact/",
+  "site_url": "https://client.example.com",
+  "contact": { "name": "Sam Owner", "email": "sam@client.example.com" },
+  "environment": { "wp_version": "6.9", "php_version": "8.2", "connector_version": "0.6.0", "theme": "Hello Elementor" }
+}

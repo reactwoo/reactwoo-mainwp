@@ -84,6 +84,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-settings.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-account.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-customer-actions.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-support-requests.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-identity-sync.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-audit-admin.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-dashboard.php';

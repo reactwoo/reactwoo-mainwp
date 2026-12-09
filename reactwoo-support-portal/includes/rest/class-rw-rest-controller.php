@@ -86,6 +86,17 @@ class RW_Rest_Controller {
 
 		register_rest_route(
 			'reactwoo/v1',
+			'/support/requests',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( 'RW_Support_Requests', 'rest_submit' ),
+				// Authenticated in the callback by the site's signature (RW_Security).
+				'permission_callback' => '__return_true',
+			)
+		);
+
+		register_rest_route(
+			'reactwoo/v1',
 			'/sites/(?P<id>\d+)/client-sync',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,

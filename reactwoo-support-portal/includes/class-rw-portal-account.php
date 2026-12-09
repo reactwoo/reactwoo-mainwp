@@ -1805,7 +1805,106 @@ class RW_Portal_Account {
 			case 'request_manual_setup':
 				self::handle_manual_setup( $user_id );
 				break;
+			case 'request_support':
+				self::handle_request_support( $user_id );
+				break;
 		}
+	}
+
+	/**
+	 * My Account → Request support.
+	 *
+	 * @param int $user_id Customer (ownership already checked).
+	 * @return void
+	 */
+	private static function handle_request_support( $user_id ) {
+		$site = self::load_site_for_user( $user_id );
+		if ( ! $site || ! class_exists( 'RW_Support_Requests' ) ) {
+			return;
+		}
+
+		$field = static function ( $key ) {
+			// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce checked in handle_actions(); RW_Support_Requests::validate() sanitises each field.
+			return isset( $_POST[ $key ] ) ? (string) wp_unslash( $_POST[ $key ] ) : '';
+		};
+
+		$result = RW_Support_Requests::submit_from_account(
+			$site,
+			$user_id,
+			array(
+				'category'    => $field( 'rw_support_category' ),
+				'description' => $field( 'rw_support_description' ),
+				'subject'     => $field( 'rw_support_subject' ),
+				'page_url'    => $field( 'rw_support_page_url' ),
+				'request_id'  => $field( 'rw_support_request_id' ),
+			)
+		);
+
+		if ( is_wp_error( $result ) ) {
+			self::add_notice( $result->get_error_message(), 'error' );
+			return;
+		}
+
+		self::add_notice(
+			sprintf(
+				'Thanks, we have your request (reference %s). We will reply by email to the address on your account.',
+				$result['reference']
+			),
+			'success'
+		);
+	}
+
+	/**
+	 * The Request support form.
+	 *
+	 * @param mixed  $site         Site.
+	 * @param string $mailto       Email fallback link, or ''.
+	 * @return void
+	 */
+	public static function render_support_form( $site, $mailto = '' ) {
+		$site_id = (int) $site->id;
+		$prefix  = 'rw-support-' . $site_id;
+		$host    = (string) wp_parse_url( (string) $site->site_url, PHP_URL_HOST );
+
+		if ( ! class_exists( 'RW_Support_Requests' ) || ! RW_Support_Requests::available() ) {
+			if ( '' !== $mailto ) {
+				echo '<a class="rw-maint-button" href="' . esc_url( $mailto ) . '">Email support</a>';
+			}
+			return;
+		}
+
+		try {
+			$request_id = bin2hex( random_bytes( 16 ) );
+		} catch ( Exception $e ) {
+			$request_id = '';
+		}
+
+		echo '<form class="rw-maint-form rw-maint-support-form" method="post" id="rw-maint-support">';
+		self::action_fields();
+		echo '<input type="hidden" name="rw_portal_action" value="request_support" />';
+		echo '<input type="hidden" name="site_id" value="' . esc_attr( (string) $site_id ) . '" />';
+		echo '<input type="hidden" name="rw_support_request_id" value="' . esc_attr( $request_id ) . '" />';
+
+		echo '<label for="' . esc_attr( $prefix ) . '-category">What do you need?</label>';
+		echo '<select id="' . esc_attr( $prefix ) . '-category" name="rw_support_category" required>';
+		echo '<option value="">Choose one</option>';
+		foreach ( RW_Support_Requests::categories() as $key => $label ) {
+			echo '<option value="' . esc_attr( $key ) . '">' . esc_html( $label ) . '</option>';
+		}
+		echo '</select>';
+
+		echo '<label for="' . esc_attr( $prefix ) . '-description">Details</label>';
+		echo '<textarea id="' . esc_attr( $prefix ) . '-description" name="rw_support_description" rows="5" required minlength="' . esc_attr( (string) RW_Support_Requests::DESCRIPTION_MIN ) . '" maxlength="' . esc_attr( (string) RW_Support_Requests::DESCRIPTION_MAX ) . '" aria-describedby="' . esc_attr( $prefix ) . '-description-help"></textarea>';
+		echo '<p class="rw-maint-helper" id="' . esc_attr( $prefix ) . '-description-help">What should change, or what went wrong and when. Please do not include passwords.</p>';
+
+		echo '<label for="' . esc_attr( $prefix ) . '-page">Page address <span class="rw-maint-helper">Optional</span></label>';
+		echo '<input type="url" id="' . esc_attr( $prefix ) . '-page" name="rw_support_page_url" maxlength="2000" placeholder="https://' . esc_attr( $host ) . '/" />';
+
+		echo '<button type="submit" class="rw-maint-button">Send request</button>';
+		if ( '' !== $mailto ) {
+			echo '<p class="rw-maint-helper">Prefer email? <a href="' . esc_url( $mailto ) . '">Email support</a>.</p>';
+		}
+		echo '</form>';
 	}
 
 	private static function handle_connect_wordpress( $user_id ) {
@@ -2154,7 +2253,7 @@ class RW_Portal_Account {
 
 		$site = RW_Sites::get_site( $site_id );
 		if ( ! $site || (int) $site->user_id !== (int) $user_id ) {
-			$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : '';
+			$action = isset( $_POST['rw_portal_action'] ) ? sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- label for the refusal audit only; nothing runs on this path.
 			self::audit_refusal( $user_id, 'site_not_owned', $action, 0, $site_id );
 			self::add_notice( 'Site not found.', 'error' );
 			return null;

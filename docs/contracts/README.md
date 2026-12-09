@@ -13,6 +13,8 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `job-token.v1` | C5 job token | draft | gateway → site (Phase 4) |
 | `result.v1` | C6 result | draft | site → gateway (Phase 4) |
 | `rollback.v1` | C7 rollback | draft | portal → gateway (Phase 4) |
+| `support-request.v1` | support request | draft | connector / My Account → portal (P2-04) |
+| `support-receipt.v1` | support receipt | draft | portal → connector / My Account (P2-04) |
 
 ## What CI checks
 

@@ -23,6 +23,10 @@ class RW_Connector_Branding {
 	/** Stored agency profile (P2-13). Only keys from defaults() are read. */
 	const OPTION = 'rw_connector_branding_profile';
 
+	/** Signed route the portal uses to set or clear the profile (P2-13). */
+	const ROUTE = '/reactwoo-connector/v2/branding';
+	const SCHEMA = 'connect.branding/v1';
+
 	/** @var bool */
 	private static $login_registered = false;
 
@@ -59,6 +63,63 @@ class RW_Connector_Branding {
 	}
 
 	/**
+	 * POST /reactwoo-connector/v2/branding, signed by the portal.
+	 *
+	 * @return void
+	 */
+	public static function register_routes() {
+		register_rest_route(
+			'reactwoo-connector/v2',
+			'/branding',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( __CLASS__, 'handle_update' ),
+				'permission_callback' => array( 'RW_Connector_Signing', 'verify_request' ),
+			)
+		);
+	}
+
+	/**
+	 * Store an agency profile, or clear it to go back to ReactWoo's.
+	 * Only validated fields are kept (sanitise()).
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return array<string,mixed>|WP_Error
+	 */
+	public static function handle_update( WP_REST_Request $request ) {
+		$body = (array) $request->get_json_params();
+		if ( ! isset( $body['schema'] ) || self::SCHEMA !== $body['schema'] ) {
+			return new WP_Error( 'rw_branding_invalid', 'Not a connect.branding/v1 request.', array( 'status' => 400 ) );
+		}
+
+		$profile = isset( $body['profile'] ) && is_array( $body['profile'] ) ? self::sanitise( $body['profile'] ) : array();
+		if ( array() === $profile ) {
+			delete_option( self::OPTION );
+		} else {
+			update_option( self::OPTION, $profile, false );
+		}
+
+		return array(
+			'schema'  => self::SCHEMA,
+			'applied' => array() === $profile ? 'default' : 'custom',
+			'hash'    => self::profile_hash( $profile ),
+			'fields'  => array_keys( $profile ),
+		);
+	}
+
+	/**
+	 * Hash the portal can compare with what it sent.
+	 *
+	 * @param array<string,string> $profile Sanitised profile.
+	 * @return string
+	 */
+	public static function profile_hash( array $profile ) {
+		ksort( $profile );
+
+		return hash( 'sha256', (string) wp_json_encode( $profile ) );
+	}
+
+	/**
 	 * ReactWoo's own profile.
 	 *
 	 * @return array<string,string>
@@ -72,6 +133,7 @@ class RW_Connector_Branding {
 			'logo_height' => '64',
 			'accent'      => '#7D4DFF',
 			'footer'      => 'Managed by {name}',
+			'support_name' => 'ReactWoo',
 		);
 	}
 
@@ -106,9 +168,11 @@ class RW_Connector_Branding {
 			return isset( $raw[ $key ] ) && is_scalar( $raw[ $key ] ) ? trim( (string) $raw[ $key ] ) : '';
 		};
 
-		$name = sanitize_text_field( $text( 'name' ) );
-		if ( '' !== $name && strlen( $name ) <= 80 ) {
-			$clean['name'] = $name;
+		foreach ( array( 'name', 'support_name' ) as $key ) {
+			$value = sanitize_text_field( $text( $key ) );
+			if ( '' !== $value && strlen( $value ) <= 80 ) {
+				$clean[ $key ] = $value;
+			}
 		}
 		foreach ( array( 'url', 'login_logo' ) as $key ) {
 			$url = $text( $key );

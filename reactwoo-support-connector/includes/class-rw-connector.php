@@ -57,6 +57,7 @@ class RW_Connector {
 		RW_Connector_Rotation::register_routes();
 		RW_Connector_Profile::register_routes();
 		RW_Connector_Diagnostics::register_routes();
+		RW_Connector_Branding::register_routes();
 
 		register_rest_route(
 			'reactwoo-connector/v1',

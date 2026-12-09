@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.8.0
+Stable tag: 0.9.0
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.9.0 =
+* New: agency branding. When an agency sets its own branding in its ReactWoo account, ReactWoo sends it to this website (signed with the connection key): the name, website link, login logo, colour, footer line and the name shown on the Get support page. Only safe values are kept (https links and images, plain text, #RRGGBB colours); anything else falls back to ReactWoo's. Clearing it restores ReactWoo's branding. A copy of the website at another address doesn't accept changes.
 
 = 0.8.0 =
 * New: read-only diagnostics for ReactWoo support (signed, like the site profile). It reports configuration and health facts so ReactWoo can spot common problems without logging in: HTTPS, errors shown to visitors, a debug log in a public folder, the file editor, late scheduled tasks, an old PHP version and search-engine visibility, plus versions, memory limit and the number of active plugins. No passwords, keys, personal data, file contents or plugin names are sent, and nothing on the site is changed.

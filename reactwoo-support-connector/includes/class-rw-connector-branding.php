@@ -222,11 +222,54 @@ class RW_Connector_Branding {
 		if ( ! self::enabled() ) {
 			return $text;
 		}
-		$p    = self::profile();
+		$p = self::profile();
+
+		// Another plugin's dashboard-footer branding can already put
+		// "Managed by ReactWoo" in the footer text. Keep that one line
+		// instead of replacing it with a second copy.
+		if ( self::footer_already_branded( (string) $text, $p ) ) {
+			return $text;
+		}
+
 		$link = '<a href="' . esc_url( (string) $p['url'] ) . '" target="_blank" rel="noopener">' . esc_html( (string) $p['name'] ) . '<span class="screen-reader-text"> ' . esc_html__( '(opens in a new tab)', 'reactwoo-support-connector' ) . '</span></a>';
 		$line = esc_html( (string) $p['footer'] );
 
 		return false !== strpos( $line, '{name}' ) ? str_replace( '{name}', $link, $line ) : $line . ' ' . $link;
+	}
+
+	/**
+	 * Whether the incoming footer already shows the maintainer line.
+	 *
+	 * Tags are stripped and whitespace collapsed, then compared
+	 * case-insensitively with the profile's footer text (for example
+	 * "Managed by ReactWoo"). A link to the maintainer host (reactwoo.com)
+	 * together with the maintainer name also counts.
+	 *
+	 * @param string               $text Incoming footer HTML.
+	 * @param array<string,string> $p    Profile.
+	 * @return bool
+	 */
+	public static function footer_already_branded( $text, array $p ) {
+		$plain = html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' );
+		$plain = strtolower( trim( (string) preg_replace( '/\s+/u', ' ', $plain ) ) );
+		if ( '' === $plain ) {
+			return false;
+		}
+
+		$name   = strtolower( trim( (string) ( $p['name'] ?? '' ) ) );
+		$footer = strtolower( trim( (string) ( $p['footer'] ?? '' ) ) );
+		$line   = false !== strpos( $footer, '{name}' ) ? str_replace( '{name}', $name, $footer ) : trim( $footer . ' ' . $name );
+		if ( '' !== $line && false !== strpos( $plain, $line ) ) {
+			return true;
+		}
+
+		$host = strtolower( (string) wp_parse_url( (string) ( $p['url'] ?? '' ), PHP_URL_HOST ) );
+		$host = preg_replace( '/^www\./', '', $host );
+		if ( '' !== $host && '' !== $name && false !== strpos( strtolower( (string) $text ), $host ) && false !== strpos( $plain, $name ) ) {
+			return true;
+		}
+
+		return false;
 	}
 
 	/**

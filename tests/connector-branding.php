@@ -80,10 +80,22 @@ $cb_f = RW_Connector_Branding::admin_footer( '' );
 rw_test( 'P2-01 a stored profile cannot add HTML to the footer', false === strpos( $cb_f, '<b>' ) && false === strpos( $cb_f, '<i>' ) );
 delete_option( RW_Connector_Branding::OPTION );
 
+// Duplicate footer: the incoming admin footer already says "Managed by ReactWoo".
+$cb_incoming_branded = 'Managed by <a href="https://reactwoo.com/">ReactWoo</a>';
+rw_test( '0.7.1 an incoming footer that already says Managed by ReactWoo is kept as is', $cb_incoming_branded === RW_Connector_Branding::admin_footer( $cb_incoming_branded ) );
+$cb_incoming_case = 'managed by <a href="https://www.reactwoo.com">REACTWOO</a>';
+rw_test( '0.7.1 the duplicate check ignores tags and letter case', $cb_incoming_case === RW_Connector_Branding::admin_footer( $cb_incoming_case ) );
+rw_test( '0.7.1 a plain WordPress footer is replaced by the connector line', 0 === strpos( RW_Connector_Branding::admin_footer( 'Thank you for creating with WordPress.' ), 'Managed by <a href="https://reactwoo.com/"' ) );
+rw_test( '0.7.1 an empty footer gets the connector line', 0 === strpos( RW_Connector_Branding::admin_footer( '' ), 'Managed by <a href="https://reactwoo.com/"' ) );
+
 // Opt out.
 $GLOBALS['rw_filters']['rw_connector_branding_enabled'] = static function () { return false; };
 rw_test( 'P2-01 a site can switch branding off', 'https://wordpress.org/' === RW_Connector_Branding::login_url( 'https://wordpress.org/' ) && 'Thank you' === RW_Connector_Branding::admin_footer( 'Thank you' ) );
 $GLOBALS['rw_filters'] = $cb_filters_saved;
+
+// Opt out with the RW_CONNECTOR_BRANDING constant (own process, the constant is fixed once defined).
+$cb_off = json_decode( (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/branding-constant-off.php' ) . ' 2>&1' ), true );
+rw_test( '0.7.1 RW_CONNECTOR_BRANDING=false still leaves the footer unchanged, branded or not', is_array( $cb_off ) && false === $cb_off['enabled'] && 'Managed by <a href="https://reactwoo.com/">ReactWoo</a>' === $cb_off['branded'] && 'Thank you for creating with WordPress.' === $cb_off['plain'] && '' === $cb_off['empty'] );
 
 // Printed directly when the login stylesheet handle is not queued, inline otherwise.
 rw_test( 'P2-01 login styles are added inline to the login stylesheet, or printed in their own style tag', 1 === preg_match( '/^(<style id="rw-connector-branding">body\.login|body\.login)/', $cb_styles() ) );

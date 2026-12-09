@@ -11,7 +11,7 @@ $cl_run = static function ( $mode ) {
 
 $cl = $cl_run( 'front' );
 rw_test( 'a logged-out page reads only the plugin file and the loader', isset( $cl['files_at_boot'] ) && 2 === $cl['files_at_boot'] && false === $cl['loaded'] );
-rw_test( 'and only adds the hooks that load it later', array( 'init', 'rest_api_init', 'rw_connector_heartbeat', 'rw_connector_snapshot_run' ) === $cl['boot_hooks'] );
+rw_test( 'and only adds the hooks that load it later', array( 'init', 'login_init', 'rest_api_init', 'rw_connector_heartbeat', 'rw_connector_snapshot_run' ) === $cl['boot_hooks'] );
 $cl = $cl_run( 'rest' );
 rw_test( 'a REST request loads the plugin and registers its routes once', true === $cl['loaded'] && 1 === count( array_filter( $cl['ran'], static function ( $r ) { return false !== strpos( $r, 'RW_Connector::register_routes' ); } ) ) );
 $cl = $cl_run( 'heartbeat' );

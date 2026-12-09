@@ -1032,9 +1032,13 @@ $hidden_self = RW_Whitelabel::filter_plugins( $plugins );
 rw_test( 'the connector is hidden only when that flag is set', ! isset( $hidden_self['reactwoo-support-connector/reactwoo-support-connector.php'] ) );
 unset( $GLOBALS['rw_options']['rw_connector_managed'], $GLOBALS['rw_options']['rw_connector_hide_self'] );
 
-$branding = RW_Maint_MainWP::branding_calls();
-$branding_settings = json_decode( base64_decode( $branding[0]['params']['settings'] ), true );
-rw_test( 'enrol pushes the hide-child branding settings', 'branding_child_plugin' === $branding[0]['what'] && 1 === (int) $branding_settings['child_plugin_hide'] && 'client_report' === $branding[1]['what'] && 'hide' === $branding[1]['params']['showhide'] );
+$p202_src = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-mainwp.php' );
+rw_test( 'P2-02 the hub no longer pushes White Label branding to sites', ! method_exists( 'RW_Maint_MainWP', 'branding_calls' ) && ! method_exists( 'RW_Maint_MainWP', 'apply_hide_child_branding' ) && false === strpos( $p202_src, "'update_branding'" ) && false === strpos( $p202_src, "'set_showhide'" ) && false === strpos( $p202_src, 'branding_child_plugin' ) );
+rw_test( 'P2-02 enrolment still syncs reporting and links the client', 2 === substr_count( $p202_src, "do_action( 'rw_maint_mainwp_sync_reporting'" ) && false !== strpos( $p202_src, 'self::link_subscriber( $site, $payload );' ) );
+$GLOBALS['rw_options']['rw_connector_managed'] = '1';
+$p202_plugins = RW_Whitelabel::filter_plugins( array( 'mainwp-child/mainwp-child.php' => array(), 'mainwp-child-reports/mainwp-child-reports.php' => array(), 'akismet/akismet.php' => array() ) );
+rw_test( 'P2-02 the connector still hides the child plugins on its own', array( 'akismet/akismet.php' ) === array_keys( $p202_plugins ) );
+unset( $GLOBALS['rw_options']['rw_connector_managed'] );
 
 $component_versions = RW_Maint_MainWP_Client::extract_component_versions(
 	array(
@@ -3572,8 +3576,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.17',
-	false !== strpos( $bridge_php, 'Version: 0.3.17' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.17' )" )
+	'bridge version is 0.4.0',
+	false !== strpos( $bridge_php, 'Version: 0.4.0' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.4.0' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4099,6 +4103,7 @@ require __DIR__ . '/connector-loader.php';
 require __DIR__ . '/connector-0525.php';
 require __DIR__ . '/support-requests.php';
 require __DIR__ . '/connector-support-page.php';
+require __DIR__ . '/read-model.php';
 require __DIR__ . '/reconcile.php';
 
 if ( $failures > 0 ) {

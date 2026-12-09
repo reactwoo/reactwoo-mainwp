@@ -1,0 +1,31 @@
+{
+  "schema": "maint.read-model/v1",
+  "portal_site_id": 601,
+  "freshness": "fresh",
+  "source_synced_at": "2025-12-09T16:36:40Z",
+  "fetched_at": "2025-12-09T17:06:40Z",
+  "versions": {
+    "wordpress": "6.9",
+    "php": "8.2.12",
+    "child": "6.4"
+  },
+  "updates": {
+    "core": true,
+    "plugins": 3,
+    "themes": 0
+  },
+  "uptime": {
+    "monitored": true,
+    "status": "up",
+    "checked_at": "2025-12-09T17:01:40Z"
+  },
+  "backups": {
+    "last_at": "2025-12-07T17:06:40Z",
+    "last_status": "success",
+    "overdue": false
+  },
+  "security": {
+    "issues": 1
+  },
+  "hash": "51e825376553fb7dcd38340e9441ea230d95128454f1ff6a4f063087268c9efd"
+}

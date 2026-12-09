@@ -143,8 +143,8 @@ function rw_reset_upgrade_cache() {
 
 $bridge = file_get_contents( dirname( __DIR__ ) . '/reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.17',
-	false !== strpos( $bridge, 'Version: 0.3.17' ) && false !== strpos( $bridge, "define( 'RW_MAINT_VERSION', '0.3.17' )" ) && false === strpos( $bridge, '0.3.16' )
+	'bridge version is 0.4.0',
+	false !== strpos( $bridge, 'Version: 0.4.0' ) && false !== strpos( $bridge, "define( 'RW_MAINT_VERSION', '0.4.0' )" ) && false === strpos( $bridge, '0.3.18' )
 );
 
 rw_reset_log();
@@ -211,7 +211,7 @@ rw_reset_upgrade_cache();
 RW_Maint_DB::maybe_upgrade();
 rw_test(
 	'a missing audit table is created when the schema version already matches',
-	1 === $wpdb->shows && 4 === (int) $GLOBALS['rw_dbdelta']
+	1 === $wpdb->shows && 5 === (int) $GLOBALS['rw_dbdelta']
 );
 $shows_after_create = $wpdb->shows;
 $delta_after_create = (int) $GLOBALS['rw_dbdelta'];
@@ -250,7 +250,7 @@ $GLOBALS['rw_dbdelta'] = 0;
 RW_Maint_DB::maybe_upgrade();
 rw_test(
 	'a schema version change still creates the tables',
-	4 === (int) $GLOBALS['rw_dbdelta'] && RW_Maint_DB::DB_VERSION === get_option( 'rw_maint_db_version' )
+	5 === (int) $GLOBALS['rw_dbdelta'] && RW_Maint_DB::DB_VERSION === get_option( 'rw_maint_db_version' )
 );
 
 if ( $failures > 0 ) {

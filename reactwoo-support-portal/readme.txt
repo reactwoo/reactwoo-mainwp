@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.30
+Stable tag: 0.5.31
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.31 =
+* Maintenance incidents into Flow (ReactWoo Connect P2-10). New hub-signed route POST /reactwoo/v1/hub/events receives maint.event/v1 events (website down, backup failed, backup overdue, hub lost contact) and files each as a ReactWoo Flow incident for the right site and customer, with the event's dedupe key so a resend returns the same incident. Events for disconnected sites are accepted but not filed. Without Flow the route answers 503 so the hub retries. Audited as hub_event_filed.
 
 = 0.5.30 =
 * Diagnostics relay (ReactWoo Connect P2-09). New hub-signed route GET /reactwoo/v1/hub/sites/{id}/diagnostics: the portal fetches the site's signed read-only diagnostics (connector 0.8.0+) with the site key, checks them against connect.diagnostics/v1, and returns a bounded copy. Only connected sites. Audited as diagnostics_read or diagnostics_read_failed.

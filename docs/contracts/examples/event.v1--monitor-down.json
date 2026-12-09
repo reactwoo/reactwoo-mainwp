@@ -1,0 +1,10 @@
+{
+    "schema": "maint.event/v1",
+    "type": "monitor_down",
+    "portal_site_id": 801,
+    "occurred_at": "2026-12-09T10:15:00Z",
+    "dedupe_key": "hub:monitor_down:801:0e5e89dbb03af0d4",
+    "details": {
+        "checked_at": "2026-12-09T10:14:00Z"
+    }
+}

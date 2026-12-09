@@ -231,6 +231,15 @@ class RW_Connector_Branding {
 			return $text;
 		}
 
+		// The dashboard-footer branding of the site-management plugin we
+		// connect through hooks the same filter earlier (priority 14). It
+		// echoes its line straight to the page and returns null, so $text
+		// arrives here empty and the text check above cannot see it. Read
+		// its stored setting instead, and add nothing when it prints a line.
+		if ( self::managed_footer_printed() ) {
+			return is_string( $text ) ? $text : '';
+		}
+
 		$link = '<a href="' . esc_url( (string) $p['url'] ) . '" target="_blank" rel="noopener">' . esc_html( (string) $p['name'] ) . '<span class="screen-reader-text"> ' . esc_html__( '(opens in a new tab)', 'reactwoo-support-connector' ) . '</span></a>';
 		$line = esc_html( (string) $p['footer'] );
 
@@ -270,6 +279,50 @@ class RW_Connector_Branding {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Whether the site-management plugin's dashboard-footer branding prints
+	 * its own line in the admin footer.
+	 *
+	 * It stores its branding in one option (name built below so this file
+	 * does not spell the plugin's name). In that option, the dashboard
+	 * footer text lives under extra_settings.dashboard_footer. It hooks
+	 * admin_footer_text only when all of these hold, as of its 6.4 and 6.5
+	 * releases:
+	 * - the plugin is loaded;
+	 * - its branding extension is enabled (branding_ext_enabled = Y);
+	 * - WordPress branding is not disabled (disable_wp_branding is not Y);
+	 * - branding was not cancelled (branding_disconnected = yes without
+	 *   preserve_branding);
+	 * - extra_settings.dashboard_footer is not empty.
+	 *
+	 * @return bool
+	 */
+	public static function managed_footer_printed() {
+		if ( ! defined( 'MAIN' . 'WP_CHILD_VERSION' ) ) {
+			return false;
+		}
+		$opts = get_option( 'main' . 'wp_child_branding_settings' );
+		if ( ! is_array( $opts ) ) {
+			return false;
+		}
+
+		$disconnected = isset( $opts['branding_disconnected'] ) ? $opts['branding_disconnected'] : '';
+		$preserved    = ! empty( $opts['preserve_branding'] );
+		if ( 'yes' === $disconnected && ! $preserved ) {
+			return false;
+		}
+		if ( ! isset( $opts['branding_ext_enabled'] ) || 'Y' !== $opts['branding_ext_enabled'] ) {
+			return false;
+		}
+		if ( isset( $opts['disable_wp_branding'] ) && 'Y' === $opts['disable_wp_branding'] ) {
+			return false;
+		}
+
+		$extra = isset( $opts['extra_settings'] ) && is_array( $opts['extra_settings'] ) ? $opts['extra_settings'] : array();
+
+		return isset( $extra['dashboard_footer'] ) && ! empty( $extra['dashboard_footer'] );
 	}
 
 	/**

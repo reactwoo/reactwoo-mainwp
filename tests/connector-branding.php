@@ -97,6 +97,18 @@ $GLOBALS['rw_filters'] = $cb_filters_saved;
 $cb_off = json_decode( (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/branding-constant-off.php' ) . ' 2>&1' ), true );
 rw_test( '0.7.1 RW_CONNECTOR_BRANDING=false still leaves the footer unchanged, branded or not', is_array( $cb_off ) && false === $cb_off['enabled'] && 'Managed by <a href="https://reactwoo.com/">ReactWoo</a>' === $cb_off['branded'] && 'Thank you for creating with WordPress.' === $cb_off['plain'] && '' === $cb_off['empty'] );
 
+// Echo-and-null case: the site-management plugin's dashboard-footer branding
+// echoes its line at priority 14 and returns null, so the connector gets null
+// or ''. Its stored setting decides (own process, the version constant is fixed).
+$cb_mg = json_decode( (string) shell_exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/fixtures/branding-managed-footer.php' ) . ' 2>&1' ), true );
+$cb_own = 'Managed by <a href="https://reactwoo.com/" target="_blank" rel="noopener">ReactWoo<span class="screen-reader-text"> (opens in a new tab)</span></a>';
+rw_test( '0.7.1-rc2 dashboard footer set and incoming null: the connector adds nothing', is_array( $cb_mg ) && true === $cb_mg['footer_set']['printed'] && '' === $cb_mg['footer_set']['null'] );
+rw_test( '0.7.1-rc2 dashboard footer set and incoming empty string: the connector adds nothing', is_array( $cb_mg ) && '' === $cb_mg['footer_set']['empty'] );
+rw_test( '0.7.1-rc2 dashboard footer set but branding kept after disconnect: still nothing added', is_array( $cb_mg ) && '' === $cb_mg['cancelled_preserved']['null'] );
+foreach ( array( 'footer_empty', 'no_extra', 'ext_disabled', 'wp_branding_off', 'cancelled', 'not_stored' ) as $cb_case ) {
+	rw_test( "0.7.1-rc2 no dashboard footer printed ({$cb_case}): the connector adds its line for null and empty", is_array( $cb_mg ) && false === $cb_mg[ $cb_case ]['printed'] && $cb_own === $cb_mg[ $cb_case ]['null'] && $cb_own === $cb_mg[ $cb_case ]['empty'] );
+}
+
 // Printed directly when the login stylesheet handle is not queued, inline otherwise.
 rw_test( 'P2-01 login styles are added inline to the login stylesheet, or printed in their own style tag', 1 === preg_match( '/^(<style id="rw-connector-branding">body\.login|body\.login)/', $cb_styles() ) );
 

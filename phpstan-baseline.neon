@@ -56,11 +56,6 @@ parameters:
 			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp.php
 
 		-
-			message: "#^Call to function method_exists\\(\\) with '\\\\\\\\MainWP\\\\\\\\Dashboard…' and 'fetch_url_authed' will always evaluate to false\\.$#"
-			count: 1
-			path: reactwoo-maint-bridge/includes/class-rw-maint-mainwp.php
-
-		-
 			message: "#^Call to an undefined method object\\:\\:esc_like\\(\\)\\.$#"
 			count: 1
 			path: reactwoo-maint-bridge/includes/class-rw-maint-nonce-store.php

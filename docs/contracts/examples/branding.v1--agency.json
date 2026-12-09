@@ -1,0 +1,13 @@
+{
+    "schema": "connect.branding/v1",
+    "profile": {
+        "name": "Acme Web Care",
+        "support_name": "Acme Support",
+        "url": "https://acme.example/",
+        "login_logo": "https://portal.example/wp-content/uploads/rw-branding/acme.png",
+        "logo_width": "200",
+        "logo_height": "60",
+        "accent": "#0a7c55",
+        "footer": "Looked after by {name}"
+    }
+}

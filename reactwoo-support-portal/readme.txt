@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.31
+Stable tag: 0.5.32
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.32 =
+* Agency branding (ReactWoo Connect P2-13). ReactWoo can mark a customer as an agency (user profile, "ReactWoo agency branding"). Agencies get a "Your branding" panel in My Account: agency name, support name, https website link, button colour (must keep white text readable, 4.5:1), admin footer and a login logo (PNG, JPEG or WebP up to 300 KB, re-encoded to PNG; SVG is not accepted). Saving sends a signed connect.branding/v1 profile to each of the agency's connected sites (connector 0.9.0+); a site that could not be reached is sent it again after its next heartbeat. "Go back to ReactWoo branding", or turning agency off, sends an empty profile. Audited as agency_branding_saved, _reset, _enabled and _disabled.
 
 = 0.5.31 =
 * Maintenance incidents into Flow (ReactWoo Connect P2-10). New hub-signed route POST /reactwoo/v1/hub/events receives maint.event/v1 events (website down, backup failed, backup overdue, hub lost contact) and files each as a ReactWoo Flow incident for the right site and customer, with the event's dedupe key so a resend returns the same incident. Events for disconnected sites are accepted but not filed. Without Flow the route answers 503 so the hub retries. Audited as hub_event_filed.

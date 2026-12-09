@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.3';
+	const DB_VERSION = '1.4';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -68,6 +68,7 @@ class RW_Maint_DB {
 		$audit_table = self::table( 'audit_log' );
 		$idem_table  = self::table( 'idempotency' );
 		$jobs_table  = self::table( 'connect_jobs' );
+		$model_table = self::table( 'read_model' );
 
 		$sites_sql = "CREATE TABLE {$sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -146,10 +147,24 @@ class RW_Maint_DB {
 			KEY site_state (portal_site_id, state)
 		) {$charset_collate};";
 
+		$model_sql = "CREATE TABLE {$model_table} (
+			portal_site_id BIGINT(20) UNSIGNED NOT NULL,
+			mainwp_site_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			freshness VARCHAR(10) NOT NULL,
+			source_synced_at DATETIME DEFAULT NULL,
+			fetched_at DATETIME NOT NULL,
+			summary_hash CHAR(64) NOT NULL,
+			summary LONGTEXT NOT NULL,
+			PRIMARY KEY  (portal_site_id),
+			KEY fetched_at (fetched_at),
+			KEY freshness (freshness)
+		) {$charset_collate};";
+
 		dbDelta( $sites_sql );
 		dbDelta( $audit_sql );
 		dbDelta( $idem_sql );
 		dbDelta( $jobs_sql );
+		dbDelta( $model_sql );
 
 		update_option( 'rw_maint_db_version', self::DB_VERSION );
 	}

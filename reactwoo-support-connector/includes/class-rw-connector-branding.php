@@ -67,9 +67,9 @@ class RW_Connector_Branding {
 		return array(
 			'name'        => 'ReactWoo',
 			'url'         => 'https://reactwoo.com/',
-			'login_logo'  => self::asset_url( 'reactwoo-login-logo.png' ),
-			'logo_width'  => '212',
-			'logo_height' => '76',
+			'login_logo'  => self::asset_url( 'reactwoo-login-logo.svg' ),
+			'logo_width'  => '213',
+			'logo_height' => '64',
 			'accent'      => '#7D4DFF',
 			'footer'      => 'Managed by {name}',
 		);

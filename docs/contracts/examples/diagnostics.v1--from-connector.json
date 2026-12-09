@@ -1,0 +1,63 @@
+{
+    "schema": "connect.diagnostics/v1",
+    "site_id": 601,
+    "generated_at": "2025-12-09T17:06:40Z",
+    "environment": {
+        "wp_version": "6.8",
+        "php_version": "8.3.6",
+        "memory_limit": "-1",
+        "max_execution_time": 180,
+        "multisite": false,
+        "object_cache": false,
+        "cron_disabled": false,
+        "theme": "Hello Elementor",
+        "active_plugins": 0
+    },
+    "cron": {
+        "overdue": 2
+    },
+    "checks": [
+        {
+            "id": "https",
+            "status": "pass",
+            "severity": "none",
+            "message": "The website address uses HTTPS."
+        },
+        {
+            "id": "debug_display",
+            "status": "pass",
+            "severity": "none",
+            "message": "Errors are not shown to visitors."
+        },
+        {
+            "id": "debug_log_public",
+            "status": "pass",
+            "severity": "none",
+            "message": "The debug log is not in a public folder."
+        },
+        {
+            "id": "file_editor",
+            "status": "fail",
+            "severity": "notice",
+            "message": "The theme and plugin file editor is on."
+        },
+        {
+            "id": "cron",
+            "status": "pass",
+            "severity": "none",
+            "message": "Scheduled tasks are running."
+        },
+        {
+            "id": "php_supported",
+            "status": "pass",
+            "severity": "none",
+            "message": "PHP is a supported version."
+        },
+        {
+            "id": "search_visible",
+            "status": "pass",
+            "severity": "none",
+            "message": "Search engines can index the site."
+        }
+    ]
+}

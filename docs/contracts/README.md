@@ -15,6 +15,7 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `rollback.v1` | C7 rollback | draft | portal → gateway (Phase 4) |
 | `support-request.v1` | support request | draft | connector / My Account → portal (P2-04) |
 | `support-receipt.v1` | support receipt | draft | portal → connector / My Account (P2-04) |
+| `diagnostics.v1` | read-only diagnostics | draft | connector → portal → hub, for diagnostics.read (P2-09) |
 | `read-model.v1` | maintenance read model | draft | hub → portal, in the signed site status (P2-07) |
 
 ## What CI checks

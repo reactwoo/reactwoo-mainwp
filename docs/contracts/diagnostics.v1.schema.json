@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/diagnostics/v1",
+  "title": "connect.diagnostics/v1",
+  "x-status": "draft",
+  "description": "Read-only diagnostics from GET /reactwoo-connector/v2/diagnostics (connector 0.8.0+), signed like the profile. Returned to the hub by the diagnostics.read executor through the portal. Configuration and health facts only: no secrets, no personal data, no file contents, no plugin list.",
+  "type": "object",
+  "required": ["schema", "site_id", "generated_at", "environment", "cron", "checks"],
+  "properties": {
+    "schema": { "const": "connect.diagnostics/v1" },
+    "site_id": { "type": "integer", "minimum": 0 },
+    "generated_at": { "type": "string", "format": "date-time" },
+    "environment": {
+      "type": "object",
+      "required": ["wp_version", "php_version", "memory_limit", "max_execution_time", "multisite", "object_cache", "cron_disabled", "theme", "active_plugins"],
+      "properties": {
+        "wp_version": { "type": "string" },
+        "php_version": { "type": "string" },
+        "memory_limit": { "type": "string" },
+        "max_execution_time": { "type": "integer" },
+        "multisite": { "type": "boolean" },
+        "object_cache": { "type": "boolean" },
+        "cron_disabled": { "type": "boolean" },
+        "theme": { "type": "string", "maxLength": 100 },
+        "active_plugins": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "cron": {
+      "type": "object",
+      "required": ["overdue"],
+      "properties": { "overdue": { "type": "integer", "minimum": 0 } },
+      "additionalProperties": false
+    },
+    "checks": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "severity", "message"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,47}$" },
+          "status": { "enum": ["pass", "fail"] },
+          "severity": { "enum": ["none", "notice", "warning", "critical"] },
+          "message": { "type": "string", "maxLength": 200 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

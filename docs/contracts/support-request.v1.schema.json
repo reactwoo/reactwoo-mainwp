@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/support-request/v1",
   "title": "connect.support-request/v1",
-  "x-status": "draft",
+  "x-status": "stable",
   "description": "A customer support request sent by a managed site's Get support page to POST /reactwoo/v1/support/requests, signed with the site's key (X-RW-Site-ID, X-RW-Timestamp, X-RW-Nonce, X-RW-Signature). My Account sends the same fields from a logged-in form. Draft until the connector's Get support page (P2-03) ships.",
   "type": "object",
   "required": ["category", "description", "site_url"],

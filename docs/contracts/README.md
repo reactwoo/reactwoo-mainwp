@@ -13,12 +13,12 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `job-token.v1` | C5 job token | draft | gateway → site (Phase 4) |
 | `result.v1` | C6 result | draft | site → gateway (Phase 4) |
 | `rollback.v1` | C7 rollback | draft | portal → gateway (Phase 4) |
-| `support-request.v1` | support request | draft | connector / My Account → portal (P2-04) |
-| `support-receipt.v1` | support receipt | draft | portal → connector / My Account (P2-04) |
-| `diagnostics.v1` | read-only diagnostics | draft | connector → portal → hub, for diagnostics.read (P2-09) |
-| `branding.v1` | agency branding | draft | portal → connector (P2-13) |
-| `read-model.v1` | maintenance read model | draft | hub → portal, in the signed site status (P2-07) |
-| `event.v1` | maintenance event | draft | hub → portal → Flow incident (P2-10) |
+| `support-request.v1` | support request | stable | connector / My Account → portal (P2-04) |
+| `support-receipt.v1` | support receipt | stable | portal → connector / My Account (P2-04) |
+| `diagnostics.v1` | read-only diagnostics | stable | connector → portal → hub, for diagnostics.read (P2-09) |
+| `branding.v1` | agency branding | stable | portal → connector (P2-13) |
+| `read-model.v1` | maintenance read model | stable | hub → portal, in the signed site status (P2-07) |
+| `event.v1` | maintenance event | stable | hub → portal → Flow incident (P2-10) |
 
 ## What CI checks
 

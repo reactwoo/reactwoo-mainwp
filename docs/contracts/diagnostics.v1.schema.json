@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/diagnostics/v1",
   "title": "connect.diagnostics/v1",
-  "x-status": "draft",
+  "x-status": "stable",
   "description": "Read-only diagnostics from GET /reactwoo-connector/v2/diagnostics (connector 0.8.0+), signed like the profile. Returned to the hub by the diagnostics.read executor through the portal. Configuration and health facts only: no secrets, no personal data, no file contents, no plugin list.",
   "type": "object",
   "required": ["schema", "site_id", "generated_at", "environment", "cron", "checks"],

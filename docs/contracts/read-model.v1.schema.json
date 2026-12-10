@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/read-model/v1",
   "title": "maint.read-model/v1",
-  "x-status": "draft",
+  "x-status": "stable",
   "description": "The hub's polled summary of one site's maintenance data (P2-07), returned as read_model in the signed site status answer. Read-only. When MainWP has not synced recently, freshness is stale or unknown and health fields are null: a consumer must never present null as healthy.",
   "type": "object",
   "required": ["schema", "portal_site_id", "freshness", "source_synced_at", "fetched_at", "versions", "updates", "uptime", "backups", "security", "hash"],

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://reactwoo.com/schemas/connect/event/v1",
   "title": "maint.event/v1",
-  "x-status": "draft",
+  "x-status": "stable",
   "description": "A maintenance event from the hub, POSTed to the portal's hub-signed /reactwoo/v1/hub/events (P2-10) and filed as a ReactWoo Flow incident. dedupe_key makes resends safe. The portal answers {received, filed, reference?, duplicate?}; 503 means keep it and retry.",
   "type": "object",
   "required": ["schema", "type", "portal_site_id", "occurred_at", "dedupe_key", "details"],

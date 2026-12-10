@@ -3643,6 +3643,8 @@ require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connect
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-snapshot.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-rotation.php';
 require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-profile.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-diagnostics.php';
+require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-branding.php';
 $GLOBALS['rw_registered_routes'] = array();
 RW_Connector::register_routes();
 $connector_routes = $GLOBALS['rw_registered_routes'];
@@ -4103,6 +4105,9 @@ require __DIR__ . '/connector-loader.php';
 require __DIR__ . '/connector-0525.php';
 require __DIR__ . '/support-requests.php';
 require __DIR__ . '/connector-support-page.php';
+require __DIR__ . '/connector-branding.php';
+require __DIR__ . '/connector-diagnostics.php';
+require __DIR__ . '/branding-delivery-connector.php';
 require __DIR__ . '/read-model.php';
 
 if ( $failures > 0 ) {

@@ -39,7 +39,7 @@ class RW_Maint_Read_Model {
 
 	public static function register() {
 		add_filter( 'cron_schedules', array( __CLASS__, 'cron_schedules' ) );
-		add_action( self::HOOK, array( __CLASS__, 'poll' ) );
+		add_action( self::HOOK, array( __CLASS__, 'run_poll' ) );
 		add_action( 'rw_maint_before_purge', array( __CLASS__, 'forget' ), 20, 1 );
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_event( time() + 300, self::INTERVAL, self::HOOK );
@@ -66,6 +66,15 @@ class RW_Maint_Read_Model {
 	 *
 	 * @return int Sites refreshed.
 	 */
+	/**
+	 * Cron entry point (actions return nothing).
+	 *
+	 * @return void
+	 */
+	public static function run_poll() {
+		self::poll();
+	}
+
 	public static function poll() {
 		global $wpdb;
 		$sites = RW_Maint_DB::table( 'sites' );

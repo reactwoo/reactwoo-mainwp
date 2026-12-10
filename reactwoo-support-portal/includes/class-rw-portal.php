@@ -75,6 +75,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-profile.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-reconcile.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-diagnostics.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-hub-events.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-entitlement.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';

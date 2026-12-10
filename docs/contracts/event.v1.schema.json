@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/event/v1",
+  "title": "maint.event/v1",
+  "x-status": "draft",
+  "description": "A maintenance event from the hub, POSTed to the portal's hub-signed /reactwoo/v1/hub/events (P2-10) and filed as a ReactWoo Flow incident. dedupe_key makes resends safe. The portal answers {received, filed, reference?, duplicate?}; 503 means keep it and retry.",
+  "type": "object",
+  "required": ["schema", "type", "portal_site_id", "occurred_at", "dedupe_key", "details"],
+  "properties": {
+    "schema": { "const": "maint.event/v1" },
+    "type": { "enum": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact"] },
+    "portal_site_id": { "type": "integer", "minimum": 1 },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "dedupe_key": { "type": "string", "pattern": "^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$" },
+    "details": {
+      "type": "object",
+      "properties": {
+        "checked_at": { "type": ["string", "null"] },
+        "backup_at": { "type": ["string", "null"] },
+        "last_backup_at": { "type": ["string", "null"] },
+        "last_synced_at": { "type": ["string", "null"] }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

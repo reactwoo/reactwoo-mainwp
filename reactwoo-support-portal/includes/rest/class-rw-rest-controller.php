@@ -86,6 +86,16 @@ class RW_Rest_Controller {
 
 		register_rest_route(
 			'reactwoo/v1',
+			'/hub/events',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( 'RW_Hub_Events', 'receive' ),
+				'permission_callback' => array( 'RW_Security', 'verify_hub_request' ),
+			)
+		);
+
+		register_rest_route(
+			'reactwoo/v1',
 			'/sites/heartbeat',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,

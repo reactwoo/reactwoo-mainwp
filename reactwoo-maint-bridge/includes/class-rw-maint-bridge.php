@@ -14,6 +14,7 @@ final class RW_Maint_Bridge {
 		RW_Maint_DB::maybe_upgrade();
 		RW_Maint_Cleanup::register();
 		RW_Maint_Read_Model::register();
+		RW_Maint_Events::register();
 		RW_Maint_MainWP::register();
 		RW_Maint_MainWP_Client::register();
 		RW_Maint_Update_Guard::register();
@@ -47,6 +48,7 @@ final class RW_Maint_Bridge {
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-site-snapshot.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-mainwp-status.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-read-model.php';
+		require_once RW_MAINT_DIR . 'includes/class-rw-maint-events.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-update-guard.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-portal-client.php';
 		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-job-store.php';

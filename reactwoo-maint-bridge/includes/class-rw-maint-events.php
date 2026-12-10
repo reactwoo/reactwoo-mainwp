@@ -1,0 +1,173 @@
+<?php
+/**
+ * Maintenance events into Flow incidents (ReactWoo Connect P2-10).
+ *
+ * Watches read-model changes (P2-07) and turns real transitions into
+ * maint.event/v1 events, sent to the portal over the signed hub channel,
+ * where they become ReactWoo Flow incidents. Each event carries a dedupe
+ * key, so a resend never files a second incident.
+ *
+ * Events: monitor_down, backup_failed, backup_overdue, hub_lost_contact.
+ * The first read of a site only sets the baseline (no events), so turning
+ * this on does not flood Flow with old problems. If the portal cannot be
+ * reached, events wait in a small outbox and are retried on the next poll.
+ *
+ * @package ReactWoo_Maint_Bridge
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class RW_Maint_Events {
+
+	const SCHEMA     = 'maint.event/v1';
+	const ROUTE      = '/reactwoo/v1/hub/events';
+	const OUTBOX     = 'rw_maint_event_outbox';
+	const OUTBOX_MAX = 200;
+	const FAILED     = array( 'failed', 'failure', 'error', 'errored' );
+
+	public static function register() {
+		add_action( 'rw_maint_read_model_changed', array( __CLASS__, 'on_change' ), 10, 3 );
+		add_action( RW_Maint_Read_Model::HOOK, array( __CLASS__, 'run_flush' ), 20 );
+	}
+
+	/**
+	 * @param object                   $site     Bridge site row.
+	 * @param array<string,mixed>|null $previous Previous summary.
+	 * @param array<string,mixed>      $current  New summary.
+	 * @return void
+	 */
+	public static function on_change( $site, $previous, $current ) {
+		$events = self::detect( is_array( $previous ) ? $previous : null, is_array( $current ) ? $current : array() );
+		foreach ( $events as $event ) {
+			self::send( $event );
+		}
+	}
+
+	/**
+	 * Events for a change. Pure: no storage, no network.
+	 *
+	 * @param array<string,mixed>|null $prev Previous summary, or null on the first read.
+	 * @param array<string,mixed>      $cur  New summary.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function detect( $prev, array $cur ) {
+		if ( null === $prev || empty( $cur['portal_site_id'] ) ) {
+			return array();
+		}
+		$site = (int) $cur['portal_site_id'];
+		$at   = isset( $cur['fetched_at'] ) ? (string) $cur['fetched_at'] : gmdate( 'Y-m-d\TH:i:s\Z' );
+		$out  = array();
+
+		$was_down = isset( $prev['uptime']['status'] ) && 'down' === $prev['uptime']['status'];
+		if ( isset( $cur['uptime']['status'] ) && 'down' === $cur['uptime']['status'] && ! $was_down ) {
+			$since = isset( $cur['uptime']['checked_at'] ) && is_string( $cur['uptime']['checked_at'] ) ? $cur['uptime']['checked_at'] : $at;
+			$out[] = self::event( 'monitor_down', $site, $at, $since, array( 'checked_at' => $since ) );
+		}
+
+		$last_at     = isset( $cur['backups']['last_at'] ) ? $cur['backups']['last_at'] : null;
+		$last_status = isset( $cur['backups']['last_status'] ) && is_string( $cur['backups']['last_status'] ) ? strtolower( $cur['backups']['last_status'] ) : '';
+		$prev_at     = isset( $prev['backups']['last_at'] ) ? $prev['backups']['last_at'] : null;
+		$prev_status = isset( $prev['backups']['last_status'] ) && is_string( $prev['backups']['last_status'] ) ? strtolower( $prev['backups']['last_status'] ) : '';
+		if ( in_array( $last_status, self::FAILED, true ) && ( $last_at !== $prev_at || $last_status !== $prev_status ) ) {
+			$out[] = self::event( 'backup_failed', $site, $at, (string) $last_at, array( 'backup_at' => $last_at ) );
+		}
+
+		$was_overdue = isset( $prev['backups']['overdue'] ) && true === $prev['backups']['overdue'];
+		if ( isset( $cur['backups']['overdue'] ) && true === $cur['backups']['overdue'] && ! $was_overdue ) {
+			$out[] = self::event( 'backup_overdue', $site, $at, null === $last_at ? 'none' : (string) $last_at, array( 'last_backup_at' => $last_at ) );
+		}
+
+		$was_unknown = isset( $prev['freshness'] ) && 'unknown' === $prev['freshness'];
+		if ( isset( $cur['freshness'] ) && 'unknown' === $cur['freshness'] && ! $was_unknown ) {
+			$synced = isset( $cur['source_synced_at'] ) ? $cur['source_synced_at'] : null;
+			$out[]  = self::event( 'hub_lost_contact', $site, $at, null === $synced ? substr( $at, 0, 10 ) : (string) $synced, array( 'last_synced_at' => $synced ) );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * @param string              $type    Event type.
+	 * @param int                 $site    Portal site.
+	 * @param string              $at      When it was noticed.
+	 * @param string              $marker  What makes this occurrence unique.
+	 * @param array<string,mixed> $details Details.
+	 * @return array<string,mixed>
+	 */
+	private static function event( $type, $site, $at, $marker, array $details ) {
+		return array(
+			'schema'         => self::SCHEMA,
+			'type'           => $type,
+			'portal_site_id' => $site,
+			'occurred_at'    => $at,
+			'dedupe_key'     => 'hub:' . $type . ':' . $site . ':' . substr( hash( 'sha256', $marker ), 0, 16 ),
+			'details'        => $details,
+		);
+	}
+
+	/**
+	 * Send now; keep it in the outbox if the portal is not reachable.
+	 *
+	 * @param array<string,mixed> $event Event.
+	 * @return bool Delivered.
+	 */
+	public static function send( array $event ) {
+		$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
+		$ok     = ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] );
+
+		if ( ! $ok ) {
+			$box                          = get_option( self::OUTBOX, array() );
+			$box                          = is_array( $box ) ? $box : array();
+			$box[ $event['dedupe_key'] ] = $event;
+			if ( count( $box ) > self::OUTBOX_MAX ) {
+				$box = array_slice( $box, -self::OUTBOX_MAX, null, true );
+			}
+			update_option( self::OUTBOX, $box, false );
+		}
+
+		if ( class_exists( 'RW_Maint_Audit' ) ) {
+			RW_Maint_Audit::log(
+				$ok ? 'event_sent' : 'event_queued',
+				array(
+					'portal_site_id' => (int) $event['portal_site_id'],
+					'event'          => (string) $event['type'],
+					'dedupe_key'     => (string) $event['dedupe_key'],
+				)
+			);
+		}
+
+		return $ok;
+	}
+
+	/**
+	 * Retry queued events (after each poll).
+	 *
+	 * @return int Delivered.
+	 */
+	/**
+	 * Cron entry point (actions return nothing).
+	 *
+	 * @return void
+	 */
+	public static function run_flush() {
+		self::flush();
+	}
+
+	public static function flush() {
+		$box = get_option( self::OUTBOX, array() );
+		if ( ! is_array( $box ) || array() === $box ) {
+			return 0;
+		}
+		update_option( self::OUTBOX, array(), false );
+		$sent = 0;
+		foreach ( $box as $event ) {
+			if ( is_array( $event ) && isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) && self::send( $event ) ) {
+				++$sent;
+			}
+		}
+
+		return $sent;
+	}
+}

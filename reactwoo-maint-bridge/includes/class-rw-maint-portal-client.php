@@ -59,10 +59,31 @@ class RW_Maint_Portal_Client {
 	}
 
 	/**
+	 * POST JSON to the portal, signed like signed_get() (body hash included).
+	 *
+	 * @param string              $route REST route on the portal.
+	 * @param array<string,mixed> $body  Body.
+	 * @return array|WP_Error
+	 */
+	public static function signed_post( $route, array $body ) {
+		return self::signed_request( 'POST', $route, (string) wp_json_encode( $body ) );
+	}
+
+	/**
 	 * @param string $route REST route on the portal.
 	 * @return array|WP_Error
 	 */
 	public static function signed_get( $route ) {
+		return self::signed_request( 'GET', $route, '' );
+	}
+
+	/**
+	 * @param string $method GET or POST.
+	 * @param string $route  REST route on the portal.
+	 * @param string $json   Body.
+	 * @return array|WP_Error
+	 */
+	private static function signed_request( $method, $route, $json ) {
 		$portal = RW_Maint_Settings::portal_url();
 		if ( '' === $portal ) {
 			return new WP_Error( 'rw_maint_portal_url', 'Set the Support Portal URL in Settings > MainWP Bridge.' );
@@ -75,21 +96,26 @@ class RW_Maint_Portal_Client {
 
 		$timestamp = (string) time();
 		$nonce     = bin2hex( random_bytes( 16 ) );
-		$payload   = 'GET|' . $route . '|' . $timestamp . '|' . $nonce . '|' . hash( 'sha256', '' );
-		$response  = wp_remote_get(
-			$portal . '/index.php?rest_route=' . rawurlencode( $route ),
-			array(
-				'timeout'     => 15,
-				'redirection' => 0,
-				'headers'     => array(
-					'Accept'         => 'application/json',
-					'X-RW-Signature' => hash_hmac( 'sha256', $payload, $secret ),
-					'X-RW-Timestamp' => $timestamp,
-					'X-RW-Nonce'     => $nonce,
-					'X-RW-Path'      => $route,
-				),
-			)
+		$payload   = $method . '|' . $route . '|' . $timestamp . '|' . $nonce . '|' . hash( 'sha256', $json );
+		$args      = array(
+			'timeout'     => 15,
+			'redirection' => 0,
+			'headers'     => array(
+				'Accept'         => 'application/json',
+				'X-RW-Signature' => hash_hmac( 'sha256', $payload, $secret ),
+				'X-RW-Timestamp' => $timestamp,
+				'X-RW-Nonce'     => $nonce,
+				'X-RW-Path'      => $route,
+			),
 		);
+		$url = $portal . '/index.php?rest_route=' . rawurlencode( $route );
+		if ( 'POST' === $method ) {
+			$args['headers']['Content-Type'] = 'application/json';
+			$args['body']                    = $json;
+			$response                        = wp_remote_post( $url, $args );
+		} else {
+			$response = wp_remote_get( $url, $args );
+		}
 		if ( is_wp_error( $response ) ) {
 			return new WP_Error( 'rw_maint_portal_unreachable', 'The Support Portal could not be reached.', array( 'status' => 502 ) );
 		}

@@ -97,7 +97,9 @@ class RW_Connector_Support_Page {
 
 		echo '<div class="wrap rw-get-support">';
 		echo '<h1>' . esc_html__( 'Get support', 'reactwoo-support-connector' ) . '</h1>';
-		echo '<p>' . esc_html__( 'Ask ReactWoo for a change, report a problem or ask a question about this website. We reply by email.', 'reactwoo-support-connector' ) . '</p>';
+		$helper = ( class_exists( 'RW_Connector_Branding' ) && RW_Connector_Branding::enabled() ) ? (string) RW_Connector_Branding::profile()['support_name'] : 'ReactWoo';
+		/* translators: %s: who looks after the website, for example ReactWoo. */
+		echo '<p>' . esc_html( sprintf( __( 'Ask %s for a change, report a problem or ask a question about this website. We reply by email.', 'reactwoo-support-connector' ), $helper ) ) . '</p>';
 
 		if ( $sent ) {
 			echo '<div class="notice notice-success" role="status"><p>' . esc_html(

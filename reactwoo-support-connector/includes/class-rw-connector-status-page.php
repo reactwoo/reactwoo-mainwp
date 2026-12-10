@@ -220,6 +220,13 @@ class RW_Connector_Status_Page {
 			echo '<p>' . esc_html__( 'While ReactWoo maintains this website, the maintenance agent and activity log are hidden from your Plugins list, menus and update notices to keep your admin area tidy. ReactWoo keeps them up to date. They are not hidden from this page. Deactivating or deleting them stops ReactWoo maintenance.', 'reactwoo-support-connector' ) . '</p>';
 		}
 
+		if ( class_exists( 'RW_Connector_Branding' ) && RW_Connector_Branding::enabled() ) {
+			$maintainer = (string) RW_Connector_Branding::profile()['name'];
+			echo '<h2>' . esc_html__( 'Branding', 'reactwoo-support-connector' ) . '</h2>';
+			/* translators: %s: maintainer name, for example ReactWoo. */
+			echo '<p>' . esc_html( sprintf( __( 'The login page shows the %1$s logo, and the admin footer says this website is managed by %1$s. Your public website is not changed. To turn this off, add define( \'RW_CONNECTOR_BRANDING\', false ); to wp-config.php.', 'reactwoo-support-connector' ), $maintainer ) ) . '</p>';
+		}
+
 		echo '<h2>' . esc_html__( 'Stored on this website', 'reactwoo-support-connector' ) . '</h2>';
 		echo '<ul class="ul-disc">';
 		echo '<li>' . esc_html__( 'An encrypted connection key, in the database.', 'reactwoo-support-connector' ) . '</li>';

@@ -55,7 +55,7 @@ class RW_Connector_Branding {
 			return;
 		}
 		self::$admin_registered = true;
-		add_filter( 'admin_footer_text', array( __CLASS__, 'admin_footer' ), 20 );
+		add_filter( 'admin_footer_text', array( __CLASS__, 'admin_footer' ), self::FOOTER_PRIORITY );
 	}
 
 	/**
@@ -222,11 +222,197 @@ class RW_Connector_Branding {
 		if ( ! self::enabled() ) {
 			return $text;
 		}
-		$p    = self::profile();
+		$p = self::profile();
+
+		// Another plugin's dashboard-footer branding can already put
+		// "Managed by ReactWoo" in the footer text. Keep that one line
+		// instead of replacing it with a second copy.
+		if ( self::footer_already_branded( (string) $text, $p ) ) {
+			return $text;
+		}
+
+		// The dashboard-footer branding of the site-management plugin we
+		// connect through hooks the same filter earlier (priority 14). It
+		// echoes its line straight to the page and returns null, so $text
+		// arrives here empty and the text check above cannot see it. Read
+		// its stored setting instead, and add nothing when it prints a line.
+		if ( self::managed_footer_printed() ) {
+			return is_string( $text ) ? $text : '';
+		}
+
 		$link = '<a href="' . esc_url( (string) $p['url'] ) . '" target="_blank" rel="noopener">' . esc_html( (string) $p['name'] ) . '<span class="screen-reader-text"> ' . esc_html__( '(opens in a new tab)', 'reactwoo-support-connector' ) . '</span></a>';
 		$line = esc_html( (string) $p['footer'] );
 
 		return false !== strpos( $line, '{name}' ) ? str_replace( '{name}', $link, $line ) : $line . ' ' . $link;
+	}
+
+	/**
+	 * Whether the incoming footer already shows the maintainer line.
+	 *
+	 * Tags are stripped and whitespace collapsed, then compared
+	 * case-insensitively with the profile's footer text (for example
+	 * "Managed by ReactWoo"). A link to the maintainer host (reactwoo.com)
+	 * together with the maintainer name also counts.
+	 *
+	 * @param string               $text Incoming footer HTML.
+	 * @param array<string,string> $p    Profile.
+	 * @return bool
+	 */
+	public static function footer_already_branded( $text, array $p ) {
+		$plain = html_entity_decode( wp_strip_all_tags( (string) $text ), ENT_QUOTES, 'UTF-8' );
+		$plain = strtolower( trim( (string) preg_replace( '/\s+/u', ' ', $plain ) ) );
+		if ( '' === $plain ) {
+			return false;
+		}
+
+		$name   = strtolower( trim( (string) ( $p['name'] ?? '' ) ) );
+		$footer = strtolower( trim( (string) ( $p['footer'] ?? '' ) ) );
+		$line   = false !== strpos( $footer, '{name}' ) ? str_replace( '{name}', $name, $footer ) : trim( $footer . ' ' . $name );
+		if ( '' !== $line && false !== strpos( $plain, $line ) ) {
+			return true;
+		}
+
+		$host = strtolower( (string) wp_parse_url( (string) ( $p['url'] ?? '' ), PHP_URL_HOST ) );
+		$host = preg_replace( '/^www\./', '', $host );
+		if ( '' !== $host && '' !== $name && false !== strpos( strtolower( (string) $text ), $host ) && false !== strpos( $plain, $name ) ) {
+			return true;
+		}
+
+		return false;
+	}
+
+	/** Priority of the connector's own admin_footer_text filter. */
+	const FOOTER_PRIORITY = 20;
+
+	/**
+	 * Whether the site-management plugin's dashboard-footer branding prints
+	 * its own line in the admin footer.
+	 *
+	 * In that plugin's 6.5.1 release (WP.org zip and staging), its branding
+	 * class (namespaced, see the joined class name below) lives in
+	 * class/class-<plugin>-branding.php. Its branding_init() adds
+	 * add_filter( 'admin_footer_text', array( &$this, 'admin_footer_text' ), 14 )
+	 * when its stored dashboard footer is set and its branding is on. That
+	 * method echoes the line and returns null. The plugin defines no
+	 * MAIN..._CHILD_VERSION constant, so the constant is not a signal.
+	 *
+	 * The direct signal is that callback being registered on
+	 * admin_footer_text at a priority below ours. If it is, it has already
+	 * run and echoed its line by the time our filter runs.
+	 *
+	 * Fallback, only when the hook list cannot be read: the namespaced
+	 * branding class is loaded, and the stored setting says it prints a
+	 * footer. The stored option is main..._child_branding_settings, with the
+	 * footer text under extra_settings.dashboard_footer. Identifiers are
+	 * joined from parts so this file does not spell the plugin's name.
+	 *
+	 * @return bool
+	 */
+	public static function managed_footer_printed() {
+		$hooked = self::managed_footer_hooked();
+		if ( null !== $hooked ) {
+			return $hooked;
+		}
+
+		if ( ! class_exists( '\\Main' . 'WP\\Child\\Main' . 'WP_Child_Branding', false ) ) {
+			return false;
+		}
+
+		return self::managed_footer_setting_on();
+	}
+
+	/**
+	 * Whether the site-management plugin's branding callback is registered on
+	 * admin_footer_text before the connector's filter.
+	 *
+	 * @return bool|null True or false when the hook list could be read, null when it could not.
+	 */
+	private static function managed_footer_hooked() {
+		global $wp_filter;
+		if ( ! isset( $wp_filter ) || ! is_array( $wp_filter ) ) {
+			return null;
+		}
+		if ( ! isset( $wp_filter['admin_footer_text'] ) ) {
+			return false;
+		}
+		$hook = $wp_filter['admin_footer_text'];
+		if ( is_object( $hook ) && isset( $hook->callbacks ) && is_array( $hook->callbacks ) ) {
+			$priorities = $hook->callbacks;
+		} elseif ( is_array( $hook ) ) {
+			$priorities = $hook;
+		} else {
+			return null;
+		}
+
+		$class = strtolower( 'Main' . 'WP\\Child\\Main' . 'WP_Child_Branding' );
+		foreach ( $priorities as $priority => $callbacks ) {
+			if ( (int) $priority >= self::FOOTER_PRIORITY || ! is_array( $callbacks ) ) {
+				continue;
+			}
+			foreach ( $callbacks as $callback ) {
+				$function = is_array( $callback ) && isset( $callback['function'] ) ? $callback['function'] : $callback;
+				if ( self::is_managed_footer_callback( $function, $class ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether a callback is the site-management plugin's admin_footer_text method.
+	 *
+	 * @param mixed  $function Callback as stored by WP_Hook.
+	 * @param string $class    Lower-cased class name to match.
+	 * @return bool
+	 */
+	private static function is_managed_footer_callback( $function, $class ) {
+		if ( is_array( $function ) && 2 === count( $function ) ) {
+			$owner  = $function[0];
+			$method = $function[1];
+		} elseif ( is_string( $function ) && false !== strpos( $function, '::' ) ) {
+			list( $owner, $method ) = explode( '::', $function, 2 );
+		} else {
+			return false;
+		}
+		if ( ! is_string( $method ) || 'admin_footer_text' !== $method ) {
+			return false;
+		}
+		if ( is_object( $owner ) ) {
+			$owner = get_class( $owner );
+		}
+
+		return is_string( $owner ) && strtolower( ltrim( $owner, '\\' ) ) === $class;
+	}
+
+	/**
+	 * Whether the stored branding setting of the site-management plugin
+	 * says it prints a dashboard footer (same conditions as its branding_init()).
+	 *
+	 * @return bool
+	 */
+	private static function managed_footer_setting_on() {
+		$opts = get_option( 'main' . 'wp_child_branding_settings' );
+		if ( ! is_array( $opts ) ) {
+			return false;
+		}
+
+		$disconnected = isset( $opts['branding_disconnected'] ) ? $opts['branding_disconnected'] : '';
+		$preserved    = ! empty( $opts['preserve_branding'] );
+		if ( 'yes' === $disconnected && ! $preserved ) {
+			return false;
+		}
+		if ( ! isset( $opts['branding_ext_enabled'] ) || 'Y' !== $opts['branding_ext_enabled'] ) {
+			return false;
+		}
+		if ( isset( $opts['disable_wp_branding'] ) && 'Y' === $opts['disable_wp_branding'] ) {
+			return false;
+		}
+
+		$extra = isset( $opts['extra_settings'] ) && is_array( $opts['extra_settings'] ) ? $opts['extra_settings'] : array();
+
+		return isset( $extra['dashboard_footer'] ) && ! empty( $extra['dashboard_footer'] );
 	}
 
 	/**

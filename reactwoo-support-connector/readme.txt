@@ -12,6 +12,9 @@ Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from
 = 0.8.0 =
 * New: read-only diagnostics for ReactWoo support (signed, like the site profile). It reports configuration and health facts so ReactWoo can spot common problems without logging in: HTTPS, errors shown to visitors, a debug log in a public folder, the file editor, late scheduled tasks, an old PHP version and search-engine visibility, plus versions, memory limit and the number of active plugins. No passwords, keys, personal data, file contents or plugin names are sent, and nothing on the site is changed.
 
+= 0.7.1 =
+* Fix: on a website where the admin footer already shows "Managed by ReactWoo", the connector no longer adds the same line a second time. The footer shows it once.
+
 = 0.7.0 =
 * New: ReactWoo branding on connected websites. The login page shows the ReactWoo logo, linked to ReactWoo and labelled "Maintained by ReactWoo" for screen readers, and the admin footer says "Managed by ReactWoo". The public website is not changed. This replaces the White Label extension's branding.
 * The branding comes from a profile, so an agency's own name, link, logo, colour and footer can replace ReactWoo's later. Unsafe values in a profile are ignored.

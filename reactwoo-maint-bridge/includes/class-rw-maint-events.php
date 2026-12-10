@@ -29,7 +29,7 @@ class RW_Maint_Events {
 
 	public static function register() {
 		add_action( 'rw_maint_read_model_changed', array( __CLASS__, 'on_change' ), 10, 3 );
-		add_action( RW_Maint_Read_Model::HOOK, array( __CLASS__, 'flush' ), 20 );
+		add_action( RW_Maint_Read_Model::HOOK, array( __CLASS__, 'run_flush' ), 20 );
 	}
 
 	/**
@@ -146,6 +146,15 @@ class RW_Maint_Events {
 	 *
 	 * @return int Delivered.
 	 */
+	/**
+	 * Cron entry point (actions return nothing).
+	 *
+	 * @return void
+	 */
+	public static function run_flush() {
+		self::flush();
+	}
+
 	public static function flush() {
 		$box = get_option( self::OUTBOX, array() );
 		if ( ! is_array( $box ) || array() === $box ) {

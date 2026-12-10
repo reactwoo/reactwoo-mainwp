@@ -37,6 +37,9 @@ class RW_Connector_Loader {
 		}
 
 		add_action( 'init', array( __CLASS__, 'load_for_logged_in_user' ), 0 );
+		// The login page is public, so the full plugin does not load there.
+		// Only the branding class is read, to style the login logo.
+		add_action( 'login_init', array( __CLASS__, 'load_login_branding' ), 0 );
 		foreach ( self::LAZY_HOOKS as $hook ) {
 			add_action( $hook, array( __CLASS__, 'load' ), 0 );
 		}
@@ -59,6 +62,19 @@ class RW_Connector_Loader {
 		if ( function_exists( 'is_user_logged_in' ) && is_user_logged_in() ) {
 			self::load();
 		}
+	}
+
+	/**
+	 * wp-login.php: only the login branding.
+	 *
+	 * @return void
+	 */
+	public static function load_login_branding() {
+		if ( self::$loaded ) {
+			return;
+		}
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-branding.php';
+		RW_Connector_Branding::register_login();
 	}
 
 	/**

@@ -21,7 +21,17 @@ class RW_Site_Reconcile {
 	const OPTION_PREFIX = 'rw_site_reconcile_';
 
 	public static function register() {
-		add_action( 'rw_site_profile_refreshed', array( __CLASS__, 'run' ), 10, 1 );
+		add_action( 'rw_site_profile_refreshed', array( __CLASS__, 'on_refresh' ), 10, 1 );
+	}
+
+	/**
+	 * Action entry point (actions return nothing).
+	 *
+	 * @param int $site_id Portal site.
+	 * @return void
+	 */
+	public static function on_refresh( $site_id ) {
+		self::run( $site_id );
 	}
 
 	/**

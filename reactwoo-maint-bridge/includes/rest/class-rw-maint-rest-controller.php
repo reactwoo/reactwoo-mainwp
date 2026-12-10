@@ -586,9 +586,12 @@ class RW_Maint_Rest_Controller {
 			return new WP_Error( 'rw_maint_not_found', 'Site not found.', array( 'status' => 404 ) );
 		}
 
-		return rest_ensure_response(
-			RW_Maint_Site_Snapshot::build( $site, RW_Maint_MainWP_Status::collect( $site ) )
-		);
+		$snapshot = RW_Maint_Site_Snapshot::build( $site, RW_Maint_MainWP_Status::collect( $site ) );
+		// The polled read model (P2-07): freshness and source times, so the
+		// portal never shows a site as healthy on old data.
+		$snapshot['read_model'] = class_exists( 'RW_Maint_Read_Model' ) ? RW_Maint_Read_Model::get( (int) $portal_site_id ) : null;
+
+		return rest_ensure_response( $snapshot );
 	}
 
 	public static function reconnect( WP_REST_Request $request ) {

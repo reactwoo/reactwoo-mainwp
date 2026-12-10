@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/read-model/v1",
+  "title": "maint.read-model/v1",
+  "x-status": "draft",
+  "description": "The hub's polled summary of one site's maintenance data (P2-07), returned as read_model in the signed site status answer. Read-only. When MainWP has not synced recently, freshness is stale or unknown and health fields are null: a consumer must never present null as healthy.",
+  "type": "object",
+  "required": ["schema", "portal_site_id", "freshness", "source_synced_at", "fetched_at", "versions", "updates", "uptime", "backups", "security", "hash"],
+  "properties": {
+    "schema": { "const": "maint.read-model/v1" },
+    "portal_site_id": { "type": "integer", "minimum": 0 },
+    "freshness": { "enum": ["fresh", "stale", "unknown"], "description": "fresh: MainWP synced within 6 hours; stale: within 2 days; unknown: older, or no record." },
+    "source_synced_at": { "type": ["string", "null"], "format": "date-time" },
+    "fetched_at": { "type": "string", "format": "date-time" },
+    "versions": {
+      "type": "object",
+      "required": ["wordpress", "php", "child"],
+      "properties": {
+        "wordpress": { "type": ["string", "null"] },
+        "php": { "type": ["string", "null"] },
+        "child": { "type": ["string", "null"] }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "description": "Only set when freshness is fresh.",
+      "required": ["core", "plugins", "themes"],
+      "properties": {
+        "core": { "type": ["boolean", "null"] },
+        "plugins": { "type": ["integer", "null"], "minimum": 0 },
+        "themes": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "uptime": {
+      "type": "object",
+      "required": ["monitored", "status", "checked_at"],
+      "properties": {
+        "monitored": { "type": "boolean" },
+        "status": { "enum": ["up", "down", null], "description": "An up result older than 6 hours is null." },
+        "checked_at": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "backups": {
+      "type": "object",
+      "required": ["last_at", "last_status", "overdue"],
+      "properties": {
+        "last_at": { "type": ["string", "null"], "format": "date-time" },
+        "last_status": { "type": ["string", "null"] },
+        "overdue": { "type": ["boolean", "null"], "description": "True when the last backup is over 8 days old; null when there is no record." }
+      }
+    },
+    "security": {
+      "type": "object",
+      "required": ["issues"],
+      "properties": { "issues": { "type": ["integer", "null"], "minimum": 0 } }
+    },
+    "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Changes when anything but fetched_at changes." }
+  }
+}

@@ -3576,8 +3576,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.3.18',
-	false !== strpos( $bridge_php, 'Version: 0.3.18' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.3.18' )" )
+	'bridge version is 0.4.0',
+	false !== strpos( $bridge_php, 'Version: 0.4.0' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.4.0' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4108,6 +4108,7 @@ require __DIR__ . '/connector-support-page.php';
 require __DIR__ . '/connector-branding.php';
 require __DIR__ . '/connector-diagnostics.php';
 require __DIR__ . '/branding-delivery-connector.php';
+require __DIR__ . '/read-model.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

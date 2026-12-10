@@ -214,7 +214,7 @@ class RW_Agency_Branding {
 			return new WP_Error( 'rw_logo_size', 'The logo must be smaller than 300 KB.' );
 		}
 		$info = function_exists( 'getimagesize' ) ? @getimagesize( $tmp ) : false; // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- a non-image is answered below.
-		if ( ! is_array( $info ) || ! isset( $info['mime'] ) || ! in_array( $info['mime'], self::LOGO_TYPES, true ) ) {
+		if ( ! is_array( $info ) || ! in_array( $info['mime'], self::LOGO_TYPES, true ) ) {
 			return new WP_Error( 'rw_logo_type', 'The logo must be a PNG, JPEG or WebP image.' );
 		}
 		if ( (int) $info[0] < 64 || (int) $info[1] < 16 ) {

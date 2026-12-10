@@ -52,7 +52,7 @@ class RW_Site_Diagnostics {
 	}
 
 	/**
-	 * @param object $site Managed site.
+	 * @param mixed $site Managed site row (object).
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function fetch( $site ) {

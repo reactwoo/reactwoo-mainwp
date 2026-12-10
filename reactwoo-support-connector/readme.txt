@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.6.0
+Stable tag: 0.9.0
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,21 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.9.0 =
+* New: agency branding. When an agency sets its own branding in its ReactWoo account, ReactWoo sends it to this website (signed with the connection key): the name, website link, login logo, colour, footer line and the name shown on the Get support page. Only safe values are kept (https links and images, plain text, #RRGGBB colours); anything else falls back to ReactWoo's. Clearing it restores ReactWoo's branding. A copy of the website at another address doesn't accept changes.
+
+= 0.8.0 =
+* New: read-only diagnostics for ReactWoo support (signed, like the site profile). It reports configuration and health facts so ReactWoo can spot common problems without logging in: HTTPS, errors shown to visitors, a debug log in a public folder, the file editor, late scheduled tasks, an old PHP version and search-engine visibility, plus versions, memory limit and the number of active plugins. No passwords, keys, personal data, file contents or plugin names are sent, and nothing on the site is changed.
+
+= 0.7.1 =
+* Fix: on a website where the admin footer already shows "Managed by ReactWoo", the connector no longer adds the same line a second time. The footer shows it once.
+
+= 0.7.0 =
+* New: ReactWoo branding on connected websites. The login page shows the ReactWoo logo, linked to ReactWoo and labelled "Maintained by ReactWoo" for screen readers, and the admin footer says "Managed by ReactWoo". The public website is not changed. This replaces the White Label extension's branding.
+* The branding comes from a profile, so an agency's own name, link, logo, colour and footer can replace ReactWoo's later. Unsafe values in a profile are ignored.
+* The login page loads only the small branding file, not the whole plugin.
+* The ReactWoo Connect page (Tools) explains the branding. To turn it off, add define( 'RW_CONNECTOR_BRANDING', false ); to wp-config.php.
 
 = 0.6.0 =
 * New: a Get support page in the admin menu (administrators only). Choose what you need, describe it, optionally add the page address, and send it to ReactWoo. You get a reference straight away and we reply by email.

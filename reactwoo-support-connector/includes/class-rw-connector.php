@@ -35,6 +35,7 @@ class RW_Connector {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-rotation.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-origin.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-profile.php';
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-diagnostics.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-signing.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-mainwp-child-adapter.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-component-installer.php';
@@ -55,6 +56,7 @@ class RW_Connector {
 		RW_Connector_Snapshot::register_routes();
 		RW_Connector_Rotation::register_routes();
 		RW_Connector_Profile::register_routes();
+		RW_Connector_Diagnostics::register_routes();
 
 		register_rest_route(
 			'reactwoo-connector/v1',

@@ -146,6 +146,12 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 		</div>
 	</section>
 
+	<?php
+	if ( class_exists( 'RW_Agency_Branding' ) ) {
+		RW_Agency_Branding::render_panel( (int) get_current_user_id() );
+	}
+	?>
+
 	<?php if ( ! empty( $rw_view['others'] ) && is_array( $rw_view['others'] ) ) : ?>
 		<section class="rw-maint-others" aria-labelledby="rw-maint-others-title">
 			<h2 id="rw-maint-others-title">Other subscriptions</h2>

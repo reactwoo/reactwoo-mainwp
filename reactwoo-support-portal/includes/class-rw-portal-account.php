@@ -1808,7 +1808,30 @@ class RW_Portal_Account {
 			case 'request_support':
 				self::handle_request_support( $user_id );
 				break;
+			case 'save_branding':
+			case 'reset_branding':
+				self::handle_branding( $user_id, 'reset_branding' === $action );
+				break;
 		}
+	}
+
+	/**
+	 * My Account → Your branding (agencies only).
+	 *
+	 * @param int  $user_id Customer (nonce and token already checked).
+	 * @param bool $reset   Back to ReactWoo's branding.
+	 * @return void
+	 */
+	private static function handle_branding( $user_id, $reset ) {
+		if ( ! class_exists( 'RW_Agency_Branding' ) ) {
+			return;
+		}
+		// phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- nonce checked in handle_actions(); RW_Agency_Branding::validate() sanitises every field and store_logo() checks the file.
+		$post = wp_unslash( $_POST );
+		$file = isset( $_FILES['rw_brand_logo'] ) && is_array( $_FILES['rw_brand_logo'] ) ? $_FILES['rw_brand_logo'] : array();
+		// phpcs:enable
+		$result = RW_Agency_Branding::save_from_account( $user_id, is_array( $post ) ? $post : array(), $file, $reset );
+		self::add_notice( $result['message'], $result['ok'] ? 'success' : 'error' );
 	}
 
 	/**

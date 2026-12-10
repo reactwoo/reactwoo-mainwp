@@ -444,6 +444,9 @@ class RW_Rest_Controller {
 		if ( class_exists( 'RW_Site_Profile' ) ) {
 			RW_Site_Profile::maybe_schedule( $site_id );
 		}
+		if ( class_exists( 'RW_Agency_Branding' ) ) {
+			RW_Agency_Branding::maybe_schedule( RW_Sites::get_site( $site_id ) );
+		}
 
 		RW_Audit::log(
 			'site_heartbeat',

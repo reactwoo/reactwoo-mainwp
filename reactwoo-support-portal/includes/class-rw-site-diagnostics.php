@@ -56,14 +56,15 @@ class RW_Site_Diagnostics {
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function fetch( $site ) {
-		$secret = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( (int) $site->id ) : '';
+		$site_id = (int) $site->id;
+		$secret  = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( $site_id ) : '';
 		if ( empty( $site->site_url ) || empty( $secret ) ) {
 			return new WP_Error( 'rw_diagnostics_unavailable', 'Site or connection key missing.', array( 'status' => 409 ) );
 		}
 
 		$result = new WP_Error( 'rw_connector_unreachable', 'The website could not be reached.', array( 'status' => 502 ) );
 		foreach ( RW_WordPress_Client::connector_rest_roots( (string) $site->site_url ) as $root ) {
-			$result = RW_WordPress_Client::signed_connector_request( $root, self::ROUTE, 'GET', '', (int) $site->id, (string) $secret, 20 );
+			$result = RW_WordPress_Client::signed_connector_request( $root, self::ROUTE, 'GET', '', $site_id, (string) $secret, 20 );
 			if ( ! is_wp_error( $result ) ) {
 				break;
 			}
@@ -80,7 +81,7 @@ class RW_Site_Diagnostics {
 			return new WP_Error( $result->get_error_code(), 'The website could not be reached.', array( 'status' => 502 ) );
 		}
 
-		$clean = self::sanitize( is_array( $result ) ? $result : array(), (int) $site->id );
+		$clean = self::sanitize( is_array( $result ) ? $result : array(), $site_id );
 
 		return null === $clean ? new WP_Error( 'rw_diagnostics_invalid', 'The website answered with unexpected diagnostics.', array( 'status' => 502 ) ) : $clean;
 	}

@@ -32,7 +32,7 @@ class RW_Agency_Branding {
 	const LOGO_TYPES   = array( 'image/png', 'image/jpeg', 'image/webp' );
 
 	public static function register() {
-		add_action( self::HOOK, array( __CLASS__, 'push_to_site' ), 10, 1 );
+		add_action( self::HOOK, array( __CLASS__, 'run_push' ), 10, 1 );
 		add_action( 'show_user_profile', array( __CLASS__, 'render_user_field' ) );
 		add_action( 'edit_user_profile', array( __CLASS__, 'render_user_field' ) );
 		add_action( 'personal_options_update', array( __CLASS__, 'save_user_field' ) );
@@ -260,10 +260,11 @@ class RW_Agency_Branding {
 		$counts = array( 'delivered' => 0, 'failed' => 0 );
 		$sites  = class_exists( 'RW_Sites' ) ? RW_Sites::get_sites_by_user( (int) $user_id ) : array();
 		foreach ( (array) $sites as $site ) {
-			if ( ! is_object( $site ) || ! isset( $site->status ) || 'connected' !== (string) $site->status ) {
+			$row = is_object( $site ) ? get_object_vars( $site ) : array();
+			if ( ! isset( $row['status'], $row['id'] ) || 'connected' !== (string) $row['status'] ) {
 				continue;
 			}
-			if ( true === self::push_to_site( (int) $site->id ) ) {
+			if ( true === self::push_to_site( (int) $row['id'] ) ) {
 				++$counts['delivered'];
 			} else {
 				++$counts['failed'];
@@ -274,6 +275,16 @@ class RW_Agency_Branding {
 	}
 
 	/**
+	 * Cron entry point (actions return nothing).
+	 *
+	 * @param int $site_id Portal site.
+	 * @return void
+	 */
+	public static function run_push( $site_id ) {
+		self::push_to_site( $site_id );
+	}
+
+	/**
 	 * Send the owner's profile (or the empty default) to one site.
 	 *
 	 * @param int $site_id Portal site.
@@ -281,15 +292,18 @@ class RW_Agency_Branding {
 	 */
 	public static function push_to_site( $site_id ) {
 		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( (int) $site_id ) : null;
-		if ( ! $site || 'connected' !== (string) $site->status || empty( $site->site_url ) ) {
+		$row  = is_object( $site ) ? get_object_vars( $site ) : array();
+		if ( ! isset( $row['status'], $row['id'], $row['user_id'] ) || 'connected' !== (string) $row['status'] || empty( $row['site_url'] ) ) {
 			return new WP_Error( 'rw_branding_site', 'Site not connected.' );
 		}
-		$secret = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( (int) $site->id ) : '';
+		$id     = (int) $row['id'];
+		$url    = (string) $row['site_url'];
+		$secret = class_exists( 'RW_Tokens' ) ? RW_Tokens::get_site_secret( $id ) : '';
 		if ( empty( $secret ) ) {
 			return new WP_Error( 'rw_branding_key', 'No connection key.' );
 		}
 
-		$profile = self::profile_for( (int) $site->user_id );
+		$profile = self::profile_for( (int) $row['user_id'] );
 		$body    = (string) wp_json_encode(
 			array(
 				'schema'  => self::SCHEMA,
@@ -298,8 +312,8 @@ class RW_Agency_Branding {
 		);
 		$result  = new WP_Error( 'rw_connector_unreachable', 'The website could not be reached.' );
 		$send    = apply_filters( 'rw_agency_branding_send', array( 'RW_WordPress_Client', 'signed_connector_request' ) );
-		foreach ( RW_WordPress_Client::connector_rest_roots( (string) $site->site_url ) as $root ) {
-			$result = call_user_func( $send, $root, self::ROUTE, 'POST', $body, (int) $site->id, (string) $secret, 20 );
+		foreach ( RW_WordPress_Client::connector_rest_roots( $url ) as $root ) {
+			$result = call_user_func( $send, $root, self::ROUTE, 'POST', $body, $id, (string) $secret, 20 );
 			if ( ! is_wp_error( $result ) ) {
 				break;
 			}
@@ -307,7 +321,7 @@ class RW_Agency_Branding {
 
 		$ok = ! is_wp_error( $result ) && is_array( $result ) && isset( $result['schema'] ) && self::SCHEMA === $result['schema'];
 		if ( $ok ) {
-			update_option( self::SENT_PREFIX . (int) $site->id, self::hash( $profile ), false );
+			update_option( self::SENT_PREFIX . $id, self::hash( $profile ), false );
 			return true;
 		}
 
@@ -317,23 +331,25 @@ class RW_Agency_Branding {
 	/**
 	 * After a heartbeat: send again if what the site has is not current.
 	 *
-	 * @param object $site Portal site.
+	 * @param mixed $site Portal site row (object).
 	 * @return bool Whether a push was queued.
 	 */
 	public static function maybe_schedule( $site ) {
-		if ( ! is_object( $site ) || empty( $site->id ) || empty( $site->user_id ) ) {
+		$row = is_object( $site ) ? get_object_vars( $site ) : array();
+		if ( empty( $row['id'] ) || empty( $row['user_id'] ) ) {
 			return false;
 		}
-		$want = self::hash( self::profile_for( (int) $site->user_id ) );
-		$sent = get_option( self::SENT_PREFIX . (int) $site->id, '' );
+		$id   = (int) $row['id'];
+		$want = self::hash( self::profile_for( (int) $row['user_id'] ) );
+		$sent = get_option( self::SENT_PREFIX . $id, '' );
 		// Never sent and nothing custom: the site already shows the default.
 		if ( '' === $sent && self::hash( array() ) === $want ) {
 			return false;
 		}
-		if ( $sent === $want || ! function_exists( 'wp_schedule_single_event' ) || wp_next_scheduled( self::HOOK, array( (int) $site->id ) ) ) {
+		if ( $sent === $want || ! function_exists( 'wp_schedule_single_event' ) || wp_next_scheduled( self::HOOK, array( $id ) ) ) {
 			return false;
 		}
-		wp_schedule_single_event( time() + 30, self::HOOK, array( (int) $site->id ) );
+		wp_schedule_single_event( time() + 30, self::HOOK, array( $id ) );
 
 		return true;
 	}

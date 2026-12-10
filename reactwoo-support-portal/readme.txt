@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.28
+Stable tag: 0.5.29
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.29 =
+* Reconciliation (ReactWoo Connect P2-08). After each site profile refresh, the portal compares what the site reports (WordPress, PHP and maintenance-child versions, child active) with the maintenance hub's read model. A difference must show on two checks in a row before it is recorded as reconcile_mismatch in the audit log; reconcile_cleared is logged when it goes away. Versions are compared only when the hub's data is fresh. Nothing is changed on either side.
 
 = 0.5.28 =
 * Support requests (ReactWoo Connect P2-04). My Account → Maintenance now has a Request support form (what you need, details, optional page address) that files the request in ReactWoo Flow and shows a reference. Email stays as a fallback link.

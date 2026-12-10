@@ -29,6 +29,7 @@ final class RW_Portal {
 		RW_Portal_Dashboard::register();
 		RW_Portal_Sites_Admin::register();
 		RW_Site_Profile::register();
+		RW_Site_Reconcile::register();
 		RW_Support_Site_Admin::register();
 		RW_Connection_Orchestrator::register();
 		RW_Maintenance_Emails::register();
@@ -72,6 +73,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-secrets.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-origin.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-profile.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-site-reconcile.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-entitlement.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';

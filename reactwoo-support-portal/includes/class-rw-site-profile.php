@@ -123,6 +123,13 @@ class RW_Site_Profile {
 		);
 		update_option( self::option( $site_id ), $record, false );
 
+		/**
+		 * Fires after a fresh profile is stored (P2-08 reconciles it).
+		 *
+		 * @param int $site_id Portal site.
+		 */
+		do_action( 'rw_site_profile_refreshed', (int) $site_id );
+
 		return $record;
 	}
 

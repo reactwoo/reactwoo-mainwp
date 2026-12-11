@@ -49,6 +49,6 @@ $ob_rm  = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/inclu
 $ob_db  = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-db.php' );
 $ob_brg = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-bridge.php' );
 rw_test( 'P3-02 every read-model refresh is announced for recording', false !== strpos( $ob_rm, "do_action( 'rw_maint_read_model_refreshed', \$site, \$summary, \$now );" ) );
-rw_test( 'P3-02 observations and rollups have their own tables (DB 1.5)', false !== strpos( $ob_db, "const DB_VERSION = '1.5';" ) && false !== strpos( $ob_db, 'dbDelta( $obs_sql );' ) && false !== strpos( $ob_db, 'dbDelta( $roll_sql );' ) && false !== strpos( $ob_db, 'PRIMARY KEY  (portal_site_id, kind, hour_start)' ) );
+rw_test( 'P3-02 observations and rollups have their own tables (DB 1.5+)', 1 === preg_match( "/const DB_VERSION = '1\\.[5-9]';/", $ob_db ) && false !== strpos( $ob_db, 'dbDelta( $obs_sql );' ) && false !== strpos( $ob_db, 'dbDelta( $roll_sql );' ) && false !== strpos( $ob_db, 'PRIMARY KEY  (portal_site_id, kind, hour_start)' ) );
 rw_test( 'P3-02 the bridge registers observations', false !== strpos( $ob_brg, 'RW_Maint_Observations::register();' ) );
 rw_test( 'P3-02 retention is 35 days raw and about 13 months of rollups', 35 === RW_Maint_Observations::RAW_DAYS && 400 === RW_Maint_Observations::ROLLUP_DAYS );

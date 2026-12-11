@@ -153,10 +153,10 @@ class RW_Maint_Observations {
 	 */
 	public static function backup_state( $status ) {
 		$status = is_string( $status ) ? strtolower( $status ) : '';
-		if ( in_array( $status, array( 'success', 'ok', 'completed', 'complete' ), true ) ) {
+		if ( in_array( $status, array( 'success', 'succeeded', 'ok', 'completed', 'complete', 'done' ), true ) ) {
 			return 'ok';
 		}
-		if ( in_array( $status, array( 'failed', 'failure', 'error' ), true ) ) {
+		if ( in_array( $status, array( 'failed', 'failure', 'error', 'errored', 'cancelled', 'canceled' ), true ) ) {
 			return 'failed';
 		}
 
@@ -189,7 +189,7 @@ class RW_Maint_Observations {
 
 		$backups = isset( $summary['backups'] ) && is_array( $summary['backups'] ) ? $summary['backups'] : array();
 		$last_at = isset( $backups['last_at'] ) && is_string( $backups['last_at'] ) ? strtotime( $backups['last_at'] ) : false;
-		if ( false !== $last_at && (int) $last_at !== self::last_observed_at( $site_id, 'backup' ) ) {
+		if ( false !== $last_at && (int) $last_at !== self::latest_observed_at( $site_id, 'backup', 'mainwp_backup' ) ) {
 			self::record( $site_id, 'backup', self::backup_state( isset( $backups['last_status'] ) ? $backups['last_status'] : null ), 'mainwp_backup', (int) $last_at, $now );
 		}
 	}
@@ -202,9 +202,10 @@ class RW_Maint_Observations {
 	 * @param int|null $observed_at Source time.
 	 * @param int      $now         Recorded time.
 	 * @param string   $detail      Short detail.
+	 * @param float|null $value     Number (score, days left), if any.
 	 * @return void
 	 */
-	public static function record( $site_id, $kind, $state, $source, $observed_at, $now, $detail = '' ) {
+	public static function record( $site_id, $kind, $state, $source, $observed_at, $now, $detail = '', $value = null ) {
 		global $wpdb;
 		$table = RW_Maint_DB::table( 'observations' );
 		if ( ! RW_Maint_DB::table_exists( $table ) ) {
@@ -218,22 +219,43 @@ class RW_Maint_Observations {
 				'state'          => substr( (string) $state, 0, 16 ),
 				'source'         => substr( (string) $source, 0, 32 ),
 				'detail'         => substr( (string) $detail, 0, 191 ),
+				'value_num'      => null !== $value ? round( (float) $value, 2 ) : null,
 				'observed_at'    => null !== $observed_at ? gmdate( 'Y-m-d H:i:s', (int) $observed_at ) : null,
 				'recorded_at'    => gmdate( 'Y-m-d H:i:s', (int) $now ),
 			),
-			array( '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
+			array( '%d', '%s', '%s', '%s', '%s', '%f', '%s', '%s' )
 		);
 	}
 
 	/**
 	 * @param int    $site_id Portal site.
 	 * @param string $kind    Kind.
-	 * @return int|null Unix time of the latest observed_at.
+	 * @param string $source  Source.
+	 * @return int|null Unix time of the latest observed_at for that kind and source.
 	 */
-	private static function last_observed_at( $site_id, $kind ) {
+	public static function latest_observed_at( $site_id, $kind, $source ) {
 		global $wpdb;
 		$table = RW_Maint_DB::table( 'observations' );
-		$value = $wpdb->get_var( $wpdb->prepare( "SELECT observed_at FROM {$table} WHERE portal_site_id = %d AND kind = %s AND observed_at IS NOT NULL ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		if ( ! RW_Maint_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT observed_at FROM {$table} WHERE portal_site_id = %d AND kind = %s AND source = %s AND observed_at IS NOT NULL ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind, (string) $source ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+
+		return is_string( $value ) && '' !== $value ? (int) strtotime( $value . ' UTC' ) : null;
+	}
+
+	/**
+	 * @param int    $site_id Portal site.
+	 * @param string $kind    Kind.
+	 * @return int|null Unix time the kind was last recorded for the site.
+	 */
+	public static function latest_recorded_at( $site_id, $kind ) {
+		global $wpdb;
+		$table = RW_Maint_DB::table( 'observations' );
+		if ( ! RW_Maint_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$value = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(recorded_at) FROM {$table} WHERE portal_site_id = %d AND kind = %s", (int) $site_id, (string) $kind ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
 
 		return is_string( $value ) && '' !== $value ? (int) strtotime( $value . ' UTC' ) : null;
 	}
@@ -342,7 +364,7 @@ class RW_Maint_Observations {
 		if ( RW_Maint_DB::table_exists( $rollups ) ) {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT hour_start, up_s, down_s, unknown_s, unmonitored_s FROM {$rollups} WHERE portal_site_id = %d AND kind = 'uptime' AND hour_start >= %s AND hour_start < %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table().
+					"SELECT kind, hour_start, up_s, down_s, unknown_s, unmonitored_s FROM {$rollups} WHERE portal_site_id = %d AND kind IN ('uptime','uptime_mainwp') AND hour_start >= %s AND hour_start < %s ORDER BY kind ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table(); 'uptime' sorts first so MainWP's hourly stats override it.
 					(int) $site_id,
 					gmdate( 'Y-m-d H:i:s', (int) $from ),
 					gmdate( 'Y-m-d H:i:s', (int) $to )
@@ -350,7 +372,12 @@ class RW_Maint_Observations {
 				ARRAY_A
 			);
 			foreach ( (array) $rows as $r ) {
-				$hours[ (int) strtotime( $r['hour_start'] . ' UTC' ) ] = array(
+				$hour = (int) strtotime( $r['hour_start'] . ' UTC' );
+				// MainWP's own hourly stats (more checks per hour) win over our samples, unless they saw nothing.
+				if ( 'uptime_mainwp' === $r['kind'] && 0 === (int) $r['up_s'] + (int) $r['down_s'] && isset( $hours[ $hour ] ) ) {
+					continue;
+				}
+				$hours[ $hour ] = array(
 					'up'          => (int) $r['up_s'],
 					'down'        => (int) $r['down_s'],
 					'unknown'     => (int) $r['unknown_s'],

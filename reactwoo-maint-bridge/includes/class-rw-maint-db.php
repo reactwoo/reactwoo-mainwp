@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.5';
+	const DB_VERSION = '1.6';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -169,6 +169,7 @@ class RW_Maint_DB {
 			state VARCHAR(16) NOT NULL,
 			source VARCHAR(32) NOT NULL,
 			detail VARCHAR(191) NOT NULL DEFAULT '',
+			value_num DECIMAL(10,2) DEFAULT NULL,
 			observed_at DATETIME DEFAULT NULL,
 			recorded_at DATETIME NOT NULL,
 			PRIMARY KEY  (id),

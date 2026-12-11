@@ -17,6 +17,7 @@ parameters:
     scanFiles:
         - vendor/php-stubs/woocommerce-stubs/woocommerce-stubs.php
         - tools/static/stubs/reactwoo-flow.php
+        - tools/static/stubs/wp-cli.php
     dynamicConstantNames:
         - RW_CONNECTOR_REMOTE_DISABLED
         - RW_MAINT_REMOTE_ACTIONS_PAUSED

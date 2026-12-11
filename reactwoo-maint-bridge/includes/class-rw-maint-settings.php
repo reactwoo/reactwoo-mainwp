@@ -278,6 +278,11 @@ class RW_Maint_Settings {
 				submit_button();
 				?>
 			</form>
+			<?php
+			if ( class_exists( 'RW_Maint_Backup_Storage' ) ) {
+				RW_Maint_Backup_Storage::render_settings_box();
+			}
+			?>
 		</div>
 		<?php
 	}

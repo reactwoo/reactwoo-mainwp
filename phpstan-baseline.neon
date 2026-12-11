@@ -261,16 +261,6 @@ parameters:
 			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
 
 		-
-			message: "#^Call to static method error\\(\\) on an unknown class WP_CLI\\.$#"
-			count: 1
-			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
-
-		-
-			message: "#^Call to static method success\\(\\) on an unknown class WP_CLI\\.$#"
-			count: 1
-			path: reactwoo-support-portal/includes/class-rw-site-secrets.php
-
-		-
 			message: "#^Call to an undefined method object\\:\\:get_id\\(\\)\\.$#"
 			count: 2
 			path: reactwoo-support-portal/includes/class-rw-support-allowance.php

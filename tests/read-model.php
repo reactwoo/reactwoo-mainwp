@@ -63,7 +63,7 @@ $rm_code = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/incl
 preg_match_all( '/\$wpdb->(replace|delete|insert|update|query)\(/', $rm_code, $rm_m );
 rw_test( 'P2-07 the adapter never writes to MainWP (only its own table)', false === strpos( $rm_code, 'fetch_url_authed' ) && array( 'delete', 'replace' ) === array_values( array_unique( $rm_m[1] ) ) );
 $rm_db = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-db.php' );
-rw_test( 'P2-07 the read model has its own table (DB 1.4)', false !== strpos( $rm_db, "const DB_VERSION = '1.4';" ) && false !== strpos( $rm_db, 'dbDelta( $model_sql );' ) && false !== strpos( $rm_db, 'PRIMARY KEY  (portal_site_id)' ) );
+rw_test( 'P2-07 the read model has its own table (DB 1.4+)', 1 === preg_match( "/const DB_VERSION = '1\\.[4-9]';/", $rm_db ) && false !== strpos( $rm_db, 'dbDelta( $model_sql );' ) && false !== strpos( $rm_db, 'PRIMARY KEY  (portal_site_id)' ) );
 $rm_rest = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/rest/class-rw-maint-rest-controller.php' );
 rw_test( 'P2-07 the signed status answer includes the read model', false !== strpos( $rm_rest, "\$snapshot['read_model'] = class_exists( 'RW_Maint_Read_Model' ) ? RW_Maint_Read_Model::get( (int) \$portal_site_id ) : null;" ) );
 $rm_br = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-bridge.php' );

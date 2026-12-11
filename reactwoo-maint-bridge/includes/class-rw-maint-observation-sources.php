@@ -151,7 +151,7 @@ class RW_Maint_Observation_Sources {
 	public static function rdap_candidates( $host ) {
 		$host   = strtolower( trim( (string) $host, ". \t" ) );
 		$host   = preg_replace( '/^www\./', '', $host );
-		$labels = array_values( array_filter( explode( '.', (string) $host ), 'strlen' ) );
+		$labels = array_values( array_filter( explode( '.', (string) $host ), static function ( $label ) { return '' !== $label; } ) );
 		if ( count( $labels ) < 2 || 1 === preg_match( '/^[0-9.]+$/', (string) $host ) ) {
 			return array();
 		}

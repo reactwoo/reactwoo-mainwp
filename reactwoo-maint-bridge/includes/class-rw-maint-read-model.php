@@ -115,6 +115,15 @@ class RW_Maint_Read_Model {
 
 		self::store( $site, $summary, $now );
 
+		/**
+		 * Fires after every refresh (P3-02 records an observation from it).
+		 *
+		 * @param object              $site    Bridge site row.
+		 * @param array<string,mixed> $summary Summary.
+		 * @param int                 $now     Time.
+		 */
+		do_action( 'rw_maint_read_model_refreshed', $site, $summary, $now );
+
 		if ( null === $previous || $previous['hash'] !== $summary['hash'] ) {
 			/**
 			 * Fires when a site's read model changes (P2-10 turns these into incidents).

@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.4';
+	const DB_VERSION = '1.5';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -69,6 +69,8 @@ class RW_Maint_DB {
 		$idem_table  = self::table( 'idempotency' );
 		$jobs_table  = self::table( 'connect_jobs' );
 		$model_table = self::table( 'read_model' );
+		$obs_table   = self::table( 'observations' );
+		$roll_table  = self::table( 'rollups' );
 
 		$sites_sql = "CREATE TABLE {$sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -160,11 +162,39 @@ class RW_Maint_DB {
 			KEY freshness (freshness)
 		) {$charset_collate};";
 
+		$obs_sql = "CREATE TABLE {$obs_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			portal_site_id BIGINT(20) UNSIGNED NOT NULL,
+			kind VARCHAR(20) NOT NULL,
+			state VARCHAR(16) NOT NULL,
+			source VARCHAR(32) NOT NULL,
+			detail VARCHAR(191) NOT NULL DEFAULT '',
+			observed_at DATETIME DEFAULT NULL,
+			recorded_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			KEY site_kind_time (portal_site_id, kind, recorded_at),
+			KEY recorded_at (recorded_at)
+		) {$charset_collate};";
+
+		$roll_sql = "CREATE TABLE {$roll_table} (
+			portal_site_id BIGINT(20) UNSIGNED NOT NULL,
+			kind VARCHAR(20) NOT NULL,
+			hour_start DATETIME NOT NULL,
+			up_s INT UNSIGNED NOT NULL DEFAULT 0,
+			down_s INT UNSIGNED NOT NULL DEFAULT 0,
+			unknown_s INT UNSIGNED NOT NULL DEFAULT 0,
+			unmonitored_s INT UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY  (portal_site_id, kind, hour_start),
+			KEY hour_start (hour_start)
+		) {$charset_collate};";
+
 		dbDelta( $sites_sql );
 		dbDelta( $audit_sql );
 		dbDelta( $idem_sql );
 		dbDelta( $jobs_sql );
 		dbDelta( $model_sql );
+		dbDelta( $obs_sql );
+		dbDelta( $roll_sql );
 
 		update_option( 'rw_maint_db_version', self::DB_VERSION );
 	}

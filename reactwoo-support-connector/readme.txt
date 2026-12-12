@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.9.0
+Stable tag: 0.10.0
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.10.0 =
+* Offsite backups (ReactWoo Connect P3-05): ReactWoo's hub can give this site its client's Cloudflare R2 bucket and a key limited to that bucket (signed connect.backup-destination/v1). The key is stored encrypted and handed to UpdraftPlus only at run time as an extra S3-Compatible destination; it is never saved in UpdraftPlus's own settings, and the site's own destinations are left alone. Only Cloudflare R2 endpoints and ReactWoo bucket names are accepted.
 
 = 0.9.0 =
 * New: agency branding. When an agency sets its own branding in its ReactWoo account, ReactWoo sends it to this website (signed with the connection key): the name, website link, login logo, colour, footer line and the name shown on the Get support page. Only safe values are kept (https links and images, plain text, #RRGGBB colours); anything else falls back to ReactWoo's. Clearing it restores ReactWoo's branding. A copy of the website at another address doesn't accept changes.

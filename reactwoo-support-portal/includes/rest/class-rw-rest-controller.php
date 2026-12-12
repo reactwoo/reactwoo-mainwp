@@ -76,6 +76,16 @@ class RW_Rest_Controller {
 
 		register_rest_route(
 			'reactwoo/v1',
+			'/hub/sites/(?P<id>\d+)/backup-destination',
+			array(
+				'methods'             => 'POST',
+				'callback'            => array( 'RW_Site_Backup_Destination', 'handle' ),
+				'permission_callback' => array( 'RW_Security', 'verify_hub_request' ),
+			)
+		);
+
+		register_rest_route(
+			'reactwoo/v1',
 			'/hub/sites/(?P<id>\d+)/diagnostics',
 			array(
 				'methods'             => 'GET',

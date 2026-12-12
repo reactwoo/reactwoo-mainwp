@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.33
+Stable tag: 0.5.34
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.34 =
+* Offsite backups (ReactWoo Connect P3-05): relays a client's backup destination from the hub to their site over the signed site channel (POST /hub/sites/{id}/backup-destination). Nothing is stored here; the audit log records the bucket, never the key.
 
 = 0.5.33 =
 * Email fallback, portal side (ReactWoo Connect P2-06). With ReactWoo Flow 0.8.0, a support email from a customer's address is filed against their connected website (when they have one, or the email names it). Flow still holds the request until the account holder confirms it or an operator verifies the sender.

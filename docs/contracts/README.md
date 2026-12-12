@@ -17,6 +17,7 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `support-receipt.v1` | support receipt | stable | portal → connector / My Account (P2-04) |
 | `diagnostics.v1` | read-only diagnostics | stable | connector → portal → hub, for diagnostics.read (P2-09) |
 | `branding.v1` | agency branding | stable | portal → connector (P2-13) |
+| `backup-destination.v1` | offsite backup destination | draft | hub → portal → connector (P3-05) |
 | `read-model.v1` | maintenance read model | stable | hub → portal, in the signed site status (P2-07) |
 | `event.v1` | maintenance event | stable | hub → portal → Flow incident (P2-10) |
 

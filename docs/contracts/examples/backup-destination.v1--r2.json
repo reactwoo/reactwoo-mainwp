@@ -1,0 +1,11 @@
+{
+  "schema": "connect.backup-destination/v1",
+  "destination": {
+    "type": "r2",
+    "endpoint": "0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+    "bucket": "rw-backup-stg-c42",
+    "folder": "example.com",
+    "access_key_id": "00000000000000000000000000000000",
+    "secret_access_key": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

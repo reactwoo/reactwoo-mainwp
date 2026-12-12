@@ -287,6 +287,61 @@ class RW_Maint_Backup_Storage {
 		return true;
 	}
 
+	/**
+	 * Destination body for one site: the client's bucket, a folder per site.
+	 *
+	 * @param array<string,string> $record  Stored record.
+	 * @param string               $site_url Site URL.
+	 * @return array<string,string>
+	 */
+	public static function destination_for( array $record, $site_url ) {
+		$host   = strtolower( (string) wp_parse_url( (string) $site_url, PHP_URL_HOST ) );
+		$folder = trim( (string) preg_replace( '/[^a-z0-9.-]+/', '-', (string) preg_replace( '/^www\./', '', $host ) ), '-.' );
+
+		return array(
+			'type'              => 'r2',
+			'endpoint'          => (string) preg_replace( '#^https://#', '', (string) $record['endpoint'] ),
+			'bucket'            => (string) $record['bucket'],
+			'folder'            => '' === $folder ? 'site' : substr( $folder, 0, 120 ),
+			'access_key_id'     => (string) $record['access_key_id'],
+			'secret_access_key' => (string) $record['secret_access_key'],
+		);
+	}
+
+	/**
+	 * Send (or clear) the client's destination to each of their sites,
+	 * through the portal, which holds the site keys.
+	 *
+	 * @param int  $user_id Portal customer.
+	 * @param bool $clear   Remove the destination instead.
+	 * @return array<int,array{site:int,ok:bool,message:string}>|WP_Error
+	 */
+	public static function push( $user_id, $clear = false ) {
+		global $wpdb;
+		$record = self::stored( $user_id );
+		if ( null === $record && ! $clear ) {
+			return new WP_Error( 'rw_backup_none', 'This client has no backup storage yet. Run provision first.' );
+		}
+		$table = RW_Maint_DB::table( 'sites' );
+		$sites = $wpdb->get_results( $wpdb->prepare( "SELECT portal_site_id, site_url FROM {$table} WHERE user_id = %d AND status = 'active'", absint( $user_id ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		$out   = array();
+		foreach ( (array) $sites as $site ) {
+			$body   = array(
+				'schema'      => 'connect.backup-destination/v1',
+				'destination' => $clear || null === $record ? null : self::destination_for( $record, (string) $site['site_url'] ),
+			);
+			$result = RW_Maint_Portal_Client::signed_post( '/reactwoo/v1/hub/sites/' . (int) $site['portal_site_id'] . '/backup-destination', $body );
+			$ok     = ! is_wp_error( $result ) && is_array( $result ) && isset( $result['applied'] );
+			$note   = $ok ? ( 'none' === $result['applied'] ? 'cleared' : 'set to ' . $result['bucket'] . '/' . $result['folder'] ) . ( empty( $result['updraftplus'] ) ? ' (UpdraftPlus is not active on this site)' : '' ) : ( is_wp_error( $result ) ? $result->get_error_message() : 'unexpected answer' );
+			$out[]  = array( 'site' => (int) $site['portal_site_id'], 'ok' => $ok, 'message' => $note );
+		}
+		if ( class_exists( 'RW_Maint_Audit' ) ) {
+			RW_Maint_Audit::log( $clear ? 'backup_destination_cleared' : 'backup_destination_pushed', array( 'user_id' => absint( $user_id ), 'sites' => count( $out ), 'failed' => count( array_filter( $out, static function ( $r ) { return ! $r['ok']; } ) ) ) );
+		}
+
+		return $out;
+	}
+
 	/* --------------------------------------------------------------------
 	 * Admin and WP-CLI
 	 * ------------------------------------------------------------------ */
@@ -337,6 +392,8 @@ class RW_Maint_Backup_Storage {
 	 * wp rw-maint backup-storage test
 	 * wp rw-maint backup-storage provision <user_id>
 	 * wp rw-maint backup-storage status <user_id>
+	 * wp rw-maint backup-storage push <user_id>
+	 * wp rw-maint backup-storage clear <user_id>
 	 * wp rw-maint backup-storage revoke <user_id>
 	 *
 	 * @param array<int,string>    $args  Positional.
@@ -366,6 +423,19 @@ class RW_Maint_Backup_Storage {
 			WP_CLI::log( null === $rec ? 'No backup storage for this client.' : "Bucket {$rec['bucket']}, key {$rec['access_key_id']}, created {$rec['created_at']}." );
 			return;
 		}
+		if ( 'push' === $cmd || 'clear' === $cmd ) {
+			$res = self::push( $user, 'clear' === $cmd );
+			if ( is_wp_error( $res ) ) {
+				WP_CLI::error( $res->get_error_message() );
+			}
+			if ( array() === $res ) {
+				WP_CLI::log( 'This client has no active sites.' );
+			}
+			foreach ( $res as $row ) {
+				WP_CLI::log( ( $row['ok'] ? 'OK    ' : 'FAIL  ' ) . 'site ' . $row['site'] . ': ' . $row['message'] );
+			}
+			return;
+		}
 		if ( 'revoke' === $cmd ) {
 			$res = self::revoke( $user );
 			if ( is_wp_error( $res ) ) {
@@ -374,6 +444,6 @@ class RW_Maint_Backup_Storage {
 			WP_CLI::success( 'Key revoked. The bucket and its backups were kept.' );
 			return;
 		}
-		WP_CLI::error( 'Use: test | provision <user_id> | status <user_id> | revoke <user_id>' );
+		WP_CLI::error( 'Use: test | provision <user_id> | status <user_id> | push <user_id> | clear <user_id> | revoke <user_id>' );
 	}
 }

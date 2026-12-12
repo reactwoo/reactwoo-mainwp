@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/backup-destination/v1",
+  "title": "connect.backup-destination/v1",
+  "x-status": "draft",
+  "description": "Offsite backup destination for one site (P3-05). The hub sends it to the portal (POST /reactwoo/v1/hub/sites/{id}/backup-destination, hub-signed); the portal relays it unchanged to POST /reactwoo-connector/v2/backup-destination (connector 0.10.0+), signed with the site key, and stores nothing. A null destination removes it. The connector accepts only a Cloudflare R2 endpoint and a ReactWoo bucket name, keeps the key sealed and hands it to UpdraftPlus at run time only. The secret is the SHA-256 of a bucket-scoped R2 token and never appears in logs or answers; answers carry applied (r2|none), bucket, folder and whether UpdraftPlus is active.",
+  "type": "object",
+  "required": ["schema", "destination"],
+  "properties": {
+    "schema": { "const": "connect.backup-destination/v1" },
+    "destination": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["type", "endpoint", "bucket", "folder", "access_key_id", "secret_access_key"],
+          "properties": {
+            "type": { "const": "r2" },
+            "endpoint": { "type": "string", "pattern": "^[a-f0-9]{32}\\.r2\\.cloudflarestorage\\.com$" },
+            "bucket": { "type": "string", "pattern": "^[a-z0-9-]{1,30}-(stg|prd)-c[0-9]{1,12}$" },
+            "folder": { "type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{0,120}$" },
+            "access_key_id": { "type": "string", "pattern": "^[A-Za-z0-9]{16,128}$" },
+            "secret_access_key": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "additionalProperties": false
+}

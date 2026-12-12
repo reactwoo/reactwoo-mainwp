@@ -43,8 +43,8 @@ $bd_origin = (string) file_get_contents( __DIR__ . '/../reactwoo-support-connect
 rw_test( 'P3-05b a copied site cannot be given a destination (not a read route)', false === strpos( $bd_origin, 'backup-destination' ) );
 
 // Bridge: one folder per site.
-$bd_dest = RW_Maint_Backup_Storage::destination_for( array( 'endpoint' => 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com', 'bucket' => 'rw-backup-prd-c58', 'access_key_id' => 'k', 'secret_access_key' => 's' ), 'https://www.Shop.Example.co.za/' );
-rw_test( 'P3-05b the hub gives each site its own folder in the client bucket', 'shop.example.co.za' === $bd_dest['folder'] && 'rw-backup-prd-c58' === $bd_dest['bucket'] && '0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com' === $bd_dest['endpoint'] && 'r2' === $bd_dest['type'] );
+$bd_dest = RW_Maint_Backup_Storage::destination_for( array( 'endpoint' => 'https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com', 'bucket' => 'rw-backup-prd-c58', 'access_key_id' => 'k', 'secret_access_key' => 's' ), 'https://www.Shop.Example.co.za/', 11 );
+rw_test( 'P3-05b the hub gives each site its own folder (host and site ID) in the client bucket', 'shop.example.co.za-s11' === $bd_dest['folder'] && 1 === preg_match( '/^[a-z0-9][a-z0-9.-]{0,120}$/', $bd_dest['folder'] ) && 'rw-backup-prd-c58' === $bd_dest['bucket'] && '0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com' === $bd_dest['endpoint'] && 'r2' === $bd_dest['type'] );
 
 // Portal relay.
 $bd_sites      = RW_Sites::$sites;

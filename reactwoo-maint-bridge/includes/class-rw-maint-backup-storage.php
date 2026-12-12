@@ -289,12 +289,15 @@ class RW_Maint_Backup_Storage {
 
 	/**
 	 * Destination body for one site: the client's bucket, a folder per site.
+	 * The folder is the host plus the site ID, so two sites on one host
+	 * never share a folder.
 	 *
-	 * @param array<string,string> $record  Stored record.
+	 * @param array<string,string> $record   Stored record.
 	 * @param string               $site_url Site URL.
+	 * @param int                  $site_id  Portal site ID.
 	 * @return array<string,string>
 	 */
-	public static function destination_for( array $record, $site_url ) {
+	public static function destination_for( array $record, $site_url, $site_id ) {
 		$host   = strtolower( (string) wp_parse_url( (string) $site_url, PHP_URL_HOST ) );
 		$folder = trim( (string) preg_replace( '/[^a-z0-9.-]+/', '-', (string) preg_replace( '/^www\./', '', $host ) ), '-.' );
 
@@ -302,7 +305,7 @@ class RW_Maint_Backup_Storage {
 			'type'              => 'r2',
 			'endpoint'          => (string) preg_replace( '#^https://#', '', (string) $record['endpoint'] ),
 			'bucket'            => (string) $record['bucket'],
-			'folder'            => '' === $folder ? 'site' : substr( $folder, 0, 120 ),
+			'folder'            => ( '' === $folder ? 'site' : substr( $folder, 0, 100 ) ) . '-s' . absint( $site_id ),
 			'access_key_id'     => (string) $record['access_key_id'],
 			'secret_access_key' => (string) $record['secret_access_key'],
 		);
@@ -328,7 +331,7 @@ class RW_Maint_Backup_Storage {
 		foreach ( (array) $sites as $site ) {
 			$body   = array(
 				'schema'      => 'connect.backup-destination/v1',
-				'destination' => $clear || null === $record ? null : self::destination_for( $record, (string) $site['site_url'] ),
+				'destination' => $clear || null === $record ? null : self::destination_for( $record, (string) $site['site_url'], (int) $site['portal_site_id'] ),
 			);
 			$result = RW_Maint_Portal_Client::signed_post( '/reactwoo/v1/hub/sites/' . (int) $site['portal_site_id'] . '/backup-destination', $body );
 			$ok     = ! is_wp_error( $result ) && is_array( $result ) && isset( $result['applied'] );

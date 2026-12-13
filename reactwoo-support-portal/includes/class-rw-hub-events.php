@@ -26,6 +26,7 @@ class RW_Hub_Events {
 		'backup_failed'    => array( 'Backup failed: %s', 'high', 'bug_report' ),
 		'backup_overdue'   => array( 'Backup overdue: %s', 'high', 'bug_report' ),
 		'hub_lost_contact' => array( 'Maintenance hub lost contact: %s', 'high', 'bug_report' ),
+		'restore_drill_failed' => array( 'Restore test failed: %s', 'high', 'bug_report' ),
 	);
 
 	/**

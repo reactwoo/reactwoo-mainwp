@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.34
+Stable tag: 0.5.35
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.35 =
+* Restore drills (ReactWoo Connect P3-06): a failed monthly restore test from the hub becomes a ReactWoo Flow incident ("Restore test failed").
 
 = 0.5.34 =
 * Offsite backups (ReactWoo Connect P3-05): relays a client's backup destination from the hub to their site over the signed site channel (POST /hub/sites/{id}/backup-destination). Nothing is stored here; the audit log records the bucket, never the key.

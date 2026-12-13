@@ -27,6 +27,7 @@ class RW_Hub_Events {
 		'backup_overdue'   => array( 'Backup overdue: %s', 'high', 'bug_report' ),
 		'hub_lost_contact' => array( 'Maintenance hub lost contact: %s', 'high', 'bug_report' ),
 		'restore_drill_failed' => array( 'Restore test failed: %s', 'high', 'bug_report' ),
+		'vuln_found'           => array( 'Security vulnerability: %s', 'high', 'bug_report' ),
 	);
 
 	/**
@@ -134,6 +135,17 @@ class RW_Hub_Events {
 			case 'backup_overdue':
 				$text = 'No successful backup for over 8 days (last backup ' . $val( 'last_backup_at' ) . ').';
 				break;
+			case 'restore_drill_failed':
+				$text = 'The monthly restore test of the latest offsite backup failed: ' . $val( 'reason' ) . ' (drill ' . $val( 'drill_job' ) . '). The backup may not be usable; check the backup and run the drill again.';
+				break;
+			case 'vuln_found':
+				$fix  = $val( 'fixed_in' );
+				$text = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . $val( 'title' ) . ' (CVSS ' . $val( 'cvss' ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ', ' . $val( 'cve' ) : '' ) . '). '
+					. ( 'unknown' !== $fix && '' !== $fix ? 'Update to ' . $fix . ' or later.' : 'No fixed version yet: consider disabling or replacing it.' )
+					. "
+Vulnerability data: Wordfence Intelligence.";
+				break;
+			case 'hub_lost_contact':
 			default:
 				$text = 'The maintenance hub has not synced with this website for over 2 days (last sync ' . $val( 'last_synced_at' ) . '). Check the maintenance connection.';
 		}

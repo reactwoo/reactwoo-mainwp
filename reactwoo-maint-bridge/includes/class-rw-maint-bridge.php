@@ -20,6 +20,7 @@ final class RW_Maint_Bridge {
 		RW_Maint_Backup_Storage::register();
 		RW_Maint_Restore_Drill::register();
 		RW_Maint_Uptime_Checks::register();
+		RW_Maint_Vulnerabilities::register();
 		RW_Maint_MainWP::register();
 		RW_Maint_MainWP_Client::register();
 		RW_Maint_Update_Guard::register();
@@ -60,6 +61,7 @@ final class RW_Maint_Bridge {
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-s3.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-restore-drill.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-uptime-checks.php';
+		require_once RW_MAINT_DIR . 'includes/class-rw-maint-vulnerabilities.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-update-guard.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-portal-client.php';
 		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-job-store.php';

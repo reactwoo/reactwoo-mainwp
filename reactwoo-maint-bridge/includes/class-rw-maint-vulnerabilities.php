@@ -37,7 +37,7 @@ class RW_Maint_Vulnerabilities {
 	const ATTRIBUTION = 'Vulnerability data: Wordfence Intelligence';
 
 	public static function register() {
-		add_action( self::HOOK, array( __CLASS__, 'run' ) );
+		add_action( self::HOOK, array( __CLASS__, 'run_daily' ) );
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_event( time() + 1800, 'daily', self::HOOK );
 		}
@@ -291,6 +291,15 @@ class RW_Maint_Vulnerabilities {
 	 */
 	public static function configured() {
 		return defined( 'RW_MAINT_WFI_API_KEY' ) && strlen( (string) constant( 'RW_MAINT_WFI_API_KEY' ) ) >= 16;
+	}
+
+	/**
+	 * Cron entry point (actions return nothing).
+	 *
+	 * @return void
+	 */
+	public static function run_daily() {
+		self::run();
 	}
 
 	/**

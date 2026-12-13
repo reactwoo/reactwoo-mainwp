@@ -245,6 +245,24 @@ class RW_Maint_Observations {
 	}
 
 	/**
+	 * Latest row of a kind for a site.
+	 *
+	 * @param int    $site_id Portal site.
+	 * @param string $kind    Kind.
+	 * @return array{state:string,recorded_at:int}|null
+	 */
+	public static function latest( $site_id, $kind ) {
+		global $wpdb;
+		$table = RW_Maint_DB::table( 'observations' );
+		if ( ! RW_Maint_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT state, recorded_at FROM {$table} WHERE portal_site_id = %d AND kind = %s ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+
+		return is_array( $row ) ? array( 'state' => (string) $row['state'], 'recorded_at' => (int) strtotime( $row['recorded_at'] . ' UTC' ) ) : null;
+	}
+
+	/**
 	 * @param int    $site_id Portal site.
 	 * @param string $kind    Kind.
 	 * @return int|null Unix time the kind was last recorded for the site.

@@ -25,6 +25,9 @@ if ( 'cli' !== PHP_SAPI ) {
 
 final class RW_Drill_Agent {
 
+	/** Never deleted from the web root. */
+	const KEEP_IN_DOCROOT = array( '.htaccess', '.htpasswd', '.user.ini', 'php.ini', 'cgi-bin', '.well-known' );
+
 	/** @var array<string,mixed> */
 	private $c;
 
@@ -142,7 +145,8 @@ final class RW_Drill_Agent {
 		$ts    = (string) time();
 		$nonce = bin2hex( random_bytes( 16 ) );
 		$sig   = hash_hmac( 'sha256', 'POST|' . $route . '|' . $ts . '|' . $nonce . '|' . hash( 'sha256', (string) $json ), (string) $this->c['secret'] );
-		$ch    = curl_init( rtrim( (string) $this->c['maint_url'], '/' ) . '/wp-json' . $route ); // phpcs:ignore
+		// ?rest_route= works whatever maint's permalink setting is (maint uses plain permalinks).
+		$ch    = curl_init( rtrim( (string) $this->c['maint_url'], '/' ) . '/?rest_route=' . rawurlencode( $route ) ); // phpcs:ignore
 		curl_setopt_array( // phpcs:ignore
 			$ch,
 			array(
@@ -455,7 +459,8 @@ final class RW_Drill_Agent {
 				}
 			}
 		}
-		foreach ( array( (string) $this->c['docroot'] => array( '.htaccess', '.well-known' ), (string) $this->c['work'] => array( '.lock', 'mysql.cnf' ) ) as $dir => $keep ) {
+		// Keep the account's own files (cPanel defaults, SSL validation, protection).
+		foreach ( array( (string) $this->c['docroot'] => self::KEEP_IN_DOCROOT, (string) $this->c['work'] => array( '.lock', 'mysql.cnf' ) ) as $dir => $keep ) {
 			foreach ( (array) scandir( $dir ) as $entry ) {
 				if ( '.' === $entry || '..' === $entry || in_array( $entry, $keep, true ) ) {
 					continue;

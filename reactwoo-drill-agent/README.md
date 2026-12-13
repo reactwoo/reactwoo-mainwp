@@ -22,7 +22,9 @@ If the backup is too big for the account (5 GB), only the database is restored a
 - **No storage keys here.** maint sends download links that expire within the hour.
 - **Silenced before anything from the backup runs.** `rw-drill-silence.php` is installed as a must-use plugin, and installed again after unpacking. Together with `wp-config.php` constants it blocks email, WP-Cron and outgoing HTTP.
 - **Not visible to anyone else.** The site is password-protected and noindex, and outgoing mail for the account is suspended at server level.
-- **Nothing kept.** Everything is wiped after each drill, pass or fail. Only the result is kept on maint.
+- **Nothing kept.** Everything is wiped after each drill, pass or fail. The account's own files (`.htaccess`, `.user.ini`, `php.ini`, `cgi-bin`, `.well-known`) are kept. Only the result is kept on maint.
+- **Nothing to restore is not a failed drill.** A site with no offsite backup yet is recorded as skipped and retried the next day. Backup monitoring raises the missing backup.
+- **Works with any permalink setting.** The agent calls maint with `?rest_route=`.
 - **No passwords on command lines.** The database password goes into a mode-600 file and `wp-config.php`.
 
 ## Install (on the drill account)

@@ -64,3 +64,10 @@ $rd_sil = (string) file_get_contents( __DIR__ . '/../reactwoo-drill-agent/rw-dri
 rw_test( 'P3-06 the silence plugin blocks mail, cron and outgoing requests', false !== strpos( $rd_sil, "add_filter( 'pre_wp_mail', '__return_false'" ) && false !== strpos( $rd_sil, "'pre_schedule_event'" ) && false !== strpos( $rd_sil, "'pre_http_request'" ) );
 $rd_agent = (string) file_get_contents( __DIR__ . '/../reactwoo-drill-agent/run.php' );
 rw_test( 'P3-06 the agent wipes after every drill, pass or fail', false !== strpos( $rd_agent, "\$checks['wiped'] = \$this->wipe();" ) );
+
+// Staging findings (13 Dec): permalinks, cPanel files, and "nothing to restore".
+rw_test( 'P3-06 the agent reaches maint with ?rest_route= (works with plain permalinks)', false !== strpos( $rd_agent, "'/?rest_route=' . rawurlencode( \$route )" ) && false === strpos( $rd_agent, "'/wp-json' . \$route" ) );
+rw_test( "P3-06 the wipe keeps the account's own files", array( '.htaccess', '.htpasswd', '.user.ini', 'php.ini', 'cgi-bin', '.well-known' ) === RW_Drill_Agent::KEEP_IN_DOCROOT );
+rw_test( 'P3-06 no offsite backup yet is "skipped" (no incident), not a failed drill', false !== strpos( $rd_src, "'reason' => 'No complete backup with a database in offsite storage yet.'" ) && 1 === substr_count( $rd_src, "'status' => 'fail'" ) );
+$rd_now = 1765296000;
+rw_test( 'P3-06 sites are due monthly; skipped sites are retried after a day', RW_Maint_Restore_Drill::is_due( null, $rd_now ) && ! RW_Maint_Restore_Drill::is_due( array( 'state' => 'pass', 'recorded_at' => $rd_now - 5 * 86400 ), $rd_now ) && RW_Maint_Restore_Drill::is_due( array( 'state' => 'fail', 'recorded_at' => $rd_now - 31 * 86400 ), $rd_now ) && RW_Maint_Restore_Drill::is_due( array( 'state' => 'skipped', 'recorded_at' => $rd_now - 2 * 86400 ), $rd_now ) && ! RW_Maint_Restore_Drill::is_due( array( 'state' => 'skipped', 'recorded_at' => $rd_now - 3600 ), $rd_now ) );

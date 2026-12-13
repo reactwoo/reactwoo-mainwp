@@ -25,6 +25,7 @@ class RW_Maint_Restore_Drill {
 
 	const JOB_OPTION   = 'rw_maint_drill_job';
 	const EVERY_DAYS   = 30;
+	const RETRY_DAYS   = 1;
 	const LINK_SECONDS = 3600;
 	const JOB_SECONDS  = 7200;
 	const SKEW         = 300;
@@ -119,6 +120,23 @@ class RW_Maint_Restore_Drill {
 		}
 
 		return null;
+	}
+
+	/**
+	 * Whether a site is due: never drilled, last drill over EVERY_DAYS ago,
+	 * or last attempt skipped over RETRY_DAYS ago.
+	 *
+	 * @param array{state:string,recorded_at:int}|null $latest Latest drill row.
+	 * @param int                                      $now    Time.
+	 * @return bool
+	 */
+	public static function is_due( $latest, $now ) {
+		if ( null === $latest ) {
+			return true;
+		}
+		$age = (int) $now - (int) $latest['recorded_at'];
+
+		return 'skipped' === $latest['state'] ? $age >= self::RETRY_DAYS * DAY_IN_SECONDS : $age >= self::EVERY_DAYS * DAY_IN_SECONDS;
 	}
 
 	/**
@@ -259,11 +277,11 @@ class RW_Maint_Restore_Drill {
 			if ( null === $record ) {
 				continue;
 			}
-			$last = RW_Maint_Observations::latest_recorded_at( (int) $r['portal_site_id'], 'restore_drill' );
-			if ( 0 === $user && null !== $last && (int) $now - $last < self::EVERY_DAYS * DAY_IN_SECONDS ) {
+			$latest = RW_Maint_Observations::latest( (int) $r['portal_site_id'], 'restore_drill' );
+			if ( 0 === $user && ! self::is_due( $latest, (int) $now ) ) {
 				continue;
 			}
-			$candidates[] = array( 'row' => $r, 'record' => $record, 'last' => null === $last ? 0 : $last );
+			$candidates[] = array( 'row' => $r, 'record' => $record, 'last' => null === $latest ? 0 : $latest['recorded_at'] );
 		}
 		usort(
 			$candidates,
@@ -276,13 +294,15 @@ class RW_Maint_Restore_Drill {
 			$dest    = RW_Maint_Backup_Storage::destination_for( $c['record'], (string) $c['row']['site_url'], (int) $c['row']['portal_site_id'] );
 			$objects = RW_Maint_S3::list_objects( $dest['endpoint'], $dest['bucket'], $dest['folder'] . '/', $dest['access_key_id'], $dest['secret_access_key'] );
 			$site    = (int) $c['row']['portal_site_id'];
+			// Nothing to restore is a backup problem, reported by backup monitoring,
+			// not a failed drill: record "skipped" (retried tomorrow), no incident.
 			if ( is_wp_error( $objects ) ) {
-				self::record( array( 'id' => self::new_id(), 'site' => $site, 'user' => (int) $c['row']['user_id'], 'created' => $now ), array( 'status' => 'fail', 'mode' => 'full', 'checks' => array( 'downloaded' => false ), 'reason' => $objects->get_error_message(), 'duration_s' => 0 ) );
+				self::record( array( 'id' => self::new_id(), 'site' => $site, 'user' => (int) $c['row']['user_id'], 'created' => $now ), array( 'status' => 'skipped', 'mode' => 'full', 'checks' => array(), 'reason' => $objects->get_error_message(), 'duration_s' => 0 ) );
 				continue;
 			}
 			$set = self::latest_set( $objects );
 			if ( null === $set ) {
-				self::record( array( 'id' => self::new_id(), 'site' => $site, 'user' => (int) $c['row']['user_id'], 'created' => $now ), array( 'status' => 'fail', 'mode' => 'full', 'checks' => array( 'downloaded' => false ), 'reason' => 'No complete backup with a database was found in offsite storage.', 'duration_s' => 0 ) );
+				self::record( array( 'id' => self::new_id(), 'site' => $site, 'user' => (int) $c['row']['user_id'], 'created' => $now ), array( 'status' => 'skipped', 'mode' => 'full', 'checks' => array(), 'reason' => 'No complete backup with a database in offsite storage yet.', 'duration_s' => 0 ) );
 				continue;
 			}
 			if ( $set['encrypted'] ) {

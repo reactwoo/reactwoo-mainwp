@@ -8,7 +8,7 @@
   "required": ["schema", "type", "portal_site_id", "occurred_at", "dedupe_key", "details"],
   "properties": {
     "schema": { "const": "maint.event/v1" },
-    "type": { "enum": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact"] },
+    "type": { "enum": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact", "restore_drill_failed"] },
     "portal_site_id": { "type": "integer", "minimum": 1 },
     "occurred_at": { "type": "string", "format": "date-time" },
     "dedupe_key": { "type": "string", "pattern": "^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$" },
@@ -18,7 +18,9 @@
         "checked_at": { "type": ["string", "null"] },
         "backup_at": { "type": ["string", "null"] },
         "last_backup_at": { "type": ["string", "null"] },
-        "last_synced_at": { "type": ["string", "null"] }
+        "last_synced_at": { "type": ["string", "null"] },
+        "drill_job": { "type": "string", "pattern": "^drill-[0-9a-f]{16}$" },
+        "reason": { "type": "string", "maxLength": 180 }
       },
       "additionalProperties": false
     }

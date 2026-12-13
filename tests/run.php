@@ -1655,7 +1655,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.34' === RW_PORTAL_VERSION
+		&& '0.5.35' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3576,8 +3576,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.5.3',
-	false !== strpos( $bridge_php, 'Version: 0.5.3' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.5.3' )" )
+	'bridge version is 0.6.0',
+	false !== strpos( $bridge_php, 'Version: 0.6.0' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.6.0' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4119,6 +4119,7 @@ require __DIR__ . '/observations.php';
 require __DIR__ . '/observation-sources.php';
 require __DIR__ . '/backup-storage.php';
 require __DIR__ . '/backup-destination.php';
+require __DIR__ . '/restore-drill.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

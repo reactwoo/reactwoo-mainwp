@@ -108,6 +108,18 @@ class RW_Maint_Events {
 	}
 
 	/**
+	 * A restore drill failed (P3-06). One incident per drill.
+	 *
+	 * @param int    $site   Portal site.
+	 * @param string $job_id Drill job.
+	 * @param string $reason Short reason.
+	 * @return bool Delivered.
+	 */
+	public static function restore_drill_failed( $site, $job_id, $reason ) {
+		return self::send( self::event( 'restore_drill_failed', (int) $site, gmdate( 'c' ), (string) $job_id, array( 'drill_job' => substr( (string) $job_id, 0, 40 ), 'reason' => substr( (string) $reason, 0, 180 ) ) ) );
+	}
+
+	/**
 	 * Send now; keep it in the outbox if the portal is not reachable.
 	 *
 	 * @param array<string,mixed> $event Event.

@@ -308,10 +308,30 @@ class RW_Maint_Observations {
 		$floor   = $to - self::CATCH_UP_DAYS * DAY_IN_SECONDS;
 		$written = 0;
 
-		$sites = $wpdb->get_col( "SELECT DISTINCT portal_site_id FROM {$obs} WHERE kind = 'uptime'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table(); no input.
+		foreach ( array( 'uptime', 'uptime_check' ) as $kind ) {
+			$written += self::rollup_kind( $kind, $to, $floor );
+		}
+
+		return $written;
+	}
+
+	/**
+	 * Roll up one sample kind (our read-model samples, or our own checks).
+	 *
+	 * @param string $kind  uptime or uptime_check.
+	 * @param int    $to    End (on an hour).
+	 * @param int    $floor Earliest hour.
+	 * @return int Hours written.
+	 */
+	private static function rollup_kind( $kind, $to, $floor ) {
+		global $wpdb;
+		$obs     = RW_Maint_DB::table( 'observations' );
+		$rollups = RW_Maint_DB::table( 'rollups' );
+		$written = 0;
+		$sites   = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT portal_site_id FROM {$obs} WHERE kind = %s", $kind ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
 		foreach ( (array) $sites as $site_id ) {
 			$site_id = (int) $site_id;
-			$last    = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(hour_start) FROM {$rollups} WHERE portal_site_id = %d AND kind = 'uptime'", $site_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+			$last    = $wpdb->get_var( $wpdb->prepare( "SELECT MAX(hour_start) FROM {$rollups} WHERE portal_site_id = %d AND kind = %s", $site_id, $kind ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
 			$from    = is_string( $last ) && '' !== $last ? (int) strtotime( $last . ' UTC' ) + 3600 : $floor;
 			$from    = max( $from, $floor );
 			if ( $from >= $to ) {
@@ -319,8 +339,9 @@ class RW_Maint_Observations {
 			}
 			$rows    = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT state, recorded_at FROM {$obs} WHERE portal_site_id = %d AND kind = 'uptime' AND recorded_at >= %s AND recorded_at < %s ORDER BY recorded_at ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table().
+					"SELECT state, recorded_at FROM {$obs} WHERE portal_site_id = %d AND kind = %s AND recorded_at >= %s AND recorded_at < %s ORDER BY recorded_at ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table().
 					$site_id,
+					$kind,
 					gmdate( 'Y-m-d H:i:s', $from - self::GAP_CAP ),
 					gmdate( 'Y-m-d H:i:s', $to )
 				),
@@ -335,7 +356,7 @@ class RW_Maint_Observations {
 					$rollups,
 					array(
 						'portal_site_id' => $site_id,
-						'kind'           => 'uptime',
+						'kind'           => $kind,
 						'hour_start'     => gmdate( 'Y-m-d H:i:s', $hour ),
 						'up_s'           => $secs['up'],
 						'down_s'         => $secs['down'],
@@ -382,25 +403,24 @@ class RW_Maint_Observations {
 		if ( RW_Maint_DB::table_exists( $rollups ) ) {
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT kind, hour_start, up_s, down_s, unknown_s, unmonitored_s FROM {$rollups} WHERE portal_site_id = %d AND kind IN ('uptime','uptime_mainwp') AND hour_start >= %s AND hour_start < %s ORDER BY kind ASC", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table(); 'uptime' sorts first so MainWP's hourly stats override it.
+					"SELECT kind, hour_start, up_s, down_s, unknown_s, unmonitored_s FROM {$rollups} WHERE portal_site_id = %d AND kind IN ('uptime','uptime_check','uptime_mainwp') AND hour_start >= %s AND hour_start < %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from RW_Maint_DB::table().
 					(int) $site_id,
 					gmdate( 'Y-m-d H:i:s', (int) $from ),
 					gmdate( 'Y-m-d H:i:s', (int) $to )
 				),
 				ARRAY_A
 			);
+			$by_kind = array();
 			foreach ( (array) $rows as $r ) {
-				$hour = (int) strtotime( $r['hour_start'] . ' UTC' );
-				// MainWP's own hourly stats (more checks per hour) win over our samples, unless they saw nothing.
-				if ( 'uptime_mainwp' === $r['kind'] && 0 === (int) $r['up_s'] + (int) $r['down_s'] && isset( $hours[ $hour ] ) ) {
-					continue;
-				}
-				$hours[ $hour ] = array(
+				$by_kind[ (int) strtotime( $r['hour_start'] . ' UTC' ) ][ (string) $r['kind'] ] = array(
 					'up'          => (int) $r['up_s'],
 					'down'        => (int) $r['down_s'],
 					'unknown'     => (int) $r['unknown_s'],
 					'unmonitored' => (int) $r['unmonitored_s'],
 				);
+			}
+			foreach ( $by_kind as $hour => $kinds ) {
+				$hours[ $hour ] = self::preferred_hour( $kinds );
 			}
 		}
 		// Hours with no rollup row are unknown.
@@ -417,6 +437,29 @@ class RW_Maint_Observations {
 			),
 			self::uptime_summary( $hours )
 		);
+	}
+
+	/**
+	 * Pick one source for an hour: our own checks, then MainWP's hourly
+	 * stats, then our read-model samples. A source that saw nothing (no
+	 * up or down time) gives way to the next one.
+	 *
+	 * @param array<string,array<string,int>> $kinds kind => seconds per state.
+	 * @return array<string,int>
+	 */
+	public static function preferred_hour( array $kinds ) {
+		foreach ( array( 'uptime_check', 'uptime_mainwp', 'uptime' ) as $kind ) {
+			if ( isset( $kinds[ $kind ] ) && $kinds[ $kind ]['up'] + $kinds[ $kind ]['down'] > 0 ) {
+				return $kinds[ $kind ];
+			}
+		}
+		foreach ( array( 'uptime_check', 'uptime_mainwp', 'uptime' ) as $kind ) {
+			if ( isset( $kinds[ $kind ] ) ) {
+				return $kinds[ $kind ];
+			}
+		}
+
+		return array( 'up' => 0, 'down' => 0, 'unknown' => 3600, 'unmonitored' => 0 );
 	}
 
 	/**

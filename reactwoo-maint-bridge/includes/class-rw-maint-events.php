@@ -41,6 +41,11 @@ class RW_Maint_Events {
 	public static function on_change( $site, $previous, $current ) {
 		$events = self::detect( is_array( $previous ) ? $previous : null, is_array( $current ) ? $current : array() );
 		foreach ( $events as $event ) {
+			// With our own confirmed checks running (P3-03), MainWP's single
+			// reading no longer raises "down" on its own.
+			if ( 'monitor_down' === $event['type'] && class_exists( 'RW_Maint_Uptime_Checks' ) && RW_Maint_Uptime_Checks::enabled() ) {
+				continue;
+			}
 			self::send( $event );
 		}
 	}
@@ -117,6 +122,20 @@ class RW_Maint_Events {
 	 */
 	public static function restore_drill_failed( $site, $job_id, $reason ) {
 		return self::send( self::event( 'restore_drill_failed', (int) $site, gmdate( 'c' ), (string) $job_id, array( 'drill_job' => substr( (string) $job_id, 0, 40 ), 'reason' => substr( (string) $reason, 0, 180 ) ) ) );
+	}
+
+	/**
+	 * Downtime confirmed by two failed checks in a row (P3-03). One
+	 * incident per outage: the outage start is the dedupe key.
+	 *
+	 * @param int $site  Portal site.
+	 * @param int $since First failed check.
+	 * @return bool Delivered.
+	 */
+	public static function confirmed_down( $site, $since ) {
+		$at = gmdate( 'Y-m-d\TH:i:s\Z', (int) $since );
+
+		return self::send( self::event( 'monitor_down', (int) $site, gmdate( 'Y-m-d\TH:i:s\Z' ), 'confirmed-' . $at, array( 'checked_at' => $at ) ) );
 	}
 
 	/**

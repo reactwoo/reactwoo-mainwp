@@ -24,6 +24,7 @@
         "component": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "maxLength": 160 },
         "cvss": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+        "rating": { "type": "string", "maxLength": 16 },
         "fixed_in": { "type": "string", "maxLength": 40 },
         "cve": { "type": "string", "maxLength": 24 }
       },

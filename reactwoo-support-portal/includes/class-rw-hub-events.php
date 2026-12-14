@@ -111,6 +111,20 @@ class RW_Hub_Events {
 	}
 
 	/**
+	 * Plain text that keeps "<=" . sanitize_text_field() would otherwise
+	 * treat it as an unclosed tag and drop the rest of a vulnerability title.
+	 *
+	 * @param string $text Raw text.
+	 * @return string
+	 */
+	public static function visible_text( $text ) {
+		$text = str_replace( '<=', '%%RWLE%%', (string) $text );
+		$text = sanitize_text_field( $text );
+
+		return str_replace( '%%RWLE%%', '<=', $text );
+	}
+
+	/**
 	 * Plain-text incident description for the team.
 	 *
 	 * @param string              $type  Type.
@@ -120,9 +134,9 @@ class RW_Hub_Events {
 	 */
 	private static function describe( $type, array $event, $url ) {
 		$d    = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
-		$when = isset( $event['occurred_at'] ) && is_scalar( $event['occurred_at'] ) ? sanitize_text_field( (string) $event['occurred_at'] ) : '';
+		$when = isset( $event['occurred_at'] ) && is_scalar( $event['occurred_at'] ) ? self::visible_text( (string) $event['occurred_at'] ) : '';
 		$val  = static function ( $key ) use ( $d ) {
-			return isset( $d[ $key ] ) && is_scalar( $d[ $key ] ) ? sanitize_text_field( (string) $d[ $key ] ) : 'unknown';
+			return isset( $d[ $key ] ) && is_scalar( $d[ $key ] ) ? self::visible_text( (string) $d[ $key ] ) : 'unknown';
 		};
 
 		switch ( $type ) {
@@ -139,8 +153,9 @@ class RW_Hub_Events {
 				$text = 'The monthly restore test of the latest offsite backup failed: ' . $val( 'reason' ) . ' (drill ' . $val( 'drill_job' ) . '). The backup may not be usable; check the backup and run the drill again.';
 				break;
 			case 'vuln_found':
-				$fix  = $val( 'fixed_in' );
-				$text = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . $val( 'title' ) . ' (CVSS ' . $val( 'cvss' ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ', ' . $val( 'cve' ) : '' ) . '). '
+				$fix    = $val( 'fixed_in' );
+				$rating = isset( $d['rating'] ) && is_scalar( $d['rating'] ) ? self::visible_text( (string) $d['rating'] ) : '';
+				$text   = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . $val( 'title' ) . ' (CVSS ' . $val( 'cvss' ) . ( '' !== $rating ? ' ' . $rating : '' ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ', ' . $val( 'cve' ) : '' ) . '). '
 					. ( 'unknown' !== $fix && '' !== $fix ? 'Update to ' . $fix . ' or later.' : 'No fixed version yet: consider disabling or replacing it.' )
 					. "
 Vulnerability data: Wordfence Intelligence.";

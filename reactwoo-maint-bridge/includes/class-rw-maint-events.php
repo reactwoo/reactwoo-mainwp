@@ -150,8 +150,9 @@ class RW_Maint_Events {
 			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
 			'title'     => substr( (string) $f['title'], 0, 160 ),
 			'cvss'      => null === $f['score'] ? null : (float) $f['score'],
+			'rating'    => isset( $f['rating'] ) ? substr( (string) $f['rating'], 0, 16 ) : '',
 			'fixed_in'  => (string) $f['fixed_in'],
-			'cve'       => (string) $f['cve'],
+			'cve'       => substr( (string) $f['cve'], 0, 24 ),
 		);
 
 		return self::send( self::event( 'vuln_found', (int) $f['site'], gmdate( 'c' ), (string) $f['vuln_id'] . '|' . $f['type'] . ':' . $f['slug'], $details ) );

@@ -353,6 +353,28 @@ $vu_got = $vu_read->invoke( null, $vu_r['files'], array( 'cf7-2020-35489' => tru
 rw_test( 'P3-07 a damaged copy is not half-applied: it is deleted and the last good copy is read', is_array( $vu_got ) && $vu_prod_file . '.prev' === $vu_got['file'] && 1 === count( $vu_got['records'] ) && 'older copy' === $vu_got['records'][0]['title'] && ! file_exists( $vu_prod_file ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
 rw_test( 'P3-07 with no readable copy at all, nothing is returned', false === $vu_read->invoke( null, array( $vu_prod_file ), array( 'cf7-2020-35489' => true ), 'id' ) );
 
+// A 429 with no Retry-After (what Wordfence sent on staging) is not retried, and blocks further requests: 6 h, then 12 h.
+$vu_reset();
+$vu_http = array( array( 'code' => 429 ), array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r1   = RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_c1   = count( $vu_calls );
+$vu_r2   = RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_meta = $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ];
+rw_test( 'P3-07 a 429 without Retry-After is tried once, then no request for 6 hours', 1 === $vu_c1 && 1 === count( $vu_calls ) && array() === $vu_sleeps && 'failed' === $vu_r1['source'] && 'failed' === $vu_r2['source'] && 429 === $vu_r2['code'] && false !== strpos( $vu_r2['error'], 'not asking again until' ) && abs( $vu_meta['production_fetched_blocked_until'] - time() - 21600 ) <= 2 && 1 === $vu_meta['production_fetched_strikes'] );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched_blocked_until'] = time() - 1;
+$vu_http = array( array( 'code' => 429 ) );
+RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_meta = $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ];
+rw_test( 'P3-07 a second 429 doubles the wait to 12 hours', 2 === $vu_meta['production_fetched_strikes'] && abs( $vu_meta['production_fetched_blocked_until'] - time() - 43200 ) <= 2 );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched_blocked_until'] = time() - 1;
+$vu_http = array( array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_meta = $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ];
+rw_test( 'P3-07 a good download clears the rate-limit back-off', 'fresh' === $vu_r['source'] && ! isset( $vu_meta['production_fetched_blocked_until'] ) && ! isset( $vu_meta['production_fetched_strikes'] ) );
+$vu_sched = new ReflectionMethod( 'RW_Maint_Vulnerabilities', 'schedule_retry' );
+$vu_sched->setAccessible( true );
+rw_test( 'P3-07 no retry run is scheduled when the API key is not available in that context', 0 === $vu_sched->invoke( null, array( 'source' => 'failed', 'retry_after' => 3600, 'code' => 429 ) ) );
+
 // Today's copy is reused without a download.
 $vu_reset();
 file_put_contents( $vu_prod_file, $vu_good_json );

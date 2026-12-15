@@ -15,7 +15,9 @@
  * Downloads: one plain GET to a temp file (no Range resume). The file is
  * cached only after it matches Content-Length (and Content-MD5 or a sha-256
  * digest when sent) and parses as one JSON object to the last byte. 429,
- * 5xx and bad bodies are retried (Retry-After honoured, capped). When a
+ * 5xx and bad bodies are retried (Retry-After honoured, capped; a 429
+ * without Retry-After is not retried, and no request is made for 6 h, then
+ * 12 h, then 24 h, so our own retries do not keep the limit alive). When a
  * download still fails, the last good copy (up to 7 days old) is used, and
  * a copy that will not read is deleted, never half-applied.
  *
@@ -56,6 +58,8 @@ class RW_Maint_Vulnerabilities {
 	const MAX_ATTEMPTS   = 3;
 	const MAX_RETRY_WAIT = 120;     // Longer Retry-After: stop and retry later.
 	const MAX_TOTAL_WAIT = 180;
+	const BLOCK_FIRST    = 21600;   // After a 429 with no Retry-After: no request for 6 h, then 12 h, then 24 h.
+	const BLOCK_MAX      = 86400;
 
 	/**
 	 * Ratings the production feed uses for cvss.rating.
@@ -937,14 +941,14 @@ class RW_Maint_Vulnerabilities {
 	 */
 	private static function schedule_retry( array $fetch ) {
 		$code = (int) $fetch['code'];
-		if ( 'failed' !== $fetch['source'] || ! ( 0 === $code || 429 === $code || $code >= 500 ) || ! function_exists( 'wp_schedule_single_event' ) ) {
+		if ( ! self::configured() || 'failed' !== $fetch['source'] || ! ( 0 === $code || 429 === $code || $code >= 500 ) || ! function_exists( 'wp_schedule_single_event' ) ) {
 			return 0;
 		}
 		$next = function_exists( 'wp_next_scheduled' ) ? wp_next_scheduled( self::RETRY_HOOK ) : false;
 		if ( $next ) {
 			return (int) $next;
 		}
-		$at = time() + min( 21600, max( 900, (int) $fetch['retry_after'] ) );
+		$at = time() + min( self::BLOCK_MAX, max( 900, (int) $fetch['retry_after'] ) ) + 60;
 		wp_schedule_single_event( $at, self::RETRY_HOOK );
 
 		return $at;
@@ -1038,6 +1042,16 @@ class RW_Maint_Vulnerabilities {
 			return $out;
 		}
 
+		$blocked = isset( $meta[ $fetched_key . '_blocked_until' ] ) ? (int) $meta[ $fetched_key . '_blocked_until' ] : 0;
+		if ( $blocked > $now ) {
+			$out['files']       = self::good_copies( $file, $fetched_key );
+			$out['source']      = array() === $out['files'] ? 'failed' : 'fallback';
+			$out['code']        = 429;
+			$out['retry_after'] = $blocked - $now;
+			$out['error']       = 'Wordfence rate-limited the ' . $label . '; not asking again until ' . gmdate( 'Y-m-d H:i', $blocked ) . ' UTC.' . ( 'fallback' === $out['source'] ? ' Using the last good copy.' : '' );
+			return $out;
+		}
+
 		$tmp    = $file . '.part-' . bin2hex( random_bytes( 6 ) );
 		$result = self::download_with_retries( $url, $tmp );
 		if ( $result['ok'] ) {
@@ -1055,6 +1069,7 @@ class RW_Maint_Vulnerabilities {
 			}
 			$meta[ $fetched_key ] = $now;
 			$meta[ $bytes_key ]   = (int) filesize( $file );
+			unset( $meta[ $fetched_key . '_blocked_until' ], $meta[ $fetched_key . '_strikes' ] );
 			update_option( self::FEED_META, $meta, false );
 			$out['files']  = self::good_copies( $file, $fetched_key );
 			$out['source'] = 'fresh';
@@ -1063,6 +1078,15 @@ class RW_Maint_Vulnerabilities {
 		}
 
 		self::unlink_quiet( $tmp );
+		if ( 429 === (int) $result['code'] ) {
+			// Back off across runs so the limit is not kept alive by our own requests.
+			$strikes                                 = isset( $meta[ $fetched_key . '_strikes' ] ) ? (int) $meta[ $fetched_key . '_strikes' ] + 1 : 1;
+			$wait                                    = null !== $result['retry_after'] ? max( 900, (int) $result['retry_after'] ) : min( self::BLOCK_MAX, self::BLOCK_FIRST * ( 2 ** ( min( $strikes, 3 ) - 1 ) ) );
+			$meta[ $fetched_key . '_strikes' ]       = $strikes;
+			$meta[ $fetched_key . '_blocked_until' ] = $now + $wait;
+			update_option( self::FEED_META, $meta, false );
+			$result['retry_after'] = $wait;
+		}
 		$out['code']        = (int) $result['code'];
 		$out['retry_after'] = $result['retry_after'];
 		$out['files']       = self::good_copies( $file, $fetched_key );
@@ -1156,6 +1180,9 @@ class RW_Maint_Vulnerabilities {
 			$retryable = 0 === $code || 429 === $code || $code >= 500 || ( $code >= 200 && $code < 300 ); // A 2xx that failed a check (cut, partial 206, bad digest) is fetched again whole.
 			if ( ! $retryable || self::MAX_ATTEMPTS === $attempt ) {
 				return $result;
+			}
+			if ( 429 === $code && null === $result['retry_after'] ) {
+				return $result; // No hint how long: retrying now only extends the limit.
 			}
 			$wait = null !== $result['retry_after'] ? (int) $result['retry_after'] : 30 * ( 2 ** ( $attempt - 1 ) );
 			if ( $wait > self::MAX_RETRY_WAIT || $waited + $wait > self::MAX_TOTAL_WAIT ) {

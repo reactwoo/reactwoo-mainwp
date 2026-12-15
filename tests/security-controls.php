@@ -20,9 +20,15 @@ $cases = array(
 );
 foreach ( $cases as $case ) {
 	$actual = array_values( RW_Connector_Security_Controls::assess( ...$case[0] ) );
+	if ( function_exists( 'rw_test' ) ) {
+		rw_test( 'security control fixture', $actual === $case[1] );
+		continue;
+	}
 	if ( $actual !== $case[1] ) {
 		fwrite( STDERR, "Security control fixture failed\n" );
 		exit( 1 );
 	}
 }
-echo "Security control fixtures passed\n";
+if ( ! function_exists( 'rw_test' ) ) {
+	echo "Security control fixtures passed\n";
+}

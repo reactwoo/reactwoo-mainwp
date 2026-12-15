@@ -4121,6 +4121,7 @@ require __DIR__ . '/backup-storage.php';
 require __DIR__ . '/backup-destination.php';
 require __DIR__ . '/restore-drill.php';
 require __DIR__ . '/uptime-checks.php';
+require __DIR__ . '/security-controls.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

@@ -12,11 +12,19 @@
  * and CVE onto the findings it already has. Only those records are decoded.
  * Both feeds are saved under a private folder and read one record at a time.
  *
+ * Downloads: one plain GET to a temp file (no Range resume). The file is
+ * cached only after it matches Content-Length (and Content-MD5 or a sha-256
+ * digest when sent) and parses as one JSON object to the last byte. 429,
+ * 5xx and bad bodies are retried (Retry-After honoured, capped). When a
+ * download still fails, the last good copy (up to 7 days old) is used, and
+ * a copy that will not read is deleted, never half-applied.
+ *
  * - New findings become observations ('vuln', state 'found', value = CVSS).
  * - Findings that have gone (updated or removed) become 'resolved'.
  * - High and critical findings raise one Flow incident per site and
  *   vulnerability ('vuln_found'), with the version that fixes it.
- * - A finding with no numeric score does not raise an incident.
+ * - A finding with no numeric score does not raise an incident. If it is
+ *   scored high on a later run, it raises one then (once per finding).
  *
  * Vulnerability data: Wordfence Intelligence, used under its terms
  * (https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/).
@@ -40,8 +48,14 @@ class RW_Maint_Vulnerabilities {
 	const ALERT_SCORE    = 7.0;
 	const ATTRIBUTION    = 'Vulnerability data: Wordfence Intelligence';
 	const TITLE_MARK     = '%%RWLE%%';
+	const RETRY_HOOK     = 'rw_maint_vulnerabilities_retry';
 	const MAX_FEED_BYTES = 1073741824;
 	const MAX_RECORD     = 2097152;
+	const FRESH_FOR      = 72000;   // 20 hours: one download a day.
+	const KEEP_GOOD_FOR  = 604800;  // A good copy is still used for 7 days when downloads fail.
+	const MAX_ATTEMPTS   = 3;
+	const MAX_RETRY_WAIT = 120;     // Longer Retry-After: stop and retry later.
+	const MAX_TOTAL_WAIT = 180;
 
 	/**
 	 * Ratings the production feed uses for cvss.rating.
@@ -52,6 +66,7 @@ class RW_Maint_Vulnerabilities {
 
 	public static function register() {
 		add_action( self::HOOK, array( __CLASS__, 'run_daily' ) );
+		add_action( self::RETRY_HOOK, array( __CLASS__, 'run_daily' ) );
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_event( time() + 1800, 'daily', self::HOOK );
 		}
@@ -474,6 +489,37 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * Keep what earlier runs knew about the same finding: whether it has
+	 * already raised an incident, and its score, severity and CVE when this
+	 * run could not read the production feed. A finding first stored without
+	 * a score still alerts once, on the run that scores it.
+	 *
+	 * @param array<string,array<string,mixed>> $before Stored findings.
+	 * @param array<string,array<string,mixed>> $after  This run.
+	 * @return array<string,array<string,mixed>>
+	 */
+	public static function carry_over( array $before, array $after ) {
+		foreach ( $after as $k => $f ) {
+			if ( ! isset( $before[ $k ] ) || ! is_array( $before[ $k ] ) ) {
+				continue;
+			}
+			$old = $before[ $k ];
+			if ( ( ! isset( $f['score'] ) || ! is_numeric( $f['score'] ) ) && isset( $old['score'] ) && is_numeric( $old['score'] ) ) {
+				foreach ( array( 'score', 'rating', 'cve' ) as $field ) {
+					if ( isset( $old[ $field ] ) ) {
+						$after[ $k ][ $field ] = $old[ $field ];
+					}
+				}
+			}
+			if ( ! empty( $old['alerted'] ) ) {
+				$after[ $k ]['alerted'] = true;
+			}
+		}
+
+		return $after;
+	}
+
+	/**
 	 * New and resolved findings between two runs.
 	 *
 	 * @param array<string,array<string,mixed>> $before key => finding.
@@ -496,79 +542,196 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * A downloaded feed is usable when the status is 200 or 206 and the file
-	 * is a complete JSON object. 206 with a Content-Range that does not cover
-	 * the file is not usable (the transfer is still partial).
+	 * Check a whole feed file is one valid JSON object, start to end, without
+	 * loading it: a streaming grammar check (strings, escapes, numbers,
+	 * literals, commas, colons, nesting). Memory is one read buffer plus the
+	 * nesting stack. A cut, a splice or trailing bytes all fail.
 	 *
-	 * @param int    $code          HTTP status.
-	 * @param string $path          Saved body.
-	 * @param string $content_range Content-Range header, if any.
-	 * @return bool
+	 * @param string $path File.
+	 * @return string '' when valid, otherwise what is wrong and the byte offset.
 	 */
-	public static function saved_feed_ok( $code, $path, $content_range = '' ) {
-		$code = (int) $code;
-		if ( 200 !== $code && 206 !== $code ) {
-			return false;
-		}
-		if ( ! is_string( $path ) || ! is_file( $path ) ) {
-			return false;
-		}
-		$size = filesize( $path );
-		if ( false === $size || $size < 1024 ) {
-			return false;
-		}
-		if ( 206 === $code && '' !== (string) $content_range && ! self::range_covers_file( $content_range, (int) $size ) ) {
-			return false;
-		}
-		$fh = fopen( $path, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- reading the ends of a feed file.
+	public static function json_file_error( $path ) {
+		$fh = is_string( $path ) && is_file( $path ) ? fopen( $path, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming a large local file.
 		if ( ! $fh ) {
-			return false;
+			return 'the file could not be opened';
 		}
-		$head = (string) fread( $fh, 64 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-		fseek( $fh, max( 0, (int) $size - 64 ), SEEK_SET );
-		$tail = (string) fread( $fh, 64 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		static $stop = null;
+		if ( null === $stop ) {
+			$stop = "\"\\";
+			for ( $c = 0; $c < 32; $c++ ) {
+				$stop .= chr( $c );
+			}
+		}
+		$stack  = array();
+		$expect = 'V';   // V value, VA value or ], KO key or }, K key, C colon, N comma or close, E end.
+		$in_str = false;
+		$is_key = false;
+		$esc    = 0;     // 0 none, 1 after backslash, 2-5 hex digits left + 1.
+		$num    = null;
+		$lit    = null;
+		$base   = 0;
+		$error  = '';
+		while ( '' === $error && ! feof( $fh ) ) {
+			$chunk = (string) fread( $fh, 1048576 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+			$len   = strlen( $chunk );
+			$i     = ( 0 === $base && 0 === strncmp( $chunk, "\xEF\xBB\xBF", 3 ) ) ? 3 : 0;
+			while ( $i < $len ) {
+				if ( $in_str ) {
+					if ( $esc > 0 ) {
+						$c = $chunk[ $i ];
+						if ( 1 === $esc ) {
+							if ( 'u' === $c ) {
+								$esc = 5;
+							} elseif ( false !== strpos( '"\\/bfnrt', $c ) ) {
+								$esc = 0;
+							} else {
+								$error = 'bad escape';
+								break;
+							}
+						} elseif ( ctype_xdigit( $c ) ) {
+							$esc = 2 === $esc ? 0 : $esc - 1;
+						} else {
+							$error = 'bad \\u escape';
+							break;
+						}
+						++$i;
+						continue;
+					}
+					$i += strcspn( $chunk, $stop, $i );
+					if ( $i >= $len ) {
+						break;
+					}
+					$c = $chunk[ $i ];
+					++$i;
+					if ( '\\' === $c ) {
+						$esc = 1;
+						continue;
+					}
+					if ( '"' !== $c ) {
+						$error = 'control character in a string';
+						--$i;
+						break;
+					}
+					$in_str = false;
+					if ( $is_key ) {
+						$expect = 'C';
+					} else {
+						$expect = array() === $stack ? 'E' : 'N';
+					}
+					continue;
+				}
+				if ( null !== $num ) {
+					$n    = strspn( $chunk, '0123456789+-.eE', $i );
+					$num .= substr( $chunk, $i, $n );
+					$i   += $n;
+					if ( $i >= $len ) {
+						break;
+					}
+					if ( 1 !== preg_match( '/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/', $num ) ) {
+						$error = 'bad number';
+						break;
+					}
+					$num    = null;
+					$expect = array() === $stack ? 'E' : 'N';
+					continue;
+				}
+				if ( null !== $lit ) {
+					$n    = strspn( $chunk, 'abcdefghijklmnopqrstuvwxyz', $i );
+					$lit .= substr( $chunk, $i, $n );
+					$i   += $n;
+					if ( $i >= $len ) {
+						break;
+					}
+					if ( 'true' !== $lit && 'false' !== $lit && 'null' !== $lit ) {
+						$error = 'bad literal';
+						break;
+					}
+					$lit    = null;
+					$expect = array() === $stack ? 'E' : 'N';
+					continue;
+				}
+				$i += strspn( $chunk, " \t\r\n", $i );
+				if ( $i >= $len ) {
+					break;
+				}
+				$c = $chunk[ $i ];
+				if ( 'V' === $expect || 'VA' === $expect ) {
+					if ( 'VA' === $expect && ']' === $c ) {
+						array_pop( $stack );
+						$expect = array() === $stack ? 'E' : 'N';
+					} elseif ( array() === $stack && '{' !== $c ) {
+						$error = 'the feed is not a JSON object';
+						break;
+					} elseif ( '{' === $c ) {
+						$stack[] = 'o';
+						$expect  = 'KO';
+					} elseif ( '[' === $c ) {
+						$stack[] = 'a';
+						$expect  = 'VA';
+					} elseif ( '"' === $c ) {
+						$in_str = true;
+						$is_key = false;
+					} elseif ( '-' === $c || ctype_digit( $c ) ) {
+						$num = '';
+						continue;
+					} elseif ( 't' === $c || 'f' === $c || 'n' === $c ) {
+						$lit = '';
+						continue;
+					} else {
+						$error = 'unexpected character';
+						break;
+					}
+				} elseif ( 'KO' === $expect || 'K' === $expect ) {
+					if ( 'KO' === $expect && '}' === $c ) {
+						array_pop( $stack );
+						$expect = array() === $stack ? 'E' : 'N';
+					} elseif ( '"' === $c ) {
+						$in_str = true;
+						$is_key = true;
+					} else {
+						$error = 'expected a key';
+						break;
+					}
+				} elseif ( 'C' === $expect ) {
+					if ( ':' !== $c ) {
+						$error = 'expected a colon';
+						break;
+					}
+					$expect = 'V';
+				} elseif ( 'N' === $expect ) {
+					$top = end( $stack );
+					if ( ',' === $c ) {
+						$expect = 'o' === $top ? 'K' : 'V';
+					} elseif ( ( '}' === $c && 'o' === $top ) || ( ']' === $c && 'a' === $top ) ) {
+						array_pop( $stack );
+						$expect = array() === $stack ? 'E' : 'N';
+					} else {
+						$error = 'expected a comma or a closing bracket';
+						break;
+					}
+				} else {
+					$error = 'data after the end of the feed';
+					break;
+				}
+				++$i;
+			}
+			if ( '' !== $error ) {
+				$error .= ' at byte ' . ( $base + $i );
+			}
+			$base += $len;
+		}
 		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-
-		return self::starts_json_object( $head ) && self::ends_json_object( $tail );
-	}
-
-	/**
-	 * Content-Range covers this file from the first byte through the last.
-	 *
-	 * @param string $header Content-Range value.
-	 * @param int    $bytes  File size.
-	 * @return bool
-	 */
-	public static function range_covers_file( $header, $bytes ) {
-		if ( ! is_string( $header ) || 1 !== preg_match( '/bytes\s+(\d+)-(\d+)\/(\d+)/', $header, $m ) ) {
-			return false;
+		if ( '' !== $error ) {
+			return $error;
 		}
-		$start = (int) $m[1];
-		$end   = (int) $m[2];
-		$total = (int) $m[3];
+		if ( 0 === $base ) {
+			return 'the file is empty';
+		}
+		if ( 'E' !== $expect || $in_str || null !== $num || null !== $lit ) {
+			return 'the feed ends early at byte ' . $base;
+		}
 
-		return 0 === $start && $total > 0 && ( $end + 1 ) === $total && (int) $bytes === $total;
-	}
-
-	/**
-	 * @param string $head Leading bytes.
-	 * @return bool
-	 */
-	private static function starts_json_object( $head ) {
-		$head = ltrim( $head, "\xEF\xBB\xBF \t\r\n" );
-
-		return isset( $head[0] ) && '{' === $head[0];
-	}
-
-	/**
-	 * @param string $tail Trailing bytes.
-	 * @return bool
-	 */
-	private static function ends_json_object( $tail ) {
-		$tail = rtrim( $tail, " \t\r\n" );
-		$n    = strlen( $tail );
-
-		return $n > 0 && '}' === $tail[ $n - 1 ];
+		return '';
 	}
 
 	/* --------------------------------------------------------------------
@@ -639,64 +802,64 @@ class RW_Maint_Vulnerabilities {
 			return $status;
 		}
 
-		$file = self::fetch_feed();
-		if ( is_wp_error( $file ) ) {
-			$status['error'] = $file->get_error_message();
-			update_option( self::STATUS, $status, false );
-			return $status;
-		}
-
 		$wanted = array();
 		foreach ( array_keys( $inventory ) as $k ) {
 			$wanted[ substr( $k, (int) strpos( $k, ':' ) + 1 ) ] = true;
 		}
-		$after = array();
-		$read  = self::each_record(
-			$file,
-			$wanted,
-			static function ( $record ) use ( $inventory, &$after ) {
-				foreach ( self::match_record( $record, $inventory ) as $f ) {
-					$after[ self::key( $f ) ] = $f;
-				}
+		$feed                     = self::fetch_feed();
+		$status['scanner_source'] = $feed['source'];
+		$after                    = array();
+		$got                      = self::read_first_good( $feed['files'], $wanted, 'slug' );
+		$read                     = false === $got ? false : $got['count'];
+		foreach ( false === $got ? array() : $got['records'] as $record ) {
+			foreach ( self::match_record( $record, $inventory ) as $f ) {
+				$after[ self::key( $f ) ] = $f;
 			}
-		);
+		}
 		if ( false === $read ) {
-			$status['error'] = 'The downloaded feed could not be read.';
+			$status['error'] = '' !== $feed['error'] ? $feed['error'] : 'The scanner feed could not be read.';
+			$status['retry'] = self::schedule_retry( $feed );
 			update_option( self::STATUS, $status, false );
 			return $status;
 		}
 		$status['records'] = (int) $read;
+		if ( '' !== $feed['error'] ) {
+			$status['error'] = $feed['error'];
+		}
 
 		if ( array() !== $after ) {
-			$intel_file = self::fetch_production_feed();
-			if ( is_wp_error( $intel_file ) ) {
-				$status['error'] = $intel_file->get_error_message() . ' Findings have no CVSS score from this run.';
-			} else {
-				$status['production_bytes'] = (int) filesize( $intel_file );
-				$ids                        = array();
-				foreach ( $after as $f ) {
-					$ids[ $f['vuln_id'] ] = true;
-				}
-				$intel  = array();
-				$read_p = self::each_record(
-					$intel_file,
-					$ids,
-					static function ( $record ) use ( &$intel ) {
-						$row = self::intel_from_record( $record );
-						if ( is_array( $row ) ) {
-							$intel[ $row['id'] ] = $row;
-						}
-					},
-					'id'
-				);
-				if ( false === $read_p ) {
-					$status['error'] = 'The Wordfence production feed could not be read. Findings have no CVSS score from this run.';
-				} else {
-					$status['intel_records'] = (int) $read_p;
-					$after                   = self::apply_intel( $after, $intel );
+			$prod                        = self::fetch_production_feed();
+			$status['production_source'] = $prod['source'];
+			$ids                         = array();
+			foreach ( $after as $f ) {
+				$ids[ $f['vuln_id'] ] = true;
+			}
+			$got_p  = self::read_first_good( $prod['files'], $ids, 'id' );
+			$read_p = false === $got_p ? false : $got_p['count'];
+			$intel  = array();
+			foreach ( false === $got_p ? array() : $got_p['records'] as $record ) {
+				$row = self::intel_from_record( $record );
+				if ( is_array( $row ) ) {
+					$intel[ $row['id'] ] = $row;
 				}
 			}
+			if ( false === $read_p ) {
+				// Nothing complete to read: no partial scores.
+				$status['production_source'] = 'failed';
+				$status['error']             = trim( $status['error'] . ' ' . ( '' !== $prod['error'] ? $prod['error'] : 'The Wordfence production feed could not be read.' ) . ' Findings have no CVSS score from this run.' );
+				$status['retry']             = self::schedule_retry( $prod );
+			} else {
+				if ( '' !== $prod['error'] ) {
+					$status['error'] = trim( $status['error'] . ' ' . $prod['error'] );
+				}
+				$status['intel_records']    = (int) $read_p;
+				$status['production_bytes'] = (int) filesize( $got_p['file'] );
+				$after                      = self::apply_intel( $after, $intel );
+			}
 		}
+		$before = get_option( self::FINDINGS, array() );
+		$before = is_array( $before ) ? $before : array();
+		$after  = self::carry_over( $before, $after );
 		foreach ( $after as $f ) {
 			if ( isset( $f['score'] ) && is_numeric( $f['score'] ) ) {
 				++$status['scored'];
@@ -704,14 +867,17 @@ class RW_Maint_Vulnerabilities {
 		}
 		$status['findings'] = count( $after );
 
-		$before = get_option( self::FINDINGS, array() );
-		$before = is_array( $before ) ? $before : array();
 		$change = self::diff( $before, $after );
 		$now    = time();
 		foreach ( $change['new'] as $f ) {
 			RW_Maint_Observations::record( (int) $f['site'], 'vuln', 'found', 'wordfence_intelligence', null, $now, substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'] . ': ' . $f['title'], 0, 191 ), $f['score'] );
-			if ( self::alerts( $f ) && class_exists( 'RW_Maint_Events' ) ) {
-				RW_Maint_Events::vuln_found( $f );
+		}
+		$status['alerted'] = 0;
+		foreach ( $after as $k => $f ) {
+			if ( empty( $f['alerted'] ) && self::alerts( $f ) && class_exists( 'RW_Maint_Events' ) ) {
+				RW_Maint_Events::vuln_found( $f ); // Kept in the outbox if the portal is down.
+				$after[ $k ]['alerted'] = true;
+				++$status['alerted'];
 			}
 		}
 		foreach ( $change['resolved'] as $f ) {
@@ -726,6 +892,62 @@ class RW_Maint_Vulnerabilities {
 		}
 
 		return $status;
+	}
+
+	/**
+	 * Read the first good copy that reads completely. A copy that does not
+	 * (cut or damaged on disk) is deleted and the next one is tried; records
+	 * from a copy that failed are thrown away, never half-applied.
+	 *
+	 * @param array<int,string>  $files  Good copies, newest first.
+	 * @param array<string,bool> $wanted Slugs or ids.
+	 * @param string             $field  slug or id.
+	 * @return array{count:int,records:array<int,array<string,mixed>>,file:string}|false
+	 */
+	private static function read_first_good( array $files, array $wanted, $field ) {
+		foreach ( $files as $file ) {
+			$records = array();
+			$count   = self::each_record(
+				$file,
+				$wanted,
+				static function ( $record ) use ( &$records ) {
+					$records[] = $record;
+				},
+				$field
+			);
+			if ( false !== $count ) {
+				return array(
+					'count'   => (int) $count,
+					'records' => $records,
+					'file'    => $file,
+				);
+			}
+			self::forget_copy( $file );
+		}
+
+		return false;
+	}
+
+	/**
+	 * After a rate limit or server error with no good copy to fall back on,
+	 * run once more later (Retry-After, at least 15 minutes, at most 6 hours).
+	 *
+	 * @param array{source:string,retry_after:int|null,code:int} $fetch fetch_cached() result.
+	 * @return int 0, or when the retry is due.
+	 */
+	private static function schedule_retry( array $fetch ) {
+		$code = (int) $fetch['code'];
+		if ( 'failed' !== $fetch['source'] || ! ( 0 === $code || 429 === $code || $code >= 500 ) || ! function_exists( 'wp_schedule_single_event' ) ) {
+			return 0;
+		}
+		$next = function_exists( 'wp_next_scheduled' ) ? wp_next_scheduled( self::RETRY_HOOK ) : false;
+		if ( $next ) {
+			return (int) $next;
+		}
+		$at = time() + min( 21600, max( 900, (int) $fetch['retry_after'] ) );
+		wp_schedule_single_event( $at, self::RETRY_HOOK );
+
+		return $at;
 	}
 
 	/**
@@ -760,64 +982,145 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * Download the Scanner Feed to a private file, at most once a day.
+	 * The Scanner Feed: a private file, downloaded at most once in FRESH_FOR.
 	 *
-	 * @return string|WP_Error File path.
+	 * @return array{files:array<int,string>,source:string,error:string,retry_after:int|null,code:int}
 	 */
 	public static function fetch_feed() {
 		return self::fetch_cached( self::FEED_URL, 'wfi-scanner-feed.json', 'fetched', 'bytes', 'scanner feed' );
 	}
 
 	/**
-	 * Download the Production Feed (CVSS, severity, CVE) the same way.
+	 * The Production Feed (CVSS, severity, CVE), the same way.
 	 *
-	 * @return string|WP_Error File path.
+	 * @return array{files:array<int,string>,source:string,error:string,retry_after:int|null,code:int}
 	 */
 	public static function fetch_production_feed() {
 		return self::fetch_cached( self::PRODUCTION_URL, 'wfi-production-feed.json', 'production_fetched', 'production_bytes', 'production feed' );
 	}
 
 	/**
+	 * Use today's copy, or download a new one. A download is written to a
+	 * temp file and only renamed into place once json_file_error() and the
+	 * size check pass, so the cached file is always a complete feed. The
+	 * copy it replaces is kept as .prev.
+	 *
+	 * files lists the good copies to read, newest first, all within
+	 * KEEP_GOOD_FOR. source is fresh, cached, fallback (download failed, an
+	 * older good copy is used) or failed (nothing usable).
+	 *
 	 * @param string $url         Feed URL.
 	 * @param string $name        File name.
-	 * @param string $fetched_key Option field for the last good download.
-	 * @param string $bytes_key   Option field for the size.
-	 * @param string $label       Short name for errors. No secrets.
-	 * @return string|WP_Error
+	 * @param string $fetched_key Meta field for when the current copy was downloaded.
+	 * @param string $bytes_key   Meta field for its size.
+	 * @param string $label       Short name for messages. No secrets.
+	 * @return array{files:array<int,string>,source:string,error:string,retry_after:int|null,code:int}
 	 */
 	private static function fetch_cached( $url, $name, $fetched_key, $bytes_key, $label ) {
+		$out = array(
+			'files'       => array(),
+			'source'      => 'failed',
+			'error'       => '',
+			'retry_after' => null,
+			'code'        => 0,
+		);
 		$dir = self::private_dir();
 		if ( is_wp_error( $dir ) ) {
-			return $dir;
+			$out['error'] = $dir->get_error_message();
+			return $out;
 		}
 		$file = $dir . '/' . $name;
-		$meta = get_option( self::FEED_META, array() );
-		$meta = is_array( $meta ) ? $meta : array();
-		if ( file_exists( $file ) && ! empty( $meta[ $fetched_key ] ) && time() - (int) $meta[ $fetched_key ] < 20 * HOUR_IN_SECONDS ) {
-			return $file;
+		$meta = self::feed_meta();
+		$now  = time();
+		if ( is_file( $file ) && ! empty( $meta[ $fetched_key ] ) && $now - (int) $meta[ $fetched_key ] < self::FRESH_FOR ) {
+			$out['files']  = self::good_copies( $file, $fetched_key );
+			$out['source'] = 'cached';
+			return $out;
 		}
-		$tmp  = $file . '.part';
-		$code = self::download_feed( $url, $tmp );
-		if ( ! self::saved_feed_ok( $code, $tmp ) ) {
-			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
-			if ( file_exists( $file ) ) {
-				return $file; // Yesterday's copy is better than nothing.
-			}
-			return new WP_Error( 'rw_vuln_feed', self::download_error( $code, $label ) );
-		}
-		rename( $tmp, $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-		$meta[ $fetched_key ] = time();
-		$meta[ $bytes_key ]   = (int) filesize( $file );
-		update_option( self::FEED_META, $meta, false );
 
-		return $file;
+		$tmp    = $file . '.part-' . bin2hex( random_bytes( 6 ) );
+		$result = self::download_with_retries( $url, $tmp );
+		if ( $result['ok'] ) {
+			if ( is_file( $file ) ) {
+				rename( $file, $file . '.prev' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+				$meta[ $fetched_key . '_prev' ] = isset( $meta[ $fetched_key ] ) ? (int) $meta[ $fetched_key ] : 0;
+			}
+			if ( ! rename( $tmp, $file ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+				self::unlink_quiet( $tmp );
+				$out['error'] = 'The ' . $label . ' could not be saved.';
+				update_option( self::FEED_META, $meta, false );
+				$out['files']  = self::good_copies( $file, $fetched_key );
+				$out['source'] = array() === $out['files'] ? 'failed' : 'fallback';
+				return $out;
+			}
+			$meta[ $fetched_key ] = $now;
+			$meta[ $bytes_key ]   = (int) filesize( $file );
+			update_option( self::FEED_META, $meta, false );
+			$out['files']  = self::good_copies( $file, $fetched_key );
+			$out['source'] = 'fresh';
+			$out['code']   = 200;
+			return $out;
+		}
+
+		self::unlink_quiet( $tmp );
+		$out['code']        = (int) $result['code'];
+		$out['retry_after'] = $result['retry_after'];
+		$out['files']       = self::good_copies( $file, $fetched_key );
+		$out['source']      = array() === $out['files'] ? 'failed' : 'fallback';
+		$out['error']       = self::download_error( $result, $label ) . ( 'fallback' === $out['source'] ? ' Using the last good copy.' : '' );
+
+		return $out;
+	}
+
+	/**
+	 * @return array<string,int>
+	 */
+	private static function feed_meta() {
+		$meta = get_option( self::FEED_META, array() );
+
+		return is_array( $meta ) ? $meta : array();
+	}
+
+	/**
+	 * The current and previous good copies still inside KEEP_GOOD_FOR, newest first.
+	 *
+	 * @param string $file        Current copy.
+	 * @param string $fetched_key Meta field.
+	 * @return array<int,string>
+	 */
+	private static function good_copies( $file, $fetched_key ) {
+		$meta = self::feed_meta();
+		$now  = time();
+		$out  = array();
+		foreach ( array( $file => $fetched_key, $file . '.prev' => $fetched_key . '_prev' ) as $path => $key ) {
+			if ( is_file( $path ) && ! empty( $meta[ $key ] ) && $now - (int) $meta[ $key ] < self::KEEP_GOOD_FOR ) {
+				$out[] = $path;
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * A cached copy failed to read: delete it so it is never used again.
+	 *
+	 * @param string $path Copy.
+	 * @return void
+	 */
+	private static function forget_copy( $path ) {
+		$prev  = '.prev' === substr( $path, -5 );
+		$field = ( false !== strpos( basename( $path ), 'production' ) ? 'production_fetched' : 'fetched' ) . ( $prev ? '_prev' : '' );
+		$meta  = self::feed_meta();
+		unset( $meta[ $field ] );
+		update_option( self::FEED_META, $meta, false );
+		self::unlink_quiet( $path );
 	}
 
 	/**
 	 * @return string|WP_Error Directory path.
 	 */
 	private static function private_dir() {
-		$dir = trailingslashit( WP_CONTENT_DIR ) . 'rw-maint-private';
+		$dir = apply_filters( 'rw_maint_vuln_dir', trailingslashit( WP_CONTENT_DIR ) . 'rw-maint-private' );
 		if ( ! wp_mkdir_p( $dir ) ) {
 			return new WP_Error( 'rw_vuln_dir', 'The feed folder could not be created.' );
 		}
@@ -830,94 +1133,150 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * Stream a feed to $dest. Accepts HTTP 200 and 206. A 206 whose
-	 * Content-Range is only part of the file is continued with Range until
-	 * the file is complete. The API key is sent only as a Bearer header.
+	 * Try a download up to MAX_ATTEMPTS times. Rate limits (429), server
+	 * errors (5xx), transport failures and corrupt bodies are retried, after
+	 * Retry-After when the server sends one, otherwise 30 s then 60 s. A wait
+	 * longer than MAX_RETRY_WAIT, or past MAX_TOTAL_WAIT in all, is not
+	 * slept: the attempt stops and the caller falls back to a good copy.
 	 *
-	 * @param string $url  Feed URL.
-	 * @param string $dest Temp path.
-	 * @return int HTTP status, or 0 on a transport failure. The file remains only when it passed saved_feed_ok.
+	 * @param string $url URL.
+	 * @param string $tmp Temp file.
+	 * @return array{ok:bool,code:int,reason:string,retry_after:int|null,attempts:int}
 	 */
-	private static function download_feed( $url, $dest ) {
-		@unlink( $dest ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.unlink_unlink
-		$offset = 0;
-		$code   = 0;
-		for ( $attempt = 0; $attempt < 256; $attempt++ ) {
-			$part    = $dest . '.chunk';
-			$headers = array(
-				'Authorization' => 'Bearer ' . self::api_key(),
-				'Accept'        => 'application/json',
-			);
-			if ( $offset > 0 ) {
-				$headers['Range'] = 'bytes=' . $offset . '-';
+	private static function download_with_retries( $url, $tmp ) {
+		$waited = 0;
+		$result = array();
+		for ( $attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++ ) {
+			$result             = self::download_once( $url, $tmp );
+			$result['attempts'] = $attempt;
+			if ( $result['ok'] ) {
+				return $result;
 			}
-			$response = wp_remote_get(
-				$url,
-				array(
-					'timeout'  => 300,
-					'stream'   => true,
-					'filename' => $part,
-					'headers'  => $headers,
-				)
-			);
-			$code  = is_wp_error( $response ) ? 0 : (int) wp_remote_retrieve_response_code( $response );
-			$range = self::header_value( $response, 'content-range' );
-			$got   = file_exists( $part ) ? (int) filesize( $part ) : 0;
-			if ( ( 200 !== $code && 206 !== $code ) || $got < 1 ) {
-				self::unlink_quiet( $part );
-				self::unlink_quiet( $dest );
-				return $code;
+			$code      = (int) $result['code'];
+			$retryable = 0 === $code || 429 === $code || $code >= 500 || ( $code >= 200 && $code < 300 ); // A 2xx that failed a check (cut, partial 206, bad digest) is fetched again whole.
+			if ( ! $retryable || self::MAX_ATTEMPTS === $attempt ) {
+				return $result;
 			}
-			if ( 200 === $code && $offset > 0 ) {
-				self::unlink_quiet( $dest );
-				rename( $part, $dest ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-				if ( self::saved_feed_ok( 200, $dest ) ) {
-					return 200;
-				}
-				self::unlink_quiet( $dest );
-				return 200;
+			$wait = null !== $result['retry_after'] ? (int) $result['retry_after'] : 30 * ( 2 ** ( $attempt - 1 ) );
+			if ( $wait > self::MAX_RETRY_WAIT || $waited + $wait > self::MAX_TOTAL_WAIT ) {
+				return $result;
 			}
-			if ( ! self::append_file( $part, $dest ) ) {
-				self::unlink_quiet( $part );
-				self::unlink_quiet( $dest );
-				return 0;
-			}
-			self::unlink_quiet( $part );
-			$size = (int) filesize( $dest );
-			if ( $size > self::MAX_FEED_BYTES || $size < $offset + $got ) {
-				self::unlink_quiet( $dest );
-				return 0;
-			}
-			if ( 200 === $code || ( 206 === $code && '' === $range ) ) {
-				if ( self::saved_feed_ok( $code, $dest ) ) {
-					return $code;
-				}
-				self::unlink_quiet( $dest );
-				return $code;
-			}
-			if ( 1 !== preg_match( '/bytes\s+(\d+)-(\d+)\/(\d+)/', $range, $m ) ) {
-				self::unlink_quiet( $dest );
-				return $code;
-			}
-			$start = (int) $m[1];
-			$end   = (int) $m[2];
-			$total = (int) $m[3];
-			if ( $start !== $offset || $size !== $end + 1 || $end < $start || $total < 1 || $end + 1 <= $offset ) {
-				self::unlink_quiet( $dest );
-				return $code;
-			}
-			if ( $end + 1 >= $total ) {
-				if ( self::saved_feed_ok( 206, $dest, $range ) ) {
-					return 206;
-				}
-				self::unlink_quiet( $dest );
-				return 206;
-			}
-			$offset = $end + 1;
+			call_user_func( apply_filters( 'rw_maint_vuln_sleep', 'sleep' ), $wait );
+			$waited += $wait;
 		}
-		self::unlink_quiet( $dest );
 
-		return $code;
+		return $result;
+	}
+
+	/**
+	 * One plain download (no Range, no resume) to $tmp, then checks:
+	 * HTTP 200, the byte count against Content-Length, Content-MD5 or a
+	 * sha-256 Content-Digest/Digest when sent, and json_file_error(). The
+	 * API key is sent only as a Bearer header. $tmp is deleted on failure.
+	 *
+	 * @param string $url URL.
+	 * @param string $tmp Temp file.
+	 * @return array{ok:bool,code:int,reason:string,retry_after:int|null,attempts:int}
+	 */
+	private static function download_once( $url, $tmp ) {
+		self::unlink_quiet( $tmp );
+		$out      = array(
+			'ok'          => false,
+			'code'        => 0,
+			'reason'      => '',
+			'retry_after' => null,
+			'attempts'    => 1,
+		);
+		$response = call_user_func(
+			apply_filters( 'rw_maint_vuln_http', 'wp_remote_get' ),
+			$url,
+			array(
+				'timeout'  => 600,
+				'stream'   => true,
+				'filename' => $tmp,
+				'headers'  => array(
+					'Authorization'   => 'Bearer ' . self::api_key(),
+					'Accept'          => 'application/json',
+					'Accept-Encoding' => 'identity',
+				),
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			self::unlink_quiet( $tmp );
+			$out['reason'] = 'the connection failed';
+			return $out;
+		}
+		$out['code']        = (int) wp_remote_retrieve_response_code( $response );
+		$out['retry_after'] = self::retry_after( self::header_value( $response, 'retry-after' ) );
+		if ( 200 !== $out['code'] ) {
+			self::unlink_quiet( $tmp );
+			$out['reason'] = 'HTTP ' . $out['code'];
+			return $out;
+		}
+		clearstatcache( true, $tmp );
+		$size = is_file( $tmp ) ? (int) filesize( $tmp ) : 0;
+		$want = self::header_value( $response, 'content-length' );
+		$enc  = strtolower( trim( self::header_value( $response, 'content-encoding' ) ) );
+		if ( $size > self::MAX_FEED_BYTES ) {
+			$out['reason'] = 'the file is larger than ' . self::MAX_FEED_BYTES . ' bytes';
+		} elseif ( ctype_digit( $want ) && ( '' === $enc || 'identity' === $enc ) && (int) $want !== $size ) {
+			$out['reason'] = 'got ' . $size . ' of ' . (int) $want . ' bytes';
+		} else {
+			$out['reason'] = self::digest_error( $response, $tmp );
+			if ( '' === $out['reason'] ) {
+				$bad           = self::json_file_error( $tmp );
+				$out['reason'] = '' === $bad ? '' : 'not valid JSON (' . $bad . ')';
+			}
+		}
+		if ( '' !== $out['reason'] ) {
+			self::unlink_quiet( $tmp );
+			return $out;
+		}
+		$out['ok'] = true;
+
+		return $out;
+	}
+
+	/**
+	 * Compare the file with Content-MD5 or a sha-256 Content-Digest/Digest,
+	 * when the server sends one.
+	 *
+	 * @param mixed  $response HTTP response.
+	 * @param string $file     Saved body.
+	 * @return string '' when it matches or no digest was sent.
+	 */
+	private static function digest_error( $response, $file ) {
+		$md5 = trim( self::header_value( $response, 'content-md5' ) );
+		if ( '' !== $md5 && base64_encode( (string) hash_file( 'md5', $file, true ) ) !== $md5 ) { // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- Content-MD5 is base64.
+			return 'the Content-MD5 does not match';
+		}
+		foreach ( array( 'content-digest', 'digest' ) as $name ) {
+			$value = self::header_value( $response, $name );
+			if ( 1 === preg_match( '/sha-256=:?([A-Za-z0-9+\/=]+):?/i', $value, $m ) && base64_encode( (string) hash_file( 'sha256', $file, true ) ) !== $m[1] ) { // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- digests are base64.
+				return 'the sha-256 digest does not match';
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * Seconds to wait from a Retry-After value (seconds or an HTTP date).
+	 *
+	 * @param string $value Header.
+	 * @return int|null
+	 */
+	public static function retry_after( $value ) {
+		$value = trim( (string) $value );
+		if ( '' === $value ) {
+			return null;
+		}
+		if ( ctype_digit( $value ) ) {
+			return (int) $value;
+		}
+		$at = strtotime( $value );
+
+		return false === $at ? null : max( 0, $at - time() );
 	}
 
 	/**
@@ -938,32 +1297,6 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * Append one chunk without reading it into a string.
-	 *
-	 * @param string $from Chunk path.
-	 * @param string $to   Destination path.
-	 * @return bool
-	 */
-	private static function append_file( $from, $to ) {
-		$in  = fopen( $from, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		$out = fopen( $to, 'ab' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-		if ( ! $in || ! $out ) {
-			if ( $in ) {
-				fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-			}
-			if ( $out ) {
-				fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-			}
-			return false;
-		}
-		stream_copy_to_stream( $in, $out );
-		fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-
-		return true;
-	}
-
-	/**
 	 * @param string $path File.
 	 * @return void
 	 */
@@ -974,26 +1307,25 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * @param int    $code  HTTP status.
-	 * @param string $label scanner feed or production feed.
+	 * @param array{code:int,reason:string,retry_after:int|null,attempts:int} $result Last attempt.
+	 * @param string                                                          $label  scanner feed or production feed.
 	 * @return string
 	 */
-	private static function download_error( $code, $label ) {
-		$code = (int) $code;
+	private static function download_error( array $result, $label ) {
+		$code  = (int) $result['code'];
+		$tries = (int) $result['attempts'];
+		$after = ' after ' . $tries . ' ' . ( 1 === $tries ? 'try' : 'tries' );
 		if ( 401 === $code || 403 === $code ) {
 			return 'Wordfence refused the API key (' . $label . ').';
 		}
 		if ( 429 === $code ) {
-			return 'Wordfence rate-limited the ' . $label . ' (HTTP 429).';
-		}
-		if ( 206 === $code ) {
-			return 'The Wordfence ' . $label . ' download was incomplete (HTTP 206).';
+			return 'Wordfence rate-limited the ' . $label . ' (HTTP 429' . ( null !== $result['retry_after'] ? ', retry after ' . (int) $result['retry_after'] . ' s' : '' ) . ')' . $after . '.';
 		}
 		if ( 200 === $code ) {
-			return 'The Wordfence ' . $label . ' was not a complete feed (HTTP 200).';
+			return 'The Wordfence ' . $label . ' download was rejected: ' . $result['reason'] . $after . '.';
 		}
 
-		return 'The Wordfence ' . $label . ' could not be downloaded (HTTP ' . $code . ').';
+		return 'The Wordfence ' . $label . ' could not be downloaded (' . $result['reason'] . ')' . $after . '.';
 	}
 
 	/**

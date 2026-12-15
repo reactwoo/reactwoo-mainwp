@@ -167,16 +167,6 @@ file_put_contents( $vu_cut, substr( json_encode( array( 'cf7-2020-35489' => $vu_
 rw_test( 'P3-07 a truncated feed is not treated as readable', false === RW_Maint_Vulnerabilities::each_record( $vu_cut, array( 'cf7-2020-35489' => true ), static function () {}, 'id' ) );
 unlink( $vu_cut );
 
-$vu_body = tempnam( sys_get_temp_dir(), 'wfi' );
-file_put_contents( $vu_body, '{' . str_repeat( 'a', 1200 ) . '}' );
-$vu_len = (int) filesize( $vu_body );
-rw_test( 'P3-07 HTTP 206 is a usable feed only when the body is a complete JSON object', RW_Maint_Vulnerabilities::saved_feed_ok( 206, $vu_body ) && RW_Maint_Vulnerabilities::saved_feed_ok( 200, $vu_body ) && RW_Maint_Vulnerabilities::saved_feed_ok( 206, $vu_body, 'bytes 0-' . ( $vu_len - 1 ) . '/' . $vu_len ) && ! RW_Maint_Vulnerabilities::saved_feed_ok( 206, $vu_body, 'bytes 0-100/' . ( $vu_len * 2 ) ) && ! RW_Maint_Vulnerabilities::saved_feed_ok( 401, $vu_body ) && ! RW_Maint_Vulnerabilities::saved_feed_ok( 206, $vu_body, 'bytes 0-' . ( $vu_len - 1 ) . '/' . ( $vu_len + 50 ) ) );
-$vu_html = tempnam( sys_get_temp_dir(), 'wfi' );
-file_put_contents( $vu_html, '<html>' . str_repeat( 'e', 1200 ) . '</html>' );
-rw_test( 'P3-07 an HTML body is not stored as a feed', ! RW_Maint_Vulnerabilities::saved_feed_ok( 200, $vu_html ) && ! RW_Maint_Vulnerabilities::saved_feed_ok( 206, $vu_html ) );
-unlink( $vu_body );
-unlink( $vu_html );
-
 // The incident the hub files keeps the full title, the score, the severity and the CVE.
 $vu_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
 $vu_posted  = array();
@@ -207,3 +197,180 @@ rw_test( 'P3-07 the incident text keeps the full title, CVSS 8.1 High and the CV
 RW_Sites::$sites   = $vu_sites;
 $GLOBALS['rw_filters'] = $vu_filters;
 RW_Maint_Audit::$events = $vu_audit_before;
+
+
+// --- Feed downloads: validated before caching, no Range resume, retries, last good copy ---
+if ( ! defined( 'WP_CONTENT_DIR' ) ) {
+	define( 'WP_CONTENT_DIR', sys_get_temp_dir() );
+}
+if ( ! function_exists( 'wp_mkdir_p' ) ) {
+	function wp_mkdir_p( $dir ) {
+		return is_dir( $dir ) || mkdir( $dir, 0700, true );
+	}
+}
+$vu_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
+$vu_saved_options = isset( $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'] : array();
+$vu_dir           = sys_get_temp_dir() . '/rw-vuln-' . bin2hex( random_bytes( 4 ) );
+$vu_http          = array(); // Scripted responses, used in order.
+$vu_calls         = array();
+$vu_sleeps        = array();
+$GLOBALS['rw_filters']['rw_maint_vuln_dir']   = static function () use ( $vu_dir ) {
+	return $vu_dir;
+};
+$GLOBALS['rw_filters']['rw_maint_vuln_sleep'] = static function () use ( &$vu_sleeps ) {
+	return static function ( $s ) use ( &$vu_sleeps ) {
+		$vu_sleeps[] = $s;
+	};
+};
+$GLOBALS['rw_filters']['rw_maint_vuln_http']  = static function () use ( &$vu_http, &$vu_calls ) {
+	return static function ( $url, $args ) use ( &$vu_http, &$vu_calls ) {
+		$vu_calls[] = array( 'url' => $url, 'headers' => $args['headers'] );
+		$r          = array_shift( $vu_http );
+		if ( null === $r ) {
+			return new WP_Error( 'http', 'no more scripted responses' );
+		}
+		if ( isset( $r['body'] ) ) {
+			file_put_contents( $args['filename'], $r['body'] );
+		}
+		return array(
+			'response' => array( 'code' => $r['code'] ),
+			'headers'  => isset( $r['headers'] ) ? $r['headers'] : array(),
+		);
+	};
+};
+$vu_good_json = json_encode( array( 'cf7-2020-35489' => $vu_prod, 'no-score' => $vu_none ) );
+$vu_old_json  = json_encode( array( 'cf7-2020-35489' => array_merge( $vu_prod, array( 'title' => 'older copy' ) ) ) );
+$vu_prod_file = $vu_dir . '/wfi-production-feed.json';
+$vu_reset     = static function () use ( $vu_dir, &$vu_http, &$vu_calls, &$vu_sleeps ) {
+	foreach ( glob( $vu_dir . '/*' ) ?: array() as $f ) {
+		unlink( $f );
+	}
+	unset( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] );
+	$vu_http   = array();
+	$vu_calls  = array();
+	$vu_sleeps = array();
+};
+$vu_parts = static function () use ( $vu_dir ) {
+	return glob( $vu_dir . '/*.part-*' ) ?: array();
+};
+
+// The validator: a full parse, not just the braces.
+$vu_tmp = tempnam( sys_get_temp_dir(), 'wfi' );
+$vu_bad = array(
+	'cut'          => substr( $vu_good_json, 0, -3 ),
+	'spliced'      => '{"a":{"cvss":{"vector":"CVSS:3.1/AV:N/AC:L/PR:"6.0.0","to_inclusive":true}}}}',
+	'trailing'     => $vu_good_json . 'x',
+	'html'         => '<html>' . str_repeat( 'e', 1200 ) . '</html>',
+	'braces only'  => '{' . str_repeat( 'a', 1200 ) . '}',
+	'not object'   => '[1,2]',
+);
+$vu_bad_ok = true;
+foreach ( $vu_bad as $vu_case ) {
+	file_put_contents( $vu_tmp, $vu_case );
+	$vu_bad_ok = $vu_bad_ok && '' !== RW_Maint_Vulnerabilities::json_file_error( $vu_tmp );
+}
+file_put_contents( $vu_tmp, $vu_good_json );
+rw_test( 'P3-07 a feed must parse as JSON to the end: cut, spliced, trailing and brace-only files fail', $vu_bad_ok && '' === RW_Maint_Vulnerabilities::json_file_error( $vu_tmp ) );
+unlink( $vu_tmp );
+
+// A spliced 200 body (the staging failure) is rejected, retried, and never cached.
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
+	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
+	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a spliced or truncated download is rejected and not cached', 'failed' === $vu_r['source'] && array() === $vu_r['files'] && ! file_exists( $vu_prod_file ) && array() === $vu_parts() && 3 === count( $vu_calls ) && false !== strpos( $vu_r['error'], 'not valid JSON' ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
+
+// Short body against Content-Length is rejected even if what arrived parses.
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) ( strlen( $vu_good_json ) + 500 ) ) ),
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) strlen( $vu_good_json ) ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a body shorter than Content-Length is rejected; the full one is cached', 'fresh' === $vu_r['source'] && array( $vu_prod_file ) === $vu_r['files'] && 2 === count( $vu_calls ) && file_get_contents( $vu_prod_file ) === $vu_good_json && array() === $vu_parts() );
+
+// A Content-MD5 mismatch is rejected.
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-md5' => base64_encode( md5( 'other', true ) ) ) ),
+	array( 'code' => 401 ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a Content-MD5 mismatch is rejected, and 401 is not retried', 'failed' === $vu_r['source'] && 2 === count( $vu_calls ) && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'refused the API key' ) );
+
+// No resume: never a Range request, and a 206 continuation is not used.
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 206, 'body' => substr( $vu_good_json, 0, 40 ), 'headers' => array( 'content-range' => 'bytes 0-39/' . strlen( $vu_good_json ) ) ),
+	array( 'code' => 200, 'body' => $vu_good_json ),
+);
+$vu_r        = RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_no_range = true;
+foreach ( $vu_calls as $vu_c ) {
+	$vu_no_range = $vu_no_range && ! isset( $vu_c['headers']['Range'] ) && 'identity' === $vu_c['headers']['Accept-Encoding'];
+}
+rw_test( 'P3-07 a 206 partial is discarded and downloaded again in full (no Range resume)', 'fresh' === $vu_r['source'] && $vu_no_range && 2 === count( $vu_calls ) && file_get_contents( $vu_prod_file ) === $vu_good_json && false === strpos( (string) file_get_contents( dirname( __DIR__ ) . '/reactwoo-maint-bridge/includes/class-rw-maint-vulnerabilities.php' ), "'Range'" ) );
+
+// 429 honours Retry-After, then succeeds.
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 429, 'headers' => array( 'retry-after' => '45' ) ),
+	array( 'code' => 503 ),
+	array( 'code' => 200, 'body' => $vu_good_json ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 HTTP 429 waits for Retry-After, 5xx backs off, then the download succeeds', 'fresh' === $vu_r['source'] && array( 45, 60 ) === $vu_sleeps && 3 === count( $vu_calls ) );
+
+// A Retry-After beyond the cap is not slept; with a good copy from yesterday it is used.
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - 86400, 'production_bytes' => strlen( $vu_good_json ) );
+$vu_http = array( array( 'code' => 429, 'headers' => array( 'retry-after' => '3600' ) ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a long Retry-After is not slept, and the last good feed is used with a clear status', 'fallback' === $vu_r['source'] && array( $vu_prod_file ) === $vu_r['files'] && array() === $vu_sleeps && 1 === count( $vu_calls ) && 3600 === $vu_r['retry_after'] && false !== strpos( $vu_r['error'], 'HTTP 429' ) && false !== strpos( $vu_r['error'], 'last good copy' ) && file_get_contents( $vu_prod_file ) === $vu_good_json );
+
+// A good copy older than KEEP_GOOD_FOR is not used.
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] = time() - RW_Maint_Vulnerabilities::KEEP_GOOD_FOR - 10;
+$vu_http = array( array( 'code' => 429, 'headers' => array( 'retry-after' => '3600' ) ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a copy past its age limit is not used', 'failed' === $vu_r['source'] && array() === $vu_r['files'] );
+
+// A new good download keeps the old one as .prev; a copy damaged on disk is dropped and .prev is read instead, with no partial records.
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_old_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - 90000 );
+$vu_http = array( array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a new good download keeps the previous good copy', 'fresh' === $vu_r['source'] && array( $vu_prod_file, $vu_prod_file . '.prev' ) === $vu_r['files'] && file_get_contents( $vu_prod_file . '.prev' ) === $vu_old_json );
+// Damage the current copy after it was cached: matched records still decode, but the file is cut.
+file_put_contents( $vu_prod_file, substr( $vu_good_json, 0, -10 ) );
+$vu_read = new ReflectionMethod( 'RW_Maint_Vulnerabilities', 'read_first_good' );
+$vu_read->setAccessible( true );
+$vu_got = $vu_read->invoke( null, $vu_r['files'], array( 'cf7-2020-35489' => true ), 'id' );
+rw_test( 'P3-07 a damaged copy is not half-applied: it is deleted and the last good copy is read', is_array( $vu_got ) && $vu_prod_file . '.prev' === $vu_got['file'] && 1 === count( $vu_got['records'] ) && 'older copy' === $vu_got['records'][0]['title'] && ! file_exists( $vu_prod_file ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
+rw_test( 'P3-07 with no readable copy at all, nothing is returned', false === $vu_read->invoke( null, array( $vu_prod_file ), array( 'cf7-2020-35489' => true ), 'id' ) );
+
+// Today's copy is reused without a download.
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - 3600 );
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( "P3-07 today's validated copy is reused without downloading", 'cached' === $vu_r['source'] && array() === $vu_calls );
+
+// Retry-After parsing, and the key never reaches the status text.
+rw_test( 'P3-07 Retry-After accepts seconds and HTTP dates', 120 === RW_Maint_Vulnerabilities::retry_after( '120' ) && null === RW_Maint_Vulnerabilities::retry_after( '' ) && abs( RW_Maint_Vulnerabilities::retry_after( gmdate( 'D, d M Y H:i:s', time() + 300 ) . ' GMT' ) - 300 ) <= 2 && 0 === RW_Maint_Vulnerabilities::retry_after( 'Mon, 01 Jan 2001 00:00:00 GMT' ) );
+
+// A finding first stored without a score alerts once, on the run that scores it; known scores survive a failed production read.
+$vu_k        = RW_Maint_Vulnerabilities::key( $vu_enriched[ $vu_key ] );
+$vu_unscored = array_merge( $vu_enriched[ $vu_key ], array( 'score' => null, 'rating' => '', 'cve' => '' ) );
+$vu_first    = RW_Maint_Vulnerabilities::carry_over( array( $vu_k => $vu_unscored ), array( $vu_k => $vu_enriched[ $vu_key ] ) );
+$vu_kept     = RW_Maint_Vulnerabilities::carry_over( array( $vu_k => array_merge( $vu_enriched[ $vu_key ], array( 'alerted' => true ) ) ), array( $vu_k => $vu_unscored ) );
+rw_test( 'P3-07 an unscored finding that becomes CVSS 8.1 still alerts; an alerted one keeps its score and does not alert again', empty( $vu_first[ $vu_k ]['alerted'] ) && RW_Maint_Vulnerabilities::alerts( $vu_first[ $vu_k ] ) && 8.1 === $vu_kept[ $vu_k ]['score'] && 'CVE-2020-35489' === $vu_kept[ $vu_k ]['cve'] && true === $vu_kept[ $vu_k ]['alerted'] );
+
+$vu_reset();
+@rmdir( $vu_dir );
+$GLOBALS['rw_filters'] = $vu_saved_filters;
+$GLOBALS['rw_options'] = $vu_saved_options;

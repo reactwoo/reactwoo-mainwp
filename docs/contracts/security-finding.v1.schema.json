@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/security-finding/v1",
+  "title": "security.finding/v1",
+  "x-status": "draft",
+  "description": "Normalized observation for one canonical site finding. The trusted receiver binds site identity to authenticated context. Unknown or stale observations cannot resolve findings. No raw logs, credentials, or exploit content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "portal_site_id",
+    "finding_id",
+    "control_id",
+    "observed_at",
+    "valid_until",
+    "state",
+    "severity",
+    "source",
+    "source_revision",
+    "evidence_code"
+  ],
+  "properties": {
+    "schema": {
+      "const": "security.finding/v1"
+    },
+    "portal_site_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "finding_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "control_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "valid_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "state": {
+      "enum": [
+        "pass",
+        "fail",
+        "unknown",
+        "not_applicable",
+        "manual_required"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "informational",
+        "unrated"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,63}$"
+    },
+    "source_revision": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "evidence_code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{0,127}$"
+    },
+    "advisory_ids": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      }
+    }
+  }
+}

@@ -67,10 +67,13 @@ class RW_Hub_Events {
 
 		$host = (string) wp_parse_url( (string) $site->site_url, PHP_URL_HOST );
 		$meta = self::TYPES[ $type ];
+		if ( 'vuln_found' === $type ) {
+			$meta = self::vuln_meta( $meta, $event, $host );
+		}
 		$item = call_user_func(
 			$create,
 			array(
-				'title'            => sprintf( $meta[0], $host ),
+				'title'            => false !== strpos( $meta[0], '%s' ) ? sprintf( $meta[0], $host ) : $meta[0],
 				'description'      => self::describe( $type, $event, (string) $site->site_url ),
 				'source'           => 'system_event',
 				'item_type'        => $meta[2],
@@ -108,6 +111,30 @@ class RW_Hub_Events {
 			'reference' => 'RW-' . (int) $item['item_id'],
 			'duplicate' => empty( $item['created'] ),
 		);
+	}
+
+	/**
+	 * vuln_found: name the component in the title, so findings on one site
+	 * are told apart, and file CVSS 9.0 and above as critical.
+	 *
+	 * @param array{0:string,1:string,2:string} $meta  Title format, priority, item type.
+	 * @param array<string,mixed>               $event Event.
+	 * @param string                            $host  Site host.
+	 * @return array{0:string,1:string,2:string}
+	 */
+	public static function vuln_meta( array $meta, array $event, $host ) {
+		$d         = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
+		$component = isset( $d['component'] ) && is_scalar( $d['component'] ) ? self::visible_text( (string) $d['component'] ) : '';
+		if ( '' !== $component ) {
+			$meta[0] = substr( 'Security vulnerability in ' . $component . ': ' . $host, 0, 200 );
+		} else {
+			$meta[0] = sprintf( $meta[0], $host );
+		}
+		if ( isset( $d['cvss'] ) && is_numeric( $d['cvss'] ) && (float) $d['cvss'] >= 9.0 ) {
+			$meta[1] = 'critical';
+		}
+
+		return $meta;
 	}
 
 	/**
@@ -155,7 +182,8 @@ class RW_Hub_Events {
 			case 'vuln_found':
 				$fix    = $val( 'fixed_in' );
 				$rating = isset( $d['rating'] ) && is_scalar( $d['rating'] ) ? self::visible_text( (string) $d['rating'] ) : '';
-				$text   = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . $val( 'title' ) . ' (CVSS ' . $val( 'cvss' ) . ( '' !== $rating ? ' ' . $rating : '' ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ', ' . $val( 'cve' ) : '' ) . '). '
+				// "≤" survives kses, plain-text mail and HTML alike; "<=" is stored as "&lt;=".
+				$text   = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . str_replace( '<=', '≤', $val( 'title' ) ) . ' (CVSS ' . $val( 'cvss' ) . ( '' !== $rating ? ' ' . $rating : '' ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ', ' . $val( 'cve' ) : '' ) . '). '
 					. ( 'unknown' !== $fix && '' !== $fix ? 'Update to ' . $fix . ' or later.' : 'No fixed version yet: consider disabling or replacing it.' )
 					. "
 Vulnerability data: Wordfence Intelligence.";

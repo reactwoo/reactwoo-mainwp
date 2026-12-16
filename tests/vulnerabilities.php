@@ -224,7 +224,19 @@ $GLOBALS['rw_filters']['rw_portal_support_create_item'] = static function () use
 };
 $vu_filed = RW_Hub_Events::file( $vu_event );
 $vu_desc  = isset( $vu_flow[0]['description'] ) ? $vu_flow[0]['description'] : '';
-rw_test( 'P3-07 the incident text keeps the full title, CVSS 8.1 High and the CVE', is_array( $vu_filed ) && true === $vu_filed['filed'] && false !== strpos( $vu_desc, $vu_cf7_title ) && false !== strpos( $vu_desc, 'CVSS 8.1 High' ) && false !== strpos( $vu_desc, 'CVE-2020-35489' ) && false !== strpos( $vu_desc, 'Update to 5.3.2' ) && $vu_cf7_title === RW_Hub_Events::visible_text( $vu_cf7_title ) );
+$vu_le    = str_replace( '<=', '≤', $vu_cf7_title );
+rw_test( 'P3-07 the incident text keeps the full title (with ≤, which survives plain-text mail), CVSS 8.1 High and the CVE', is_array( $vu_filed ) && true === $vu_filed['filed'] && false !== strpos( $vu_desc, $vu_le ) && false === strpos( $vu_desc, '<=' ) && false !== strpos( $vu_desc, 'CVSS 8.1 High' ) && false !== strpos( $vu_desc, 'CVE-2020-35489' ) && false !== strpos( $vu_desc, 'Update to 5.3.2' ) && $vu_cf7_title === RW_Hub_Events::visible_text( $vu_cf7_title ) );
+rw_test( 'P3-07 the incident title names the component; CVSS 8.1 is filed as high', 'Security vulnerability in plugin contact-form-7 5.3.1: example.com' === $vu_flow[0]['title'] && 'high' === $vu_flow[0]['priority'] );
+$vu_crit                         = $vu_event;
+$vu_crit['details']['cvss']      = 9.8;
+$vu_crit['details']['component'] = 'core wordpress 7.2';
+$vu_crit['dedupe_key']           = 'hub:vuln_found:4:00000000000000ff';
+RW_Hub_Events::file( $vu_crit );
+$vu_nocomp = $vu_event;
+unset( $vu_nocomp['details']['component'] );
+$vu_nocomp['dedupe_key'] = 'hub:vuln_found:4:00000000000000fe';
+RW_Hub_Events::file( $vu_nocomp );
+rw_test( 'P3-07 CVSS 9.0 and above is filed as critical; without a component the title falls back to the host', 'critical' === $vu_flow[1]['priority'] && 'Security vulnerability in core wordpress 7.2: example.com' === $vu_flow[1]['title'] && 'Security vulnerability: example.com' === $vu_flow[2]['title'] && 'high' === $vu_flow[2]['priority'] );
 RW_Sites::$sites   = $vu_sites;
 $GLOBALS['rw_filters'] = $vu_filters;
 RW_Maint_Audit::$events = $vu_audit_before;
@@ -312,6 +324,7 @@ $vu_http = array(
 	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
 );
 $vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 the error lists why each try failed', 1 === substr_count( $vu_r['error'], 'rejected after 3 tries (not valid JSON' ) && 3 === substr_count( $vu_r['error'], 'not valid JSON' ) );
 rw_test( 'P3-07 a spliced or truncated download is rejected and not cached', 'failed' === $vu_r['source'] && array() === $vu_r['files'] && ! file_exists( $vu_prod_file ) && array() === $vu_parts() && 3 === count( $vu_calls ) && false !== strpos( $vu_r['error'], 'not valid JSON' ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
 
 // Short body against Content-Length is rejected even if what arrived parses.
@@ -422,6 +435,15 @@ $vu_unscored = array_merge( $vu_enriched[ $vu_key ], array( 'score' => null, 'ra
 $vu_first    = RW_Maint_Vulnerabilities::carry_over( array( $vu_k => $vu_unscored ), array( $vu_k => $vu_enriched[ $vu_key ] ) );
 $vu_kept     = RW_Maint_Vulnerabilities::carry_over( array( $vu_k => array_merge( $vu_enriched[ $vu_key ], array( 'alerted' => true ) ) ), array( $vu_k => $vu_unscored ) );
 rw_test( 'P3-07 an unscored finding that becomes CVSS 8.1 still alerts; an alerted one keeps its score and does not alert again', empty( $vu_first[ $vu_k ]['alerted'] ) && RW_Maint_Vulnerabilities::alerts( $vu_first[ $vu_k ] ) && 8.1 === $vu_kept[ $vu_k ]['score'] && 'CVE-2020-35489' === $vu_kept[ $vu_k ]['cve'] && true === $vu_kept[ $vu_k ]['alerted'] );
+
+// Freshness: when the stored scores were read, and when the last complete check ran.
+$vu_scored = RW_Maint_Vulnerabilities::apply_intel( array( $vu_k => $vu_unscored ), array( $vu_unscored['vuln_id'] => array( 'score' => 8.1, 'rating' => 'High', 'cve' => 'CVE-2020-35489' ) ) );
+$vu_old    = array( $vu_k => array_merge( $vu_scored[ $vu_k ], array( 'scored_at' => 1700000000 ) ) );
+$vu_still  = RW_Maint_Vulnerabilities::carry_over( $vu_old, array( $vu_k => $vu_unscored ) );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::STATUS ] = array( 'checked_at' => 1700000500, 'scanner_copy_at' => 1700000100, 'production_copy_at' => 1700000000 );
+$vu_lc = RW_Maint_Vulnerabilities::last_check();
+unset( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::STATUS ] );
+rw_test( 'P3-07 a score records when it was read, keeps that time when carried over, and the last complete check is reported', abs( $vu_scored[ $vu_k ]['scored_at'] - time() ) <= 2 && 1700000000 === $vu_still[ $vu_k ]['scored_at'] && 1700000500 === $vu_lc['checked_at'] && 1700000000 === $vu_lc['production_copy_at'] && 0 === RW_Maint_Vulnerabilities::last_check()['checked_at'] );
 
 $vu_reset();
 @rmdir( $vu_dir );

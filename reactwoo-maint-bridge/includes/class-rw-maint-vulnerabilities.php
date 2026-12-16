@@ -235,6 +235,9 @@ class RW_Maint_Vulnerabilities {
 			$findings[ $key ]['score']  = array_key_exists( 'score', $row ) ? $row['score'] : null;
 			$findings[ $key ]['rating'] = isset( $row['rating'] ) && is_string( $row['rating'] ) ? $row['rating'] : '';
 			$findings[ $key ]['cve']    = isset( $row['cve'] ) ? self::cve_id( $row['cve'] ) : '';
+			if ( is_numeric( $findings[ $key ]['score'] ) ) {
+				$findings[ $key ]['scored_at'] = time();
+			}
 		}
 
 		return $findings;
@@ -372,7 +375,7 @@ class RW_Maint_Vulnerabilities {
 	 * @return int|false Records read, or false when the file is not a complete feed.
 	 */
 	public static function each_record( $file, array $wanted, callable $each, $field = 'slug' ) {
-		$fh = fopen( $file, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming a large local file.
+		$fh = is_string( $file ) && is_file( $file ) ? fopen( $file, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming a large local file.
 		if ( ! $fh ) {
 			return false;
 		}
@@ -509,7 +512,7 @@ class RW_Maint_Vulnerabilities {
 			}
 			$old = $before[ $k ];
 			if ( ( ! isset( $f['score'] ) || ! is_numeric( $f['score'] ) ) && isset( $old['score'] ) && is_numeric( $old['score'] ) ) {
-				foreach ( array( 'score', 'rating', 'cve' ) as $field ) {
+				foreach ( array( 'score', 'rating', 'cve', 'scored_at' ) as $field ) {
 					if ( isset( $old[ $field ] ) ) {
 						$after[ $k ][ $field ] = $old[ $field ];
 					}
@@ -786,6 +789,8 @@ class RW_Maint_Vulnerabilities {
 			'resolved'          => 0,
 			'error'             => '',
 		);
+		// A failed run keeps the time of the last complete one.
+		$status = array_merge( $status, self::last_check() );
 		if ( ! self::configured() ) {
 			$status['error'] = 'RW_MAINT_WFI_API_KEY is not set.';
 			update_option( self::STATUS, $status, false );
@@ -826,7 +831,9 @@ class RW_Maint_Vulnerabilities {
 			update_option( self::STATUS, $status, false );
 			return $status;
 		}
-		$status['records'] = (int) $read;
+		$status['records']         = (int) $read;
+		$status['checked_at']      = time();
+		$status['scanner_copy_at'] = self::copy_time( $got['file'] );
 		if ( '' !== $feed['error'] ) {
 			$status['error'] = $feed['error'];
 		}
@@ -856,7 +863,8 @@ class RW_Maint_Vulnerabilities {
 				if ( '' !== $prod['error'] ) {
 					$status['error'] = trim( $status['error'] . ' ' . $prod['error'] );
 				}
-				$status['intel_records']    = (int) $read_p;
+				$status['intel_records']      = (int) $read_p;
+				$status['production_copy_at'] = self::copy_time( $got_p['file'] );
 				$status['production_bytes'] = (int) filesize( $got_p['file'] );
 				$after                      = self::apply_intel( $after, $intel );
 			}
@@ -1257,6 +1265,44 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * When the copy at $path was downloaded (0 if unknown).
+	 *
+	 * @param string $path Copy.
+	 * @return int
+	 */
+	private static function copy_time( $path ) {
+		$prev  = '.prev' === substr( (string) $path, -5 );
+		$field = ( false !== strpos( basename( (string) $path ), 'production' ) ? 'production_fetched' : 'fetched' ) . ( $prev ? '_prev' : '' );
+		$meta  = self::feed_meta();
+
+		return isset( $meta[ $field ] ) ? (int) $meta[ $field ] : 0;
+	}
+
+	/**
+	 * How fresh the stored findings are, for reports and My Account, so an
+	 * empty list is never read as "secure" when no check has completed.
+	 *
+	 * checked_at: last run that read the scanner feed to the end (0 = never).
+	 * scanner_copy_at / production_copy_at: when those feed copies were
+	 * downloaded. A finding's own scored_at says when its score was read.
+	 *
+	 * @return array{checked_at:int,scanner_copy_at:int,production_copy_at:int}
+	 */
+	public static function last_check() {
+		$s = get_option( self::STATUS, array() );
+		$s = is_array( $s ) ? $s : array();
+		$g = static function ( $k ) use ( $s ) {
+			return isset( $s[ $k ] ) ? (int) $s[ $k ] : 0;
+		};
+
+		return array(
+			'checked_at'         => $g( 'checked_at' ),
+			'scanner_copy_at'    => $g( 'scanner_copy_at' ),
+			'production_copy_at' => $g( 'production_copy_at' ),
+		);
+	}
+
+	/**
 	 * A cached copy failed to read: delete it so it is never used again.
 	 *
 	 * @param string $path Copy.
@@ -1301,9 +1347,12 @@ class RW_Maint_Vulnerabilities {
 	private static function download_with_retries( $url, $tmp ) {
 		$waited = 0;
 		$result = array();
+		$tries  = array();
 		for ( $attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++ ) {
 			$result             = self::download_once( $url, $tmp );
+			$tries[]            = '' !== $result['reason'] ? $result['reason'] : 'HTTP ' . (int) $result['code'];
 			$result['attempts'] = $attempt;
+			$result['tries']    = $tries;
 			if ( $result['ok'] ) {
 				return $result;
 			}
@@ -1472,7 +1521,8 @@ class RW_Maint_Vulnerabilities {
 	private static function download_error( array $result, $label ) {
 		$code  = (int) $result['code'];
 		$tries = (int) $result['attempts'];
-		$after = ' after ' . $tries . ' ' . ( 1 === $tries ? 'try' : 'tries' );
+		$each  = isset( $result['tries'] ) && is_array( $result['tries'] ) && $tries > 1 ? ' (' . implode( '; ', array_map( 'strval', $result['tries'] ) ) . ')' : '';
+		$after = ' after ' . $tries . ' ' . ( 1 === $tries ? 'try' : 'tries' ) . $each;
 		if ( 401 === $code || 403 === $code ) {
 			return 'Wordfence refused the API key (' . $label . ').';
 		}
@@ -1480,7 +1530,7 @@ class RW_Maint_Vulnerabilities {
 			return 'Wordfence rate-limited the ' . $label . ' (HTTP 429' . ( null !== $result['retry_after'] ? ', retry after ' . (int) $result['retry_after'] . ' s' : '' ) . ')' . $after . '.';
 		}
 		if ( 200 === $code ) {
-			return 'The Wordfence ' . $label . ' download was rejected: ' . $result['reason'] . $after . '.';
+			return 'The Wordfence ' . $label . ' download was rejected' . ( '' === $each ? ': ' . $result['reason'] : '' ) . $after . '.';
 		}
 
 		return 'The Wordfence ' . $label . ' could not be downloaded (' . $result['reason'] . ')' . $after . '.';
@@ -1524,6 +1574,7 @@ class RW_Maint_Vulnerabilities {
 			$mb     = isset( $s['production_bytes'] ) ? (int) round( (int) $s['production_bytes'] / 1048576 ) : 0;
 			$scored = isset( $s['scored'] ) ? (int) $s['scored'] : 0;
 			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
+			WP_CLI::log( ! empty( $s['checked_at'] ) ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', (int) $s['checked_at'] ) . ' UTC.' : 'No complete check yet.' );
 			return;
 		}
 		if ( 'site' === $cmd ) {
@@ -1532,8 +1583,11 @@ class RW_Maint_Vulnerabilities {
 				$rating = isset( $f['rating'] ) && is_string( $f['rating'] ) && '' !== $f['rating'] ? ' ' . $f['rating'] : '';
 				$cve    = isset( $f['cve'] ) && is_string( $f['cve'] ) && '' !== $f['cve'] ? ', ' . $f['cve'] : '';
 				$fix    = isset( $f['fixed_in'] ) && '' !== $f['fixed_in'] ? ', fixed in ' . $f['fixed_in'] : ', no fix yet';
-				WP_CLI::log( sprintf( '%s %s %s: %s (CVSS %s%s%s%s)', $f['type'], $f['slug'], $f['version'], $f['title'], $score, $rating, $cve, $fix ) );
+				$when   = ! empty( $f['scored_at'] ) ? ', score read ' . gmdate( 'Y-m-d', (int) $f['scored_at'] ) : '';
+				WP_CLI::log( sprintf( '%s %s %s: %s (CVSS %s%s%s%s%s)', $f['type'], $f['slug'], $f['version'], $f['title'], $score, $rating, $cve, $fix, $when ) );
 			}
+			$lc = self::last_check();
+			WP_CLI::log( $lc['checked_at'] ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', $lc['checked_at'] ) . ' UTC (scanner feed of ' . ( $lc['scanner_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['scanner_copy_at'] ) : 'unknown' ) . ', production feed of ' . ( $lc['production_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['production_copy_at'] ) : 'none yet' ) . ').' : 'No complete check yet: an empty list does not mean the site is clean.' );
 			WP_CLI::log( self::ATTRIBUTION );
 			return;
 		}

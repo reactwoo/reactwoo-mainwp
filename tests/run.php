@@ -1655,7 +1655,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.35' === RW_PORTAL_VERSION
+		&& '0.5.37' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3674,7 +3674,12 @@ rw_test( 'the signed status response does not include the connection id', false 
 // Connector heartbeat: signed with the REST route so the portal verifier accepts it.
 if ( ! function_exists( 'get_bloginfo' ) ) {
 	function get_bloginfo( $show = '' ) {
-		unset( $show );
+		if ( isset( $GLOBALS['rw_bloginfo'] ) && is_array( $GLOBALS['rw_bloginfo'] ) && array_key_exists( $show, $GLOBALS['rw_bloginfo'] ) ) {
+			return (string) $GLOBALS['rw_bloginfo'][ $show ];
+		}
+		if ( 'name' === $show ) {
+			return 'Example Site';
+		}
 		return '6.8';
 	}
 }

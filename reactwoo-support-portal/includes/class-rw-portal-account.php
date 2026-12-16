@@ -1911,7 +1911,7 @@ class RW_Portal_Account {
 		echo '<label for="' . esc_attr( $prefix ) . '-category">What do you need?</label>';
 		echo '<select id="' . esc_attr( $prefix ) . '-category" name="rw_support_category" required>';
 		echo '<option value="">Choose one</option>';
-		foreach ( RW_Support_Requests::categories() as $key => $label ) {
+		foreach ( RW_Support_Requests::legacy_categories() as $key => $label ) {
 			echo '<option value="' . esc_attr( $key ) . '">' . esc_html( $label ) . '</option>';
 		}
 		echo '</select>';

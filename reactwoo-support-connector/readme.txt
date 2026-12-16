@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.10.0
+Stable tag: 0.11.0
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,10 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.11.0 =
+* Contact Support (the Get support page) no longer asks for a subject, and it never shows a From address. Choose a support type (Backups, Security, Performance, Bugs, Content, Site down / urgent or Other), add a short line about what it is, and write the message. The subject is built as "Site name · Support type: short line" from this website's name, so requests from one site stay distinct.
+* The request is still sent to ReactWoo over the signed connection. This website does not send the email itself, so your domain is not used as the sender. Site down / urgent is marked high priority. The request includes who sent it, the site admin email, the site address and the WordPress and PHP versions.
 
 = 0.10.0 =
 * Offsite backups (ReactWoo Connect P3-05): ReactWoo's hub can give this site its client's Cloudflare R2 bucket and a key limited to that bucket (signed connect.backup-destination/v1). The key is stored encrypted and handed to UpdraftPlus only at run time as an extra S3-Compatible destination; it is never saved in UpdraftPlus's own settings, and the site's own destinations are left alone. Only Cloudflare R2 endpoints and ReactWoo bucket names are accepted.

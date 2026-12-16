@@ -46,6 +46,10 @@ class RW_Maint_Events {
 			if ( 'monitor_down' === $event['type'] && class_exists( 'RW_Maint_Uptime_Checks' ) && RW_Maint_Uptime_Checks::enabled() ) {
 				continue;
 			}
+			// Maintenance window (P3-04): we are working on the site.
+			if ( 'monitor_down' === $event['type'] && class_exists( 'RW_Maint_Windows' ) && null !== RW_Maint_Windows::active( (int) $event['portal_site_id'] ) ) {
+				continue;
+			}
 			self::send( $event );
 		}
 	}

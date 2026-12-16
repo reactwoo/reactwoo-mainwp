@@ -10,6 +10,9 @@
  * Both are verified here (site key or account session, ownership, an active
  * plan), rate limited and made idempotent, then filed in ReactWoo Flow with
  * RWF_Intake::create_item(). Request text is never written to the audit log.
+ * Contact Support (RG-94) adds a support type, a generated subject, high
+ * priority for "Site down / urgent", and site metadata. Mail is not sent
+ * from the customer's domain.
  *
  * @package ReactWoo_Support_Portal
  */
@@ -27,6 +30,8 @@ class RW_Support_Requests {
 	const SITE_DAILY_LIMIT  = 20;
 
 	const SUBJECT_MAX     = 150;
+	const SUMMARY_MIN     = 3;
+	const SUMMARY_MAX     = 80;
 	const DESCRIPTION_MIN = 10;
 	const DESCRIPTION_MAX = 5000;
 
@@ -37,17 +42,131 @@ class RW_Support_Requests {
 	const DUPLICATE_WINDOW = 600;
 
 	/**
-	 * Customer-facing categories. Keys match ReactWoo Flow's support categories.
+	 * Categories My Account still offers. Keys match ReactWoo Flow today.
 	 *
 	 * @return array<string,string>
 	 */
-	public static function categories() {
+	public static function legacy_categories() {
 		return array(
 			'website_change' => 'Website change',
 			'problem'        => 'Report a problem',
 			'improvement'    => 'Improve my website',
 			'question'       => 'Ask a question',
 		);
+	}
+
+	/**
+	 * Support types from the site's Contact Support page (RG-94).
+	 * Flow's get_support_categories() does not list these yet. submit()
+	 * files them under flow_category() when Flow refuses the new key.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function support_types() {
+		return array(
+			'backups'     => 'Backups',
+			'security'    => 'Security',
+			'performance' => 'Performance',
+			'bugs'        => 'Bugs',
+			'content'     => 'Content',
+			'site_down'   => 'Site down / urgent',
+			'other'       => 'Other',
+		);
+	}
+
+	/**
+	 * Every category this portal accepts.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function categories() {
+		return self::legacy_categories() + self::support_types();
+	}
+
+	/**
+	 * @param string $category Category key.
+	 * @return bool
+	 */
+	public static function is_support_type( $category ) {
+		return isset( self::support_types()[ $category ] );
+	}
+
+	/**
+	 * Category Flow accepts today for a support type it does not list yet.
+	 * A type Flow already knows is returned unchanged.
+	 *
+	 * @param string $category Category key.
+	 * @return string
+	 */
+	public static function flow_category( $category ) {
+		$map = array(
+			'backups'     => 'problem',
+			'security'    => 'problem',
+			'performance' => 'problem',
+			'bugs'        => 'problem',
+			'content'     => 'website_change',
+			'site_down'   => 'problem',
+			'other'       => 'question',
+		);
+		$category = sanitize_key( (string) $category );
+
+		return isset( $map[ $category ] ) ? $map[ $category ] : $category;
+	}
+
+	/**
+	 * Site down / urgent is high. Everything else stays medium.
+	 *
+	 * @param string $category Category key.
+	 * @return string
+	 */
+	public static function priority_for( $category ) {
+		return 'site_down' === $category ? 'high' : 'medium';
+	}
+
+	/**
+	 * "<Site name> · <Support type>: <short summary>", never over 150 characters.
+	 * Kept in step with RW_Connector_Support_Page::build_subject().
+	 *
+	 * @param string $site_name  Blog name.
+	 * @param string $type_label Support type label.
+	 * @param string $summary    Short line the client typed.
+	 * @return string
+	 */
+	public static function build_subject( $site_name, $type_label, $summary ) {
+		$site_name  = trim( (string) preg_replace( '/\s+/', ' ', (string) $site_name ) );
+		$type_label = trim( (string) preg_replace( '/\s+/', ' ', (string) $type_label ) );
+		$summary    = trim( (string) preg_replace( '/\s+/', ' ', (string) $summary ) );
+		if ( '' === $site_name ) {
+			$site_name = 'Website';
+		}
+		$mid   = ' · ' . $type_label . ': ';
+		$max   = self::SUBJECT_MAX;
+		$whole = $site_name . $mid . $summary;
+		if ( strlen( $whole ) <= $max ) {
+			return $whole;
+		}
+		$room = $max - strlen( $mid );
+		if ( $room < 16 ) {
+			return substr( $site_name . $mid . $summary, 0, $max );
+		}
+		$name_room = min( strlen( $site_name ), max( 12, (int) floor( $room / 2 ) ) );
+		$sum_room  = $room - $name_room;
+		if ( strlen( $summary ) < $sum_room ) {
+			$name_room = min( strlen( $site_name ), $room - strlen( $summary ) );
+			$sum_room  = $room - $name_room;
+		}
+		if ( strlen( $site_name ) > $name_room ) {
+			$site_name = rtrim( substr( $site_name, 0, $name_room ) );
+		}
+		if ( strlen( $summary ) > $sum_room ) {
+			$summary = rtrim( substr( $summary, 0, $sum_room ) );
+		}
+		$subject = $site_name . $mid . $summary;
+		if ( strlen( $subject ) > $max ) {
+			$subject = substr( $subject, 0, $max );
+		}
+
+		return $subject;
 	}
 
 	/**
@@ -185,34 +304,64 @@ class RW_Support_Requests {
 		$owner_email = ( $owner && isset( $owner->user_email ) ) ? (string) $owner->user_email : '';
 		$categories  = self::categories();
 		$host        = (string) wp_parse_url( (string) $site->site_url, PHP_URL_HOST );
-		$title       = '' !== $clean['subject'] ? $clean['subject'] : $categories[ $clean['category'] ] . ' – ' . $host;
-		$reporter    = trim( $contact['name'] . ( '' !== $contact['email'] ? ' <' . $contact['email'] . '>' : '' ) );
+		$priority    = self::priority_for( $clean['category'] );
+		$reply_to    = self::reply_to( $contact, 'managed_site' === $source ? $clean['admin_email'] : '' );
+		$site_name   = '' !== $clean['site_name'] ? $clean['site_name'] : $host;
+		if ( self::is_support_type( $clean['category'] ) ) {
+			$title       = self::build_subject( $site_name, $categories[ $clean['category'] ], $clean['summary'] );
+			$plan        = self::plan_label( $site );
+			$description = $clean['description'] . "\n\n" . self::site_details( $clean, $site, $contact, $reply_to, $plan, $priority, $site_name );
+			if ( strlen( $description ) > 10000 ) {
+				$description = substr( $description, 0, 10000 );
+			}
+		} else {
+			$title       = '' !== $clean['subject'] ? $clean['subject'] : $categories[ $clean['category'] ] . ' – ' . $host;
+			$plan        = '';
+			$description = $clean['description'];
+		}
+		$reporter = trim( $contact['name'] . ( '' !== $contact['email'] ? ' <' . $contact['email'] . '>' : '' ) );
 
 		$create = apply_filters( 'rw_portal_support_create_item', 'RWF_Intake::create_item' );
 		if ( ! is_callable( $create ) ) {
 			return new WP_Error( 'rw_support_unavailable', 'Support requests can\'t be sent right now. Please email us instead.', array( 'status' => 503 ) );
 		}
 
-		$created = call_user_func(
-			$create,
-			array(
-				'title'            => $title,
-				'description'      => $clean['description'],
-				'source'           => $source,
-				'category'         => $clean['category'],
-				'item_type'        => 'support_ticket',
-				'product'          => 'managed_maintenance',
-				'customer_email'   => $owner_email,
-				'customer_user_id' => (int) $site->user_id,
-				'subscription_id'  => isset( $site->subscription_id ) ? (int) $site->subscription_id : 0,
-				'managed_site_id'  => (int) $site->id,
-				'site_url'         => (string) $site->site_url,
-				'page_url'         => $clean['page_url'],
-				'reporter'         => $reporter,
-				'dedupe_key'       => $dedupe,
-				'environment'      => $clean['environment'],
-			)
+		// Filed in Flow on ReactWoo's site. Do not set a From address on the
+		// customer's domain: ReactWoo's mail server would fail SPF/DMARC.
+		// from_name is only the display name. reply_to is who Flow should
+		// put on Reply-To when it sends its own notification.
+		$args    = array(
+			'title'             => $title,
+			'description'       => $description,
+			'source'            => $source,
+			'category'          => $clean['category'],
+			'support_type'      => $clean['category'],
+			'item_type'         => 'support_ticket',
+			'product'           => 'managed_maintenance',
+			'priority'          => $priority,
+			'customer_email'    => $owner_email,
+			'customer_user_id'  => (int) $site->user_id,
+			'subscription_id'   => isset( $site->subscription_id ) ? (int) $site->subscription_id : 0,
+			'managed_site_id'   => (int) $site->id,
+			'site_url'          => (string) $site->site_url,
+			'site_name'         => $site_name,
+			'page_url'          => $clean['page_url'],
+			'reporter'          => $reporter,
+			'reply_to'          => $reply_to,
+			'from_name'         => $site_name,
+			'admin_email'       => $clean['admin_email'],
+			'maintenance_plan'  => $plan,
+			'dedupe_key'        => $dedupe,
+			'environment'       => $clean['environment'],
 		);
+		$created = call_user_func( $create, $args );
+		if ( is_wp_error( $created ) && 'rwf_invalid_category' === $created->get_error_code() ) {
+			$fallback = self::flow_category( $clean['category'] );
+			if ( $fallback !== $args['category'] ) {
+				$args['category'] = $fallback;
+				$created          = call_user_func( $create, $args );
+			}
+		}
 
 		if ( is_wp_error( $created ) ) {
 			$code = $created->get_error_code();
@@ -269,11 +418,31 @@ class RW_Support_Requests {
 		$category    = sanitize_key( $text( 'category' ) );
 		$description = trim( sanitize_textarea_field( $text( 'description' ) ) );
 		$subject     = trim( sanitize_text_field( $text( 'subject' ) ) );
+		$summary     = trim( sanitize_text_field( $text( 'summary' ) ) );
+		$site_name   = trim( sanitize_text_field( $text( 'site_name' ) ) );
+		$admin_email = sanitize_email( $text( 'admin_email' ) );
 		$page_url    = trim( $text( 'page_url' ) );
 		$request_id  = trim( $text( 'request_id' ) );
 
 		if ( ! isset( self::categories()[ $category ] ) ) {
 			return self::invalid( 'category', 'Choose what your request is about.' );
+		}
+		if ( strlen( $summary ) > self::SUMMARY_MAX ) {
+			$summary = substr( $summary, 0, self::SUMMARY_MAX );
+		}
+		if ( self::is_support_type( $category ) ) {
+			$summary_len = function_exists( 'mb_strlen' ) ? mb_strlen( $summary ) : strlen( $summary );
+			if ( $summary_len < self::SUMMARY_MIN ) {
+				return self::invalid( 'summary', 'Add a short line about what this is about.' );
+			}
+		} elseif ( strlen( $subject ) > self::SUBJECT_MAX ) {
+			return self::invalid( 'subject', 'Please keep the subject under 150 characters.' );
+		}
+		if ( strlen( $site_name ) > 100 ) {
+			$site_name = substr( $site_name, 0, 100 );
+		}
+		if ( '' !== $admin_email && ! is_email( $admin_email ) ) {
+			$admin_email = '';
 		}
 		$length = function_exists( 'mb_strlen' ) ? mb_strlen( $description ) : strlen( $description );
 		if ( $length < self::DESCRIPTION_MIN ) {
@@ -281,9 +450,6 @@ class RW_Support_Requests {
 		}
 		if ( $length > self::DESCRIPTION_MAX ) {
 			return self::invalid( 'description', 'Please keep your request under 5,000 characters.' );
-		}
-		if ( strlen( $subject ) > self::SUBJECT_MAX ) {
-			return self::invalid( 'subject', 'Please keep the subject under 150 characters.' );
 		}
 		if ( '' !== $request_id && ! preg_match( '/^[A-Za-z0-9-]{8,64}$/', $request_id ) ) {
 			return self::invalid( 'request_id', 'The request ID is not valid.' );
@@ -318,10 +484,91 @@ class RW_Support_Requests {
 			'category'    => $category,
 			'description' => $description,
 			'subject'     => $subject,
+			'summary'     => $summary,
+			'site_name'   => $site_name,
+			'admin_email' => $admin_email,
 			'page_url'    => $page_url,
 			'request_id'  => $request_id,
 			'environment' => $environment,
 		);
+	}
+
+	/**
+	 * Reply-To for Flow's notification: the person who wrote the request,
+	 * or the client site's admin email when that person has none.
+	 *
+	 * @param array<string,string> $contact     Name and email.
+	 * @param string               $admin_email Client site admin email, or ''.
+	 * @return string
+	 */
+	public static function reply_to( array $contact, $admin_email ) {
+		$email = isset( $contact['email'] ) ? sanitize_email( (string) $contact['email'] ) : '';
+		if ( '' !== $email && is_email( $email ) ) {
+			return $email;
+		}
+		$admin = sanitize_email( (string) $admin_email );
+
+		return ( '' !== $admin && is_email( $admin ) ) ? $admin : '';
+	}
+
+	/**
+	 * Verified maintenance plan name for the site's subscription.
+	 * A filter may supply it in tests. The client's own words are not used.
+	 *
+	 * @param mixed $site Managed site.
+	 * @return string
+	 */
+	public static function plan_label( $site ) {
+		$filtered = apply_filters( 'rw_portal_support_plan_label', null, $site );
+		if ( is_string( $filtered ) ) {
+			return substr( sanitize_text_field( $filtered ), 0, 80 );
+		}
+		$sub_id = ( is_object( $site ) && isset( $site->subscription_id ) ) ? (int) $site->subscription_id : 0;
+		if ( $sub_id <= 0 || ! function_exists( 'wcs_get_subscription' ) || ! class_exists( 'RW_Maintenance_Entitlements' ) ) {
+			return '';
+		}
+		$entitlement = RW_Maintenance_Entitlements::resolve( wcs_get_subscription( $sub_id ) );
+		if ( is_wp_error( $entitlement ) || empty( $entitlement['plan_key'] ) || 'none' === $entitlement['plan_key'] ) {
+			return '';
+		}
+
+		return ucwords( str_replace( array( '-', '_' ), ' ', (string) $entitlement['plan_key'] ) ) . ' Maintenance';
+	}
+
+	/**
+	 * Staff-visible block stored with the customer's message. Flow keeps the
+	 * description even when it drops fields it does not know yet.
+	 *
+	 * @param array<string,mixed>  $clean     Validated fields.
+	 * @param mixed                $site      Managed site.
+	 * @param array<string,string> $contact   Person asking.
+	 * @param string               $reply_to  Reply-To address.
+	 * @param string               $plan      Plan name, or ''.
+	 * @param string               $priority  Flow priority.
+	 * @param string               $site_name Site title.
+	 * @return string
+	 */
+	private static function site_details( array $clean, $site, array $contact, $reply_to, $plan, $priority, $site_name ) {
+		$types = self::support_types();
+		$type  = isset( $types[ $clean['category'] ] ) ? $types[ $clean['category'] ] : (string) $clean['category'];
+		$who   = trim( ( isset( $contact['name'] ) ? (string) $contact['name'] : '' ) . ( ! empty( $contact['email'] ) ? ' <' . $contact['email'] . '>' : '' ) );
+		$wp    = isset( $clean['environment']['wordpress_version'] ) ? (string) $clean['environment']['wordpress_version'] : '';
+		$php   = isset( $clean['environment']['php_version'] ) ? (string) $clean['environment']['php_version'] : '';
+		$lines = array(
+			'Site details',
+			'Site name: ' . $site_name,
+			'Site URL: ' . ( is_object( $site ) && isset( $site->site_url ) ? (string) $site->site_url : '' ),
+			'Support type: ' . $type,
+			'Maintenance plan: ' . ( '' !== $plan ? $plan : 'Not recorded' ),
+			'Sent by: ' . $who,
+			'Admin email: ' . (string) $clean['admin_email'],
+			'Reply-To: ' . $reply_to,
+			'WordPress: ' . $wp,
+			'PHP: ' . $php,
+			'Priority: ' . $priority,
+		);
+
+		return implode( "\n", $lines );
 	}
 
 	/**

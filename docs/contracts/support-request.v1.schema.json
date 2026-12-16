@@ -13,9 +13,36 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9-]{8,64}$"
     },
-    "category": { "enum": ["website_change", "problem", "improvement", "question"] },
+    "category": {
+      "description": "My Account still sends website_change, problem, improvement or question. The site Contact Support page sends backups, security, performance, bugs, content, site_down or other.",
+      "enum": ["website_change", "problem", "improvement", "question", "backups", "security", "performance", "bugs", "content", "site_down", "other"]
+    },
     "description": { "type": "string", "minLength": 10, "maxLength": 5000 },
-    "subject": { "type": "string", "maxLength": 150 },
+    "subject": {
+      "description": "For a Contact Support type the portal rebuilds this as \"<Site name> · <Support type>: <short summary>\" and does not trust a different value.",
+      "type": "string",
+      "maxLength": 150
+    },
+    "summary": {
+      "description": "The short line the client typed. Required by the portal when category is a Contact Support type.",
+      "type": "string",
+      "maxLength": 80
+    },
+    "site_name": {
+      "description": "Site title from get_bloginfo('name') on the client site.",
+      "type": "string",
+      "maxLength": 100
+    },
+    "admin_email": {
+      "description": "The client site's WordPress admin email. Not shown on the form. The portal does not use this as an envelope From.",
+      "type": "string",
+      "maxLength": 254
+    },
+    "reply_to": {
+      "description": "Hint only. The portal sets Reply-To from the logged-in user, or from admin_email when that user has no address. It is never an envelope From.",
+      "type": "string",
+      "maxLength": 254
+    },
     "page_url": {
       "description": "A page on this site (same host as site_url).",
       "type": "string",

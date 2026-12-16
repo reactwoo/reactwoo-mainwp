@@ -120,6 +120,7 @@ $sr_invalid = array(
 	'too short'            => array( array( 'description' => 'help' ), 'description' ),
 	'too long'             => array( array( 'description' => str_repeat( 'a', 5001 ) ), 'description' ),
 	'long subject'         => array( array( 'subject' => str_repeat( 's', 151 ) ), 'subject' ),
+	'short summary'        => array( array( 'category' => 'site_down', 'summary' => 'no' ), 'summary' ),
 	'page on another site' => array( array( 'page_url' => 'https://evil.example.net/x' ), 'page_url' ),
 	'script page address'  => array( array( 'page_url' => 'javascript:alert(1)' ), 'page_url' ),
 	'bad request ID'       => array( array( 'request_id' => 'a b' ), 'request_id' ),
@@ -199,6 +200,56 @@ ob_start();
 RW_Portal_Account::render_support_form( RW_Sites::$sites[0], 'mailto:support@example.com' );
 $sr_form = (string) ob_get_clean();
 rw_test( 'P2-04 without Flow the form falls back to an email button', false === strpos( $sr_form, '<form' ) && false !== strpos( $sr_form, 'Email support' ) );
+
+// RG-94: Contact Support types, priority, subject and metadata.
+$sr_reset();
+$GLOBALS['rw_filters']['rw_portal_support_flow_available'] = static function () { return true; };
+$GLOBALS['rw_filters']['rw_portal_support_plan_label']     = static function () { return 'Business Maintenance'; };
+$GLOBALS['rw_current_user_id'] = 41;
+ob_start();
+RW_Portal_Account::render_support_form( RW_Sites::$sites[0], 'mailto:support@example.com' );
+$sr_account_form = (string) ob_get_clean();
+unset( $GLOBALS['rw_current_user_id'] );
+rw_test( 'RG-94 My Account keeps the original categories', false !== strpos( $sr_account_form, 'Website change' ) && false === strpos( $sr_account_form, 'Site down / urgent' ) );
+$sr_fallback_calls = array();
+$GLOBALS['rw_filters']['rw_portal_support_create_item'] = static function () use ( &$sr_fallback_calls ) {
+	return static function ( $args ) use ( &$sr_fallback_calls ) {
+		$sr_fallback_calls[] = $args;
+		if ( 'site_down' === $args['category'] ) {
+			return new WP_Error( 'rwf_invalid_category', 'Choose what the request is about.' );
+		}
+		$id = 5100 + count( $sr_fallback_calls );
+		return array( 'item_id' => $id, 'created' => true );
+	};
+};
+$sr_sd = RW_Support_Requests::rest_submit( $sr_req( 601, $sr_body( array(
+	'category'    => 'site_down',
+	'summary'     => 'Checkout is down',
+	'subject'     => 'please ignore this subject',
+	'site_name'   => 'Branding Marketing',
+	'admin_email' => 'admin@branding.example',
+	'reply_to'    => 'attacker@evil.test',
+	'request_id'  => 'sd-0001-abcd',
+	'description' => 'The checkout page has been blank since 09:00.',
+) ), 'sr-sd-1' ) );
+$sr_sd_a = isset( $sr_fallback_calls[0] ) ? $sr_fallback_calls[0] : array();
+$sr_sd_b = isset( $sr_fallback_calls[1] ) ? $sr_fallback_calls[1] : array();
+rw_test( 'RG-94 an urgent request is filed when Flow does not yet know the type', is_array( $sr_sd ) && 'RW-5102' === $sr_sd['reference'] && 'site_down' === $sr_sd['category'] && 2 === count( $sr_fallback_calls ) && 'site_down' === $sr_sd_a['category'] && 'problem' === $sr_sd_b['category'] && 'site_down' === $sr_sd_b['support_type'] );
+rw_test( 'RG-94 the subject, high priority and Reply-To survive that fallback', 'Branding Marketing · Site down / urgent: Checkout is down' === $sr_sd_b['title'] && 'high' === $sr_sd_b['priority'] && 'editor@example.com' === $sr_sd_b['reply_to'] && 'Branding Marketing' === $sr_sd_b['from_name'] && ! isset( $sr_sd_b['from_email'] ) && false === strpos( (string) wp_json_encode( $sr_sd_b ), 'attacker@evil.test' ) && false === strpos( (string) wp_json_encode( $sr_sd_b ), 'From:' ) );
+rw_test( 'RG-94 the ticket carries the message and the site metadata', 0 === strpos( $sr_sd_b['description'], 'The checkout page has been blank since 09:00.' ) && false !== strpos( $sr_sd_b['description'], 'Support type: Site down / urgent' ) && false !== strpos( $sr_sd_b['description'], 'Maintenance plan: Business Maintenance' ) && false !== strpos( $sr_sd_b['description'], 'Admin email: admin@branding.example' ) && false !== strpos( $sr_sd_b['description'], 'Sent by: Site Editor <editor@example.com>' ) && false !== strpos( $sr_sd_b['description'], 'Site URL: https://example.com' ) && false !== strpos( $sr_sd_b['description'], 'WordPress: 6.9' ) && false !== strpos( $sr_sd_b['description'], 'PHP: 8.2' ) && false !== strpos( $sr_sd_b['description'], 'Priority: high' ) );
+$sr_bk = RW_Support_Requests::rest_submit( $sr_req( 601, $sr_body( array(
+	'category'    => 'backups',
+	'summary'     => 'Last night failed',
+	'site_name'   => 'Branding Marketing',
+	'admin_email' => 'admin@branding.example',
+	'contact'     => array( 'name' => 'Site Editor', 'email' => '' ),
+	'request_id'  => 'bk-0001-abcd',
+	'description' => 'The backup for last night did not finish.',
+) ), 'sr-bk-1' ) );
+$sr_bk_a = $sr_fallback_calls[ count( $sr_fallback_calls ) - 1 ];
+rw_test( 'RG-94 other types stay medium priority and reply to the admin email when the user has none', is_array( $sr_bk ) && 'backups' === $sr_bk_a['category'] && 'medium' === $sr_bk_a['priority'] && 'Branding Marketing · Backups: Last night failed' === $sr_bk_a['title'] && 'admin@branding.example' === $sr_bk_a['reply_to'] && 1 === count( array_filter( $sr_fallback_calls, static function ( $call ) { return 'bk-0001-abcd' === substr( (string) $call['dedupe_key'], -12 ); } ) ) );
+$sr_long = RW_Support_Requests::build_subject( str_repeat( 'N', 200 ), 'Site down / urgent', str_repeat( 's', 80 ) );
+rw_test( 'RG-94 a long site name still fits the subject and keeps the support type', strlen( $sr_long ) <= RW_Support_Requests::SUBJECT_MAX && false !== strpos( $sr_long, 'Site down / urgent' ) );
 
 RW_Sites::$sites      = $sr_sites_before;
 $GLOBALS['rw_filters'] = $sr_filters_before;

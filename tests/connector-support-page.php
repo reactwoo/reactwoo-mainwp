@@ -48,13 +48,16 @@ if ( method_exists( 'RW_Connector_Origin', 'record' ) ) {
 }
 $GLOBALS['cs_menu'] = array();
 RW_Connector_Support_Page::add_page();
-rw_test( 'P2-03 a connected site gets a Get support menu for administrators', isset( $GLOBALS['cs_menu'][0] ) && 'Get support' === $GLOBALS['cs_menu'][0][0] && 'manage_options' === $GLOBALS['cs_menu'][0][2] && 'dashicons-sos' === $GLOBALS['cs_menu'][0][5] );
+rw_test( 'P2-03 a connected site gets a Contact Support menu for administrators', isset( $GLOBALS['cs_menu'][0] ) && 'Contact Support' === $GLOBALS['cs_menu'][0][0] && 'manage_options' === $GLOBALS['cs_menu'][0][2] && 'dashicons-sos' === $GLOBALS['cs_menu'][0][5] );
 
 // Send: capture the signed request.
 $GLOBALS['rw_requests'] = array();
+$GLOBALS['rw_bloginfo']['name'] = 'Branding Marketing';
+update_option( 'admin_email', 'staff@example.com', false );
 $cs_user = wp_get_current_user();
+$cs_mail_before = isset( $GLOBALS['rw_mail'] ) ? count( $GLOBALS['rw_mail'] ) : 0;
 RW_Connector_Support_Page::send(
-	array( 'category' => 'problem', 'subject' => '', 'description' => 'The contact form never sends since this morning.', 'page_url' => 'https://example.com/contact/', 'request_id' => 'cs-0001-abcd' ),
+	array( 'category' => 'bugs', 'summary' => 'Contact form spinner', 'description' => 'The contact form never sends since this morning.', 'request_id' => 'cs-0001-abcd' ),
 	$cs_user
 );
 $cs_sent = end( $GLOBALS['rw_requests'] );
@@ -63,7 +66,20 @@ rw_contract_sample( 'support-request.v1', 'from-connector', $cs_body );
 rw_test( 'P2-03 the request goes to the portal support route', 'https://portal.example/index.php?rest_route=' . rawurlencode( '/reactwoo/v1/support/requests' ) === $cs_sent['url'] && 0 === $cs_sent['args']['redirection'] );
 rw_test( 'P2-03 the request is signed with this site\'s key', isset( $cs_sent['args']['headers']['X-RW-Signature'], $cs_sent['args']['headers']['X-RW-Site-ID'] ) && '601' === (string) $cs_sent['args']['headers']['X-RW-Site-ID'] );
 rw_test( 'P2-03 the body carries the site address, the person asking and the environment', 'https://example.com' === $cs_body['site_url'] && 'Site Editor' === $cs_body['contact']['name'] && 'editor@example.com' === $cs_body['contact']['email'] && 'Hello Elementor' === $cs_body['environment']['theme'] && RW_CONNECTOR_VERSION === $cs_body['environment']['connector_version'] );
-rw_test( 'P2-03 an empty subject is left out', ! array_key_exists( 'subject', $cs_body ) && 'cs-0001-abcd' === $cs_body['request_id'] );
+rw_test( 'RG-94 the subject is the site name, support type and summary', 'Branding Marketing · Bugs: Contact form spinner' === $cs_body['subject'] && 'cs-0001-abcd' === $cs_body['request_id'] && 'Branding Marketing' === $cs_body['site_name'] );
+rw_test( 'RG-94 the connector and the portal build the same subject', RW_Connector_Support_Page::build_subject( 'Branding Marketing', 'Bugs', 'Contact form spinner' ) === RW_Support_Requests::build_subject( 'Branding Marketing', 'Bugs', 'Contact form spinner' ) );
+rw_test( 'RG-94 hidden metadata is the sender, admin email, site and versions, and there is no From address', 'staff@example.com' === $cs_body['admin_email'] && 'editor@example.com' === $cs_body['reply_to'] && '6.8' === $cs_body['environment']['wp_version'] && ! isset( $cs_body['from'], $cs_body['from_email'] ) && false === strpos( (string) wp_json_encode( $cs_body ), 'info@reactwoo.com' ) );
+rw_test( 'RG-94 the connector does not send mail', $cs_mail_before === ( isset( $GLOBALS['rw_mail'] ) ? count( $GLOBALS['rw_mail'] ) : 0 ) );
+$cs_urgent_mail = isset( $GLOBALS['rw_mail'] ) ? count( $GLOBALS['rw_mail'] ) : 0;
+RW_Connector_Support_Page::send(
+	array( 'category' => 'site_down', 'summary' => 'Checkout is down', 'description' => 'The checkout page has been blank since 09:00.', 'request_id' => 'cs-0002-urgent' ),
+	(object) array( 'ID' => 7, 'display_name' => 'Site Editor', 'user_email' => '' )
+);
+$cs_urgent = json_decode( (string) end( $GLOBALS['rw_requests'] )['args']['body'], true );
+rw_test( 'RG-94 an urgent request names the type in the subject and replies to the admin email when the user has none', 'Branding Marketing · Site down / urgent: Checkout is down' === $cs_urgent['subject'] && 'site_down' === $cs_urgent['category'] && 'staff@example.com' === $cs_urgent['reply_to'] && $cs_urgent_mail === ( isset( $GLOBALS['rw_mail'] ) ? count( $GLOBALS['rw_mail'] ) : 0 ) );
+$GLOBALS['rw_requests'] = array();
+$cs_refused = RW_Connector_Support_Page::send( array( 'category' => 'problem', 'summary' => 'Old category', 'description' => 'This uses a category the form no longer offers.' ), $cs_user );
+rw_test( 'RG-94 a support type the form does not offer is refused before anything is sent', false === $cs_refused['ok'] && array() === $GLOBALS['rw_requests'] );
 
 // End to end: the captured request against the portal route.
 $cs_sites_saved = RW_Sites::$sites;
@@ -72,6 +88,7 @@ $cs_filters_saved = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : a
 $cs_flow = array();
 $GLOBALS['rw_filters']['rw_portal_support_flow_available'] = static function () { return true; };
 $GLOBALS['rw_filters']['rw_portal_support_entitled']       = static function () { return true; };
+$GLOBALS['rw_filters']['rw_portal_support_plan_label']     = static function () { return 'Standard Maintenance'; };
 $GLOBALS['rw_filters']['rw_portal_support_create_item']    = static function () use ( &$cs_flow ) {
 	return static function ( $args ) use ( &$cs_flow ) {
 		$cs_flow[] = $args;
@@ -85,6 +102,7 @@ foreach ( $cs_sent['args']['headers'] as $cs_h => $cs_v ) {
 }
 $cs_portal = RW_Support_Requests::rest_submit( new WP_REST_Request( (string) $cs_sent['args']['body'], $cs_headers, 'POST', '/reactwoo/v1/support/requests' ) );
 rw_test( 'P2-03 the portal accepts the connector\'s signed request and files it', is_array( $cs_portal ) && 'RW-7100' === $cs_portal['reference'] && isset( $cs_flow[0] ) && 'managed_site' === $cs_flow[0]['source'] && 601 === $cs_flow[0]['managed_site_id'] && 'Site Editor <editor@example.com>' === $cs_flow[0]['reporter'] );
+rw_test( 'RG-94 Flow is given the generated subject, medium priority and the plan', isset( $cs_flow[0]['title'], $cs_flow[0]['priority'], $cs_flow[0]['maintenance_plan'], $cs_flow[0]['reply_to'], $cs_flow[0]['from_name'] ) && 'Branding Marketing · Bugs: Contact form spinner' === $cs_flow[0]['title'] && 'medium' === $cs_flow[0]['priority'] && 'bugs' === $cs_flow[0]['support_type'] && 'Standard Maintenance' === $cs_flow[0]['maintenance_plan'] && 'editor@example.com' === $cs_flow[0]['reply_to'] && 'Branding Marketing' === $cs_flow[0]['from_name'] && ! isset( $cs_flow[0]['from_email'] ) && false !== strpos( $cs_flow[0]['description'], "Site details\n" ) && false !== strpos( $cs_flow[0]['description'], 'WordPress: 6.8' ) && false !== strpos( $cs_flow[0]['description'], 'PHP: ' . PHP_VERSION ) );
 $cs_view = RW_Connector_Support_Page::interpret( array( 'response' => array( 'code' => 200 ), 'body' => wp_json_encode( $cs_portal ) ) );
 rw_test( 'P2-03 the page shows the reference from the portal\'s receipt', true === $cs_view['ok'] && 'RW-7100' === $cs_view['reference'] );
 RW_Sites::$sites       = $cs_sites_saved;
@@ -117,14 +135,21 @@ $GLOBALS['rw_user_caps'] = array( 'manage_options' );
 ob_start();
 RW_Connector_Support_Page::render();
 $cs_html = (string) ob_get_clean();
-rw_test( 'P2-03 the page has labelled fields, help text and a fresh request ID', false !== strpos( $cs_html, '<label for="rw-support-category">' ) && false !== strpos( $cs_html, 'id="rw-support-description" name="rw_description"' ) && false !== strpos( $cs_html, 'aria-describedby="rw-support-description-help"' ) && 1 === preg_match( '/name="rw_request_id" value="[a-f0-9]{32}"/', $cs_html ) );
+rw_test( 'P2-03 the page has labelled fields, help text and a fresh request ID', false !== strpos( $cs_html, '<label for="rw-support-type">' ) && false !== strpos( $cs_html, 'id="rw-support-summary" name="rw_summary"' ) && false !== strpos( $cs_html, 'id="rw-support-description" name="rw_description"' ) && false !== strpos( $cs_html, 'aria-describedby="rw-support-description-help"' ) && 1 === preg_match( '/name="rw_request_id" value="[a-f0-9]{32}"/', $cs_html ) );
+$cs_types_ok = true;
+foreach ( array( 'backups', 'security', 'performance', 'bugs', 'content', 'site_down', 'other' ) as $cs_type ) {
+	if ( false === strpos( $cs_html, 'value="' . $cs_type . '"' ) ) {
+		$cs_types_ok = false;
+	}
+}
+rw_test( 'RG-94 the page offers the seven support types and no From field', $cs_types_ok && false !== strpos( $cs_html, 'Site down / urgent' ) && false !== strpos( $cs_html, 'id="rw-support-summary-help"' ) && false === strpos( $cs_html, 'name="rw_subject"' ) && false === strpos( $cs_html, 'name="rw_from"' ) && false === strpos( $cs_html, 'info@reactwoo.com' ) && false === strpos( $cs_html, 'type="email"' ) );
 rw_test( 'P2-03 the page posts to admin-post with a nonce', false !== strpos( $cs_html, 'value="rw_connector_support"' ) && false !== strpos( $cs_html, 'name="_wpnonce"' ) );
 rw_test( 'P2-03 the page links to the ReactWoo account and never says MainWP', false !== strpos( $cs_html, 'https://portal.example/my-account/maintenance/' ) && false !== strpos( $cs_html, '(opens in a new tab)' ) && false === stripos( $cs_html, 'mainwp' ) );
-set_transient( RW_Connector_Support_Page::RESULT_TRANSIENT . get_current_user_id(), array( 'ok' => false, 'message' => 'Please keep your request under 5,000 characters.', 'input' => array( 'category' => 'question', 'description' => 'Kept <text>' ) ), 600 );
+set_transient( RW_Connector_Support_Page::RESULT_TRANSIENT . get_current_user_id(), array( 'ok' => false, 'message' => 'Please keep your request under 5,000 characters.', 'input' => array( 'category' => 'backups', 'summary' => 'Nightly backup', 'description' => 'Kept <text>' ) ), 600 );
 ob_start();
 RW_Connector_Support_Page::render();
 $cs_html = (string) ob_get_clean();
-rw_test( 'P2-03 after a refusal the message is announced and the text is kept', false !== strpos( $cs_html, 'role="alert"' ) && false !== strpos( $cs_html, 'Kept &lt;text&gt;</textarea>' ) && false !== strpos( $cs_html, 'value="question" selected="selected"' ) );
+rw_test( 'P2-03 after a refusal the message is announced and the text is kept', false !== strpos( $cs_html, 'role="alert"' ) && false !== strpos( $cs_html, 'Kept &lt;text&gt;</textarea>' ) && false !== strpos( $cs_html, 'value="backups" selected="selected"' ) && false !== strpos( $cs_html, 'value="Nightly backup"' ) );
 set_transient( RW_Connector_Support_Page::RESULT_TRANSIENT . get_current_user_id(), array( 'ok' => true, 'reference' => 'RW-7100' ), 600 );
 ob_start();
 RW_Connector_Support_Page::render();

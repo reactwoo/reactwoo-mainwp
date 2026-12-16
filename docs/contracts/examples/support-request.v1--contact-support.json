@@ -1,0 +1,14 @@
+{
+  "schema": "support-request.v1",
+  "request_id": "cs-0002-urgent",
+  "category": "site_down",
+  "summary": "Checkout is down",
+  "subject": "Branding Marketing · Site down / urgent: Checkout is down",
+  "description": "The checkout page has been blank since 09:00.",
+  "site_url": "https://client.example.com",
+  "site_name": "Branding Marketing",
+  "admin_email": "admin@client.example.com",
+  "reply_to": "editor@client.example.com",
+  "contact": { "name": "Site Editor", "email": "editor@client.example.com" },
+  "environment": { "wp_version": "6.8", "php_version": "8.3.1", "connector_version": "0.11.0", "theme": "Hello Elementor" }
+}

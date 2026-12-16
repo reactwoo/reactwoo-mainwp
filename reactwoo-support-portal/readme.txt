@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.35
+Stable tag: 0.5.36
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.36 =
+* Contact Support (connector 0.11.0). POST /reactwoo/v1/support/requests accepts the support types Backups, Security, Performance, Bugs, Content, Site down / urgent and Other. The subject filed in ReactWoo Flow is "Site name · Support type: short line", rebuilt here so a client cannot replace it. Site down / urgent is filed at high priority; other requests stay medium. The ticket description keeps the customer's message and adds who sent it, the site admin email, the site address, the WordPress and PHP versions and the maintenance plan from the subscription. Reply-To is the logged-in user, or that site's admin email, and the display name is the site name. No From address is taken from the customer's domain. My Account still uses the original four categories. If Flow does not yet accept a new support type, the ticket is filed under the closest existing category and the real type stays in the subject and the site details.
 
 = 0.5.35 =
 * Restore drills (ReactWoo Connect P3-06): a failed monthly restore test from the hub becomes a ReactWoo Flow incident ("Restore test failed").

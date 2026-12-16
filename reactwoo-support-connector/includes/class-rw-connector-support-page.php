@@ -1,12 +1,16 @@
 <?php
 /**
- * Get support: a page in this website's admin area that sends a support
- * request to ReactWoo (Connect P2-03, ADR-006).
+ * Contact Support: a page in this website's admin area that sends a support
+ * request to ReactWoo (Connect P2-03, ADR-006; RG-94).
  *
  * The request is signed with this website's connection key and sent to the
  * portal's /reactwoo/v1/support/requests route (contract support-request.v1),
  * so ReactWoo knows which website and customer it is from without asking.
- * Customer-facing: never names the third-party maintenance software.
+ * This page never sends mail. The customer's domain is not used as an
+ * envelope From (that fails SPF/DMARC on ReactWoo's mail server). The portal
+ * files the ticket in ReactWoo Flow and passes a Reply-To for Flow's own
+ * notification. Customer-facing: never names the third-party maintenance
+ * software, and never shows a From address.
  *
  * @package ReactWoo_Support_Connector
  */
@@ -20,6 +24,13 @@ class RW_Connector_Support_Page {
 	const SLUG   = 'reactwoo-get-support';
 	const ACTION = 'rw_connector_support';
 	const ROUTE  = '/reactwoo/v1/support/requests';
+
+	/** Short "What's it about?" line. The subject is built around it. */
+	const SUMMARY_MIN = 3;
+	const SUMMARY_MAX = 80;
+
+	/** Portal support-request.v1 subject limit. Flow's title limit is higher. */
+	const SUBJECT_MAX = 150;
 
 	/** Where the result of the last submit waits for the redirect (per user). */
 	const RESULT_TRANSIENT = 'rw_connector_support_result_';
@@ -54,8 +65,8 @@ class RW_Connector_Support_Page {
 			return;
 		}
 		add_menu_page(
-			__( 'Get support', 'reactwoo-support-connector' ),
-			__( 'Get support', 'reactwoo-support-connector' ),
+			__( 'Contact Support', 'reactwoo-support-connector' ),
+			__( 'Contact Support', 'reactwoo-support-connector' ),
 			self::capability(),
 			self::SLUG,
 			array( __CLASS__, 'render' ),
@@ -65,17 +76,67 @@ class RW_Connector_Support_Page {
 	}
 
 	/**
-	 * Customer-facing categories. Keys match the portal and ReactWoo Flow.
+	 * Support types. Keys match the portal. Flow shows the same key once it
+	 * accepts these types; until then the portal still files the ticket.
 	 *
 	 * @return array<string,string>
 	 */
-	public static function categories() {
+	public static function support_types() {
 		return array(
-			'website_change' => __( 'Website change', 'reactwoo-support-connector' ),
-			'problem'        => __( 'Report a problem', 'reactwoo-support-connector' ),
-			'improvement'    => __( 'Improve my website', 'reactwoo-support-connector' ),
-			'question'       => __( 'Ask a question', 'reactwoo-support-connector' ),
+			'backups'     => __( 'Backups', 'reactwoo-support-connector' ),
+			'security'    => __( 'Security', 'reactwoo-support-connector' ),
+			'performance' => __( 'Performance', 'reactwoo-support-connector' ),
+			'bugs'        => __( 'Bugs', 'reactwoo-support-connector' ),
+			'content'     => __( 'Content', 'reactwoo-support-connector' ),
+			'site_down'   => __( 'Site down / urgent', 'reactwoo-support-connector' ),
+			'other'       => __( 'Other', 'reactwoo-support-connector' ),
 		);
+	}
+
+	/**
+	 * "<Site name> · <Support type>: <short summary>", never over 150 characters.
+	 * The support type is kept whole when the site name or summary must be shortened.
+	 *
+	 * @param string $site_name  Blog name.
+	 * @param string $type_label Support type label.
+	 * @param string $summary    Short line the client typed.
+	 * @return string
+	 */
+	public static function build_subject( $site_name, $type_label, $summary ) {
+		$site_name  = trim( (string) preg_replace( '/\s+/', ' ', (string) $site_name ) );
+		$type_label = trim( (string) preg_replace( '/\s+/', ' ', (string) $type_label ) );
+		$summary    = trim( (string) preg_replace( '/\s+/', ' ', (string) $summary ) );
+		if ( '' === $site_name ) {
+			$site_name = 'Website';
+		}
+		$mid   = ' · ' . $type_label . ': ';
+		$max   = self::SUBJECT_MAX;
+		$whole = $site_name . $mid . $summary;
+		if ( strlen( $whole ) <= $max ) {
+			return $whole;
+		}
+		$room = $max - strlen( $mid );
+		if ( $room < 16 ) {
+			return substr( $site_name . $mid . $summary, 0, $max );
+		}
+		$name_room = min( strlen( $site_name ), max( 12, (int) floor( $room / 2 ) ) );
+		$sum_room  = $room - $name_room;
+		if ( strlen( $summary ) < $sum_room ) {
+			$name_room = min( strlen( $site_name ), $room - strlen( $summary ) );
+			$sum_room  = $room - $name_room;
+		}
+		if ( strlen( $site_name ) > $name_room ) {
+			$site_name = rtrim( substr( $site_name, 0, $name_room ) );
+		}
+		if ( strlen( $summary ) > $sum_room ) {
+			$summary = rtrim( substr( $summary, 0, $sum_room ) );
+		}
+		$subject = $site_name . $mid . $summary;
+		if ( strlen( $subject ) > $max ) {
+			$subject = substr( $subject, 0, $max );
+		}
+
+		return $subject;
 	}
 
 	public static function render() {
@@ -96,10 +157,10 @@ class RW_Connector_Support_Page {
 		};
 
 		echo '<div class="wrap rw-get-support">';
-		echo '<h1>' . esc_html__( 'Get support', 'reactwoo-support-connector' ) . '</h1>';
+		echo '<h1>' . esc_html__( 'Contact Support', 'reactwoo-support-connector' ) . '</h1>';
 		$helper = ( class_exists( 'RW_Connector_Branding' ) && RW_Connector_Branding::enabled() ) ? (string) RW_Connector_Branding::profile()['support_name'] : 'ReactWoo';
 		/* translators: %s: who looks after the website, for example ReactWoo. */
-		echo '<p>' . esc_html( sprintf( __( 'Ask %s for a change, report a problem or ask a question about this website. We reply by email.', 'reactwoo-support-connector' ), $helper ) ) . '</p>';
+		echo '<p>' . esc_html( sprintf( __( 'Choose a support type and tell %s what happened. We reply by email.', 'reactwoo-support-connector' ), $helper ) ) . '</p>';
 
 		if ( $sent ) {
 			echo '<div class="notice notice-success" role="status"><p>' . esc_html(
@@ -126,8 +187,8 @@ class RW_Connector_Support_Page {
 			$request_id = wp_generate_password( 32, false );
 		}
 
-		$categories = self::categories();
-		$selected   = $value( 'category' );
+		$types    = self::support_types();
+		$selected = $value( 'category' );
 
 		echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '" class="rw-get-support-form">';
 		wp_nonce_field( self::ACTION );
@@ -135,25 +196,21 @@ class RW_Connector_Support_Page {
 		echo '<input type="hidden" name="rw_request_id" value="' . esc_attr( $request_id ) . '" />';
 		echo '<table class="form-table" role="presentation"><tbody>';
 
-		echo '<tr><th scope="row"><label for="rw-support-category">' . esc_html__( 'What do you need?', 'reactwoo-support-connector' ) . '</label></th><td>';
-		echo '<select id="rw-support-category" name="rw_category" required>';
+		echo '<tr><th scope="row"><label for="rw-support-type">' . esc_html__( 'Support type', 'reactwoo-support-connector' ) . '</label></th><td>';
+		echo '<select id="rw-support-type" name="rw_category" required>';
 		echo '<option value="">' . esc_html__( 'Choose one', 'reactwoo-support-connector' ) . '</option>';
-		foreach ( $categories as $key => $label ) {
+		foreach ( $types as $key => $label ) {
 			echo '<option value="' . esc_attr( $key ) . '"' . selected( $selected, $key, false ) . '>' . esc_html( $label ) . '</option>';
 		}
 		echo '</select></td></tr>';
 
-		echo '<tr><th scope="row"><label for="rw-support-subject">' . esc_html__( 'Subject', 'reactwoo-support-connector' ) . '</label></th><td>';
-		echo '<input type="text" id="rw-support-subject" name="rw_subject" class="regular-text" maxlength="150" value="' . esc_attr( $value( 'subject' ) ) . '" aria-describedby="rw-support-subject-help" />';
-		echo '<p class="description" id="rw-support-subject-help">' . esc_html__( 'Optional. A few words, for example "Opening hours on the home page".', 'reactwoo-support-connector' ) . '</p></td></tr>';
+		echo '<tr><th scope="row"><label for="rw-support-summary">' . esc_html__( 'What\'s it about?', 'reactwoo-support-connector' ) . '</label></th><td>';
+		echo '<input type="text" id="rw-support-summary" name="rw_summary" class="regular-text" required minlength="' . esc_attr( (string) self::SUMMARY_MIN ) . '" maxlength="' . esc_attr( (string) self::SUMMARY_MAX ) . '" value="' . esc_attr( $value( 'summary' ) ) . '" aria-describedby="rw-support-summary-help" />';
+		echo '<p class="description" id="rw-support-summary-help">' . esc_html__( 'A few words, for example "Checkout is down". We add your site name and the support type to the subject.', 'reactwoo-support-connector' ) . '</p></td></tr>';
 
-		echo '<tr><th scope="row"><label for="rw-support-description">' . esc_html__( 'Details', 'reactwoo-support-connector' ) . '</label></th><td>';
+		echo '<tr><th scope="row"><label for="rw-support-description">' . esc_html__( 'Message', 'reactwoo-support-connector' ) . '</label></th><td>';
 		echo '<textarea id="rw-support-description" name="rw_description" class="large-text" rows="8" required minlength="10" maxlength="5000" aria-describedby="rw-support-description-help">' . esc_textarea( $value( 'description' ) ) . '</textarea>';
 		echo '<p class="description" id="rw-support-description-help">' . esc_html__( 'What should change, or what went wrong and when. Please do not include passwords.', 'reactwoo-support-connector' ) . '</p></td></tr>';
-
-		echo '<tr><th scope="row"><label for="rw-support-page">' . esc_html__( 'Page address', 'reactwoo-support-connector' ) . '</label></th><td>';
-		echo '<input type="url" id="rw-support-page" name="rw_page_url" class="regular-text" maxlength="2000" value="' . esc_attr( $value( 'page_url' ) ) . '" placeholder="' . esc_attr( trailingslashit( home_url() ) ) . '" aria-describedby="rw-support-page-help" />';
-		echo '<p class="description" id="rw-support-page-help">' . esc_html__( 'Optional. The page on this website the request is about.', 'reactwoo-support-connector' ) . '</p></td></tr>';
 
 		echo '</tbody></table>';
 		submit_button( __( 'Send request', 'reactwoo-support-connector' ) );
@@ -192,9 +249,8 @@ class RW_Connector_Support_Page {
 		};
 		$input = array(
 			'category'    => sanitize_key( $field( 'rw_category' ) ),
-			'subject'     => sanitize_text_field( $field( 'rw_subject' ) ),
+			'summary'     => sanitize_text_field( $field( 'rw_summary' ) ),
 			'description' => $field( 'rw_description' ),
-			'page_url'    => esc_url_raw( $field( 'rw_page_url' ) ),
 			'request_id'  => (string) preg_replace( '/[^A-Za-z0-9-]/', '', $field( 'rw_request_id' ) ),
 		);
 
@@ -226,16 +282,44 @@ class RW_Connector_Support_Page {
 			return array( 'ok' => false, 'message' => __( 'This website\'s address has changed since it was connected, so requests can\'t be sent from here.', 'reactwoo-support-connector' ) );
 		}
 
-		$theme = function_exists( 'wp_get_theme' ) ? wp_get_theme() : null;
-		$body  = array(
+		$types    = self::support_types();
+		$category = isset( $input['category'] ) ? sanitize_key( (string) $input['category'] ) : '';
+		$summary  = isset( $input['summary'] ) ? trim( sanitize_text_field( (string) $input['summary'] ) ) : '';
+		$summary  = function_exists( 'mb_substr' ) ? mb_substr( $summary, 0, self::SUMMARY_MAX ) : substr( $summary, 0, self::SUMMARY_MAX );
+		$message  = isset( $input['description'] ) ? trim( (string) $input['description'] ) : '';
+		if ( ! isset( $types[ $category ] ) ) {
+			return array( 'ok' => false, 'message' => __( 'Choose a support type.', 'reactwoo-support-connector' ) );
+		}
+		$summary_len = function_exists( 'mb_strlen' ) ? mb_strlen( $summary ) : strlen( $summary );
+		if ( $summary_len < self::SUMMARY_MIN ) {
+			return array( 'ok' => false, 'message' => __( 'Add a short line about what this is about.', 'reactwoo-support-connector' ) );
+		}
+		$message_len = function_exists( 'mb_strlen' ) ? mb_strlen( $message ) : strlen( $message );
+		if ( $message_len < 10 ) {
+			return array( 'ok' => false, 'message' => __( 'Tell us a little more about what you need (at least 10 characters).', 'reactwoo-support-connector' ) );
+		}
+		if ( $message_len > 5000 ) {
+			return array( 'ok' => false, 'message' => __( 'Please keep your message under 5,000 characters.', 'reactwoo-support-connector' ) );
+		}
+
+		$site_name = self::site_name();
+		$reply_to  = self::reply_address( $user );
+		$admin     = sanitize_email( (string) get_option( 'admin_email' ) );
+		$theme     = function_exists( 'wp_get_theme' ) ? wp_get_theme() : null;
+		$body      = array(
 			'schema'         => 'support-request.v1',
-			'category'       => isset( $input['category'] ) ? (string) $input['category'] : '',
-			'description'    => isset( $input['description'] ) ? (string) $input['description'] : '',
+			'category'       => $category,
+			'summary'        => $summary,
+			'subject'        => self::build_subject( $site_name, $types[ $category ], $summary ),
+			'description'    => $message,
 			'site_url'       => home_url(),
+			'site_name'      => $site_name,
 			'origin_changed' => false,
+			'admin_email'    => ( '' !== $admin && is_email( $admin ) ) ? $admin : '',
+			'reply_to'       => $reply_to,
 			'contact'        => array(
 				'name'  => ( $user && isset( $user->display_name ) ) ? (string) $user->display_name : '',
-				'email' => ( $user && isset( $user->user_email ) ) ? (string) $user->user_email : '',
+				'email' => ( $user && isset( $user->user_email ) ) ? sanitize_email( (string) $user->user_email ) : '',
 			),
 			'environment'    => array(
 				'wp_version'        => (string) get_bloginfo( 'version' ),
@@ -244,10 +328,8 @@ class RW_Connector_Support_Page {
 				'theme'             => $theme ? (string) $theme->get( 'Name' ) : '',
 			),
 		);
-		foreach ( array( 'request_id', 'subject', 'page_url' ) as $optional ) {
-			if ( isset( $input[ $optional ] ) && '' !== (string) $input[ $optional ] ) {
-				$body[ $optional ] = (string) $input[ $optional ];
-			}
+		if ( isset( $input['request_id'] ) && '' !== (string) $input['request_id'] ) {
+			$body['request_id'] = (string) $input['request_id'];
 		}
 
 		$json    = (string) wp_json_encode( $body );
@@ -265,6 +347,37 @@ class RW_Connector_Support_Page {
 		);
 
 		return self::interpret( $response );
+	}
+
+	/**
+	 * Blog name, or the site host when the blog has no name.
+	 *
+	 * @return string
+	 */
+	public static function site_name() {
+		$name = trim( sanitize_text_field( (string) get_bloginfo( 'name' ) ) );
+		if ( '' !== $name ) {
+			return $name;
+		}
+		$host = (string) wp_parse_url( home_url(), PHP_URL_HOST );
+
+		return '' !== $host ? $host : 'Website';
+	}
+
+	/**
+	 * Who a reply should go to: the logged-in user, or the site admin email.
+	 *
+	 * @param WP_User|object|null $user Person sending the request.
+	 * @return string
+	 */
+	public static function reply_address( $user ) {
+		$email = ( $user && isset( $user->user_email ) ) ? sanitize_email( (string) $user->user_email ) : '';
+		if ( '' !== $email && is_email( $email ) ) {
+			return $email;
+		}
+		$admin = sanitize_email( (string) get_option( 'admin_email' ) );
+
+		return ( '' !== $admin && is_email( $admin ) ) ? $admin : '';
 	}
 
 	/**

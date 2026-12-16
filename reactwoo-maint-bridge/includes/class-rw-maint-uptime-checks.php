@@ -31,6 +31,7 @@ class RW_Maint_Uptime_Checks {
 	const TIMEOUT   = 15;
 	const CONFIRM   = 2;
 	const MAX_SITES = 200;
+	const NOTICE_AFTER = 900; // P3-04: "still down" after 15 minutes (the portal may tell the customer).
 
 	public static function register() {
 		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) );
@@ -225,9 +226,19 @@ class RW_Maint_Uptime_Checks {
 		if ( 'down' !== $step['state']['status'] ) {
 			$held = false;
 		}
-		unset( $step['state']['held'] );
+		unset( $step['state']['held'], $step['state']['noticed'] );
 		if ( $held ) {
 			$step['state']['held'] = 1;
+		}
+
+		// Down for NOTICE_AFTER and not held: one "still down" event per outage.
+		$noticed = ! empty( $prev['noticed'] ) && 'down' === $step['state']['status'];
+		if ( ! $noticed && ! $held && 'down' === $step['state']['status'] && (int) $step['state']['down_since'] > 0 && (int) $step['state']['checked'] - (int) $step['state']['down_since'] >= self::NOTICE_AFTER ) {
+			$step['notice'] = true;
+			$noticed        = true;
+		}
+		if ( $noticed ) {
+			$step['state']['noticed'] = 1;
 		}
 
 		return $step;
@@ -245,6 +256,9 @@ class RW_Maint_Uptime_Checks {
 	 */
 	private static function after( $site, array $step, $now, $detail, $window = null ) {
 		$state = $step['state'];
+		if ( ! empty( $step['notice'] ) && class_exists( 'RW_Maint_Events' ) ) {
+			RW_Maint_Events::still_down( $site, (int) $state['down_since'], $now );
+		}
 		switch ( $step['event'] ) {
 			case 'flap':
 				RW_Maint_Observations::record( $site, 'uptime_event', 'flap', 'reactwoo_check', null, $now, 'One failed check, then up again.' );

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.37
+Stable tag: 0.5.38
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.38 =
+* Downtime notice (ReactWoo Connect P3-04): when the hub reports a site still down after 15 minutes (monitor_still_down), the customer can get a short "we're on it" email, signed with the agency's support name when agency branding is on. Off by default: set the option rw_portal_downtime_notice to 1, or use the filter of the same name per site. No new Flow incident is filed.
 
 = 0.5.37 =
 * Dormant read-only security assessment foundation: a coverage helper is included for later use. No active scanning hooks are enabled, and no quotes, credits, or customer records are changed.

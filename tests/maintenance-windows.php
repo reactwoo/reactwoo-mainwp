@@ -70,3 +70,70 @@ if ( null === $mw_saved ) {
 } else {
 	$GLOBALS['rw_options'][ RW_Maint_Windows::OPTION ] = $mw_saved;
 }
+
+// "Still down" after 15 minutes: one event per outage, none while held.
+$mw_a = RW_Maint_Uptime_Checks::hold( array(), RW_Maint_Uptime_Checks::step( array( 'status' => 'suspect', 'fails' => 1, 'down_since' => $mw_t ), 'down', $mw_t + 300 ), false );
+$mw_b = RW_Maint_Uptime_Checks::hold( $mw_a['state'], RW_Maint_Uptime_Checks::step( $mw_a['state'], 'down', $mw_t + 600 ), false );
+$mw_c = RW_Maint_Uptime_Checks::hold( $mw_b['state'], RW_Maint_Uptime_Checks::step( $mw_b['state'], 'down', $mw_t + 900 ), false );
+$mw_d = RW_Maint_Uptime_Checks::hold( $mw_c['state'], RW_Maint_Uptime_Checks::step( $mw_c['state'], 'down', $mw_t + 1200 ), false );
+rw_test( 'P3-04 "still down" fires once, at 15 minutes from the first failure', empty( $mw_a['notice'] ) && empty( $mw_b['notice'] ) && ! empty( $mw_c['notice'] ) && empty( $mw_d['notice'] ) && 1 === $mw_d['state']['noticed'] );
+$mw_e = RW_Maint_Uptime_Checks::hold( $mw_d['state'], RW_Maint_Uptime_Checks::step( $mw_d['state'], 'up', $mw_t + 1500 ), false );
+rw_test( 'P3-04 recovery resets it for the next outage', ! isset( $mw_e['state']['noticed'] ) );
+$mw_h = RW_Maint_Uptime_Checks::hold( $mw_s2['state'], RW_Maint_Uptime_Checks::step( $mw_s2['state'], 'down', $mw_t + 1800 ), true );
+rw_test( 'P3-04 no "still down" while a maintenance window holds the outage', empty( $mw_h['notice'] ) && 1 === $mw_h['state']['held'] );
+rw_test( 'P3-04 when the window ends on a long outage, the incident and the notice go together', ! empty( $mw_s4['notice'] ) && 'down_released' === $mw_s4['event'] );
+
+$mw_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
+$mw_posted  = array();
+$GLOBALS['rw_filters']['rw_maint_events_post'] = static function () use ( &$mw_posted ) {
+	return static function ( $route, $body ) use ( &$mw_posted ) {
+		unset( $route );
+		$mw_posted[] = $body;
+		return array( 'received' => true );
+	};
+};
+RW_Maint_Events::still_down( 4, 1765876500, 1765877400 );
+$mw_ev1 = isset( $mw_posted[0] ) ? $mw_posted[0] : array();
+rw_contract_sample( 'event.v1', 'monitor-still-down', $mw_ev1 );
+RW_Maint_Events::still_down( 4, 1765876500, 1765878000 );
+rw_test( 'P3-04 the still-down event carries the outage start and minutes, keyed per outage', 'monitor_still_down' === $mw_ev1['type'] && 15 === $mw_ev1['details']['down_minutes'] && $mw_ev1['dedupe_key'] === $mw_posted[1]['dedupe_key'] );
+
+// Portal: no incident; a customer notice only when turned on, once per outage, signed by the agency.
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-hub-events.php';
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maintenance-emails.php';
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-agency-branding.php';
+$mw_sites       = RW_Sites::$sites;
+RW_Sites::$sites = array( (object) array( 'id' => 4, 'user_id' => 61, 'subscription_id' => 9101, 'status' => 'connected', 'site_url' => 'https://client.example.com', 'report_email' => 'owner@client.example.com' ) );
+$mw_flow = array();
+$GLOBALS['rw_filters']['rw_portal_support_create_item'] = static function () use ( &$mw_flow ) {
+	return static function ( $args ) use ( &$mw_flow ) {
+		$mw_flow[] = $args;
+		return array( 'item_id' => 1, 'created' => true );
+	};
+};
+$GLOBALS['rw_mail'] = array();
+$mw_mail_fail       = isset( $GLOBALS['rw_mail_fail'] ) ? $GLOBALS['rw_mail_fail'] : null;
+$GLOBALS['rw_mail_fail'] = false;
+delete_option( RW_Hub_Events::NOTICE_SENT );
+delete_option( RW_Hub_Events::NOTICE_OPTION );
+$mw_off = RW_Hub_Events::file( $mw_ev1 );
+rw_test( 'P3-04 the portal files no incident for "still down", and sends nothing by default', array( 'received' => true, 'filed' => false, 'notified' => false ) === $mw_off && array() === $mw_flow && array() === $GLOBALS['rw_mail'] );
+update_option( RW_Hub_Events::NOTICE_OPTION, '1' );
+$mw_on   = RW_Hub_Events::file( $mw_ev1 );
+$mw_mail = isset( $GLOBALS['rw_mail'][0] ) ? $GLOBALS['rw_mail'][0] : array();
+rw_test( 'P3-04 turned on, the customer gets a "we\'re on it" email', true === $mw_on['notified'] && 'owner@client.example.com' === $mw_mail['to'] && false !== strpos( $mw_mail['subject'], 'client.example.com is down: we are on it' ) && false !== strpos( $mw_mail['message'], "You don't need to do anything" ) && false !== strpos( $mw_mail['message'], 'ReactWoo Support' ) && false === stripos( $mw_mail['message'], 'mainwp' ) );
+RW_Hub_Events::file( $mw_ev1 );
+rw_test( 'P3-04 one notice per outage, even if the hub resends', 1 === count( $GLOBALS['rw_mail'] ) );
+update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '1' );
+update_user_meta( 61, RW_Agency_Branding::PROFILE_META, array( 'name' => 'Acme Web', 'support_name' => 'Acme Support' ) );
+$mw_ev2               = $mw_ev1;
+$mw_ev2['dedupe_key'] = 'hub:monitor_still_down:4:00000000000000aa';
+RW_Hub_Events::file( $mw_ev2 );
+rw_test( "P3-04 an agency's customers see the agency's support name", isset( $GLOBALS['rw_mail'][1] ) && false !== strpos( $GLOBALS['rw_mail'][1]['message'], 'Acme Support' ) && false === strpos( $GLOBALS['rw_mail'][1]['message'], 'ReactWoo' ) );
+update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '' );
+delete_option( RW_Hub_Events::NOTICE_OPTION );
+delete_option( RW_Hub_Events::NOTICE_SENT );
+RW_Sites::$sites       = $mw_sites;
+$GLOBALS['rw_filters'] = $mw_filters;
+$GLOBALS['rw_mail']    = array();
+$GLOBALS['rw_mail_fail'] = $mw_mail_fail;

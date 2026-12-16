@@ -129,6 +129,22 @@ class RW_Maint_Events {
 	}
 
 	/**
+	 * Still down after RW_Maint_Uptime_Checks::NOTICE_AFTER (P3-04). The
+	 * portal files no new incident for this; it may send the customer a
+	 * "we're on it" notice (off by default). One per outage.
+	 *
+	 * @param int $site  Portal site.
+	 * @param int $since Outage start.
+	 * @param int $now   Time.
+	 * @return bool Delivered.
+	 */
+	public static function still_down( $site, $since, $now ) {
+		$at = gmdate( 'Y-m-d\TH:i:s\Z', (int) $since );
+
+		return self::send( self::event( 'monitor_still_down', (int) $site, gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ), 'still-' . $at, array( 'checked_at' => $at, 'down_minutes' => (int) floor( max( 0, (int) $now - (int) $since ) / 60 ) ) ) );
+	}
+
+	/**
 	 * Downtime confirmed by two failed checks in a row (P3-03). One
 	 * incident per outage: the outage start is the dedupe key.
 	 *

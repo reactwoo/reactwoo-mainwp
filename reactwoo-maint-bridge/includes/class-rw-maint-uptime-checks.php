@@ -184,12 +184,14 @@ class RW_Maint_Uptime_Checks {
 		foreach ( $urls as $site => $url ) {
 			$a     = isset( $answers[ $site ] ) ? $answers[ $site ] : array( 'code' => 0, 'error' => 'no answer', 'ms' => 0 );
 			$check = self::classify( $a['code'], $a['error'] );
-			$step  = self::step( isset( $states[ $site ] ) && is_array( $states[ $site ] ) ? $states[ $site ] : array(), $check, $now );
+			$prev   = isset( $states[ $site ] ) && is_array( $states[ $site ] ) ? $states[ $site ] : array();
+			$window = class_exists( 'RW_Maint_Windows' ) ? RW_Maint_Windows::active( $site, $now ) : null;
+			$step   = self::hold( $prev, self::step( $prev, $check, $now ), null !== $window );
 			$states[ $site ] = $step['state'];
 
 			$detail = 'up' === $check ? 'HTTP ' . (int) $a['code'] : ( '' !== $a['error'] ? substr( $a['error'], 0, 120 ) : 'HTTP ' . (int) $a['code'] );
 			RW_Maint_Observations::record( $site, 'uptime_check', $check, 'reactwoo_check', null, $now, $detail, (float) $a['ms'] );
-			self::after( $site, $step, $now, $detail );
+			self::after( $site, $step, $now, $detail, $window );
 			$out[] = array( 'site' => $site, 'check' => $check, 'code' => (int) $a['code'], 'ms' => (int) $a['ms'], 'event' => $step['event'] );
 		}
 		// Forget sites no longer checked.
@@ -199,15 +201,49 @@ class RW_Maint_Uptime_Checks {
 	}
 
 	/**
+	 * Maintenance windows (P3-04). Pure.
+	 *
+	 * - Confirmed down inside a window: event down_held, no incident yet.
+	 * - Still down once no window covers the site: down_released, which
+	 *   raises the incident it held.
+	 * - Back up: the hold is dropped, no incident.
+	 *
+	 * @param array<string,mixed> $prev      Previous state.
+	 * @param array<string,mixed> $step      step() result.
+	 * @param bool                $in_window A maintenance window covers the site now.
+	 * @return array<string,mixed> step() result, adjusted.
+	 */
+	public static function hold( array $prev, array $step, $in_window ) {
+		$held = ! empty( $prev['held'] );
+		if ( 'down' === $step['event'] && $in_window ) {
+			$step['event'] = 'down_held';
+			$held          = true;
+		} elseif ( $held && '' === $step['event'] && 'down' === $step['state']['status'] && ! $in_window ) {
+			$step['event'] = 'down_released';
+			$held          = false;
+		}
+		if ( 'down' !== $step['state']['status'] ) {
+			$held = false;
+		}
+		unset( $step['state']['held'] );
+		if ( $held ) {
+			$step['state']['held'] = 1;
+		}
+
+		return $step;
+	}
+
+	/**
 	 * Record what a state change means.
 	 *
-	 * @param int                 $site   Portal site.
-	 * @param array<string,mixed> $step   step() result.
-	 * @param int                 $now    Time.
-	 * @param string              $detail Detail.
+	 * @param int                      $site   Portal site.
+	 * @param array<string,mixed>      $step   step() + hold() result.
+	 * @param int                      $now    Time.
+	 * @param string                   $detail Detail.
+	 * @param array<string,mixed>|null $window Maintenance window covering the site.
 	 * @return void
 	 */
-	private static function after( $site, array $step, $now, $detail ) {
+	private static function after( $site, array $step, $now, $detail, $window = null ) {
 		$state = $step['state'];
 		switch ( $step['event'] ) {
 			case 'flap':
@@ -216,6 +252,17 @@ class RW_Maint_Uptime_Checks {
 			case 'down':
 				$since = (int) $state['down_since'];
 				RW_Maint_Observations::record( $site, 'uptime_event', 'down', 'reactwoo_check', $since, $now, substr( 'Confirmed down: ' . $detail, 0, 191 ) );
+				if ( class_exists( 'RW_Maint_Events' ) ) {
+					RW_Maint_Events::confirmed_down( $site, $since );
+				}
+				break;
+			case 'down_held':
+				$why = is_array( $window ) && '' !== (string) $window['reason'] ? (string) $window['reason'] : 'maintenance';
+				RW_Maint_Observations::record( $site, 'uptime_event', 'down', 'reactwoo_check', (int) $state['down_since'], $now, substr( 'Confirmed down during a maintenance window (' . $why . '); alert held: ' . $detail, 0, 191 ) );
+				break;
+			case 'down_released':
+				$since = (int) $state['down_since'];
+				RW_Maint_Observations::record( $site, 'uptime_event', 'down', 'reactwoo_check', $since, $now, substr( 'Still down after the maintenance window ended: ' . $detail, 0, 191 ) );
 				if ( class_exists( 'RW_Maint_Events' ) ) {
 					RW_Maint_Events::confirmed_down( $site, $since );
 				}

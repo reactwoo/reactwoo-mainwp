@@ -17,6 +17,37 @@ $vu_t = RW_Maint_Vulnerabilities::components( serialize( array( 'astra' => array
 rw_test( 'P3-07 serialized theme lists keyed by folder are read', array( array( 'slug' => 'astra', 'version' => '4.1' ) ) === $vu_t );
 rw_test( 'P3-07 serialized objects are never instantiated', array() === RW_Maint_Vulnerabilities::components( 'O:8:"stdClass":0:{}', 'plugin' ) );
 
+// MainWP 6.5 stores WordPress in the site_info option, as {name, value} rows.
+// sync.version and site_info.child_version are the MainWP Child plugin.
+$vu_core_src = array(
+	'sync'    => array( 'version' => '5.4' ),
+	'options' => array(
+		array( 'name' => 'site_info', 'value' => '{"wpversion":"7.2","child_version":"5.4"}' ),
+		array( 'name' => 'plugins', 'value' => '[{"slug":"contact-form-7/contact-form-7.php","version":"5.3.1"}]' ),
+	),
+	'website' => array(),
+);
+$vu_core_inv = RW_Maint_Vulnerabilities::site_installs( 11, $vu_core_src );
+rw_test( 'P3-07 WordPress core comes from site_info.wpversion, not the MainWP Child version', isset( $vu_core_inv['core:wordpress'][0] ) && 11 === $vu_core_inv['core:wordpress'][0]['site'] && '7.2' === $vu_core_inv['core:wordpress'][0]['version'] && isset( $vu_core_inv['plugin:contact-form-7'][0] ) && '5.3.1' === $vu_core_inv['plugin:contact-form-7'][0]['version'] );
+rw_test( 'P3-07 a MainWP Child version alone is not WordPress', array() === RW_Maint_Vulnerabilities::site_installs( 11, array( 'sync' => array( 'version' => '5.4' ), 'options' => array( array( 'name' => 'site_info', 'value' => '{"child_version":"5.4"}' ) ) ) ) );
+rw_test( 'P3-07 an older sync.wpversion is still used when site_info has none', '6.7.1' === RW_Maint_Vulnerabilities::wordpress_version( array( 'sync' => array( 'wpversion' => '6.7.1', 'version' => '5.0' ) ) ) && '' === RW_Maint_Vulnerabilities::wordpress_version( array( 'sync' => array( 'wpversion' => 'not-a-version' ) ) ) );
+$vu_core_hit = RW_Maint_Vulnerabilities::match_record(
+	array(
+		'id'       => 'wp-core',
+		'title'    => 'WordPress Core <= 7.2 - Example',
+		'software' => array(
+			array(
+				'type'              => 'core',
+				'slug'              => 'wordpress',
+				'affected_versions' => array( '* - 7.2' => array( 'from_version' => '*', 'from_inclusive' => true, 'to_version' => '7.2', 'to_inclusive' => true ) ),
+				'patched_versions'  => array( '7.2.1' ),
+			),
+		),
+	),
+	$vu_core_inv
+);
+rw_test( 'P3-07 a core advisory matches the inventoried WordPress version', 1 === count( $vu_core_hit ) && '7.2' === $vu_core_hit[0]['version'] && 'wordpress' === $vu_core_hit[0]['slug'] && '7.2.1' === $vu_core_hit[0]['fixed_in'] && 'WordPress Core <= 7.2 - Example' === $vu_core_hit[0]['title'] );
+
 // Matching records.
 $vu_inv = array(
 	'plugin:contact-form-x' => array( array( 'site' => 11, 'version' => '2.3.0' ), array( 'site' => 12, 'version' => '2.4.0' ) ),

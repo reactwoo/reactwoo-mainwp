@@ -955,6 +955,143 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * Plugins, themes and WordPress for one site, from a MainWP collect() result.
+	 *
+	 * Options arrive as a list of {name, value} rows. On MainWP 6.5 the WordPress
+	 * version is site_info.wpversion, not a wp_sync column. sync.version and
+	 * site_info.child_version are the MainWP Child plugin.
+	 *
+	 * @param int                 $site_id Portal site.
+	 * @param array<string,mixed> $src     collect() result.
+	 * @return array<string,array<int,array{site:int,version:string}>>
+	 */
+	public static function site_installs( $site_id, array $src ) {
+		$inv     = array();
+		$id      = (int) $site_id;
+		$opts    = self::named_options( isset( $src['options'] ) ? $src['options'] : array() );
+		$website = isset( $src['website'] ) && is_array( $src['website'] ) ? $src['website'] : array();
+		foreach ( array( 'plugin' => 'plugins', 'theme' => 'themes' ) as $type => $field ) {
+			$from_opt = isset( $opts[ $field ] ) && '' !== $opts[ $field ] && '[]' !== $opts[ $field ] && null !== $opts[ $field ];
+			$blob     = $from_opt ? $opts[ $field ] : ( isset( $website[ $field ] ) ? $website[ $field ] : null );
+			foreach ( self::components( $blob, $type ) as $c ) {
+				$inv[ $type . ':' . $c['slug'] ][] = array( 'site' => $id, 'version' => $c['version'] );
+			}
+		}
+		$core = self::wordpress_version( $src );
+		if ( '' !== $core ) {
+			$inv['core:wordpress'][] = array( 'site' => $id, 'version' => $core );
+		}
+
+		return $inv;
+	}
+
+	/**
+	 * WordPress version for one collected site. Empty when MainWP has not synced it.
+	 *
+	 * @param array<string,mixed> $src collect() result.
+	 * @return string
+	 */
+	public static function wordpress_version( array $src ) {
+		$options = self::named_options( isset( $src['options'] ) ? $src['options'] : array() );
+		$sync    = isset( $src['sync'] ) && is_array( $src['sync'] ) ? $src['sync'] : array();
+		$website = isset( $src['website'] ) && is_array( $src['website'] ) ? $src['website'] : array();
+		foreach ( array( $options, $sync, $website ) as $bag ) {
+			if ( ! isset( $bag['site_info'] ) ) {
+				continue;
+			}
+			$info = self::assoc_blob( $bag['site_info'] );
+			if ( is_array( $info ) && array_key_exists( 'wpversion', $info ) ) {
+				$version = self::version_token( $info['wpversion'] );
+				if ( '' !== $version ) {
+					return $version;
+				}
+			}
+		}
+		foreach ( array( $sync, $website, $options ) as $bag ) {
+			if ( array_key_exists( 'wpversion', $bag ) ) {
+				$version = self::version_token( $bag['wpversion'] );
+				if ( '' !== $version ) {
+					return $version;
+				}
+			}
+		}
+
+		return '';
+	}
+
+	/**
+	 * MainWP option rows ({name, value}) or an already-keyed map.
+	 *
+	 * @param mixed $options Options.
+	 * @return array<string,mixed>
+	 */
+	private static function named_options( $options ) {
+		if ( ! is_array( $options ) ) {
+			return array();
+		}
+		$map = array();
+		foreach ( $options as $key => $value ) {
+			if ( is_array( $value ) && isset( $value['name'] ) && is_scalar( $value['name'] ) && array_key_exists( 'value', $value ) ) {
+				$map[ (string) $value['name'] ] = $value['value'];
+				continue;
+			}
+			if ( is_string( $key ) ) {
+				$map[ $key ] = $value;
+			}
+		}
+
+		return $map;
+	}
+
+	/**
+	 * JSON or a serialized array. Objects are never created.
+	 *
+	 * @param mixed $value Raw option.
+	 * @return array<string,mixed>|null
+	 */
+	private static function assoc_blob( $value ) {
+		if ( is_array( $value ) ) {
+			return $value;
+		}
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$trim = trim( $value );
+		if ( '' === $trim ) {
+			return null;
+		}
+		if ( '{' === $trim[0] || '[' === $trim[0] ) {
+			$decoded = json_decode( $trim, true );
+			return is_array( $decoded ) ? $decoded : null;
+		}
+		if ( preg_match( '/^a:\d+:/', $trim ) ) {
+			$decoded = unserialize( $trim, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- MainWP may store site_info serialized; no objects allowed.
+			return is_array( $decoded ) ? $decoded : null;
+		}
+
+		return null;
+	}
+
+	/**
+	 * A WordPress version token. The MainWP Child version is not accepted here
+	 * because callers never pass that field.
+	 *
+	 * @param mixed $value Raw version.
+	 * @return string
+	 */
+	private static function version_token( $value ) {
+		if ( ! is_scalar( $value ) ) {
+			return '';
+		}
+		$text = trim( (string) $value );
+		if ( '' === $text || strlen( $text ) > 32 || 1 !== preg_match( '/^\d+\.\d+(?:\.\d+)*(?:[-.][A-Za-z0-9]+)*$/', $text ) ) {
+			return '';
+		}
+
+		return $text;
+	}
+
+	/**
 	 * "type:slug" => installs, across active sites, from MainWP's own data.
 	 *
 	 * @return array<string,array<int,array{site:int,version:string}>>
@@ -968,17 +1105,11 @@ class RW_Maint_Vulnerabilities {
 		$rows = $wpdb->get_results( "SELECT * FROM {$table} WHERE status = 'active'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table(); no input.
 		$inv  = array();
 		foreach ( (array) $rows as $site ) {
-			$src  = RW_Maint_MainWP_Status::collect( $site );
-			$id   = (int) $site->portal_site_id;
-			$opts = isset( $src['options'] ) && is_array( $src['options'] ) ? $src['options'] : array();
-			foreach ( array( 'plugin' => 'plugins', 'theme' => 'themes' ) as $type => $field ) {
-				$blob = isset( $opts[ $field ] ) && '' !== $opts[ $field ] && '[]' !== $opts[ $field ] ? $opts[ $field ] : ( isset( $src['website'][ $field ] ) ? $src['website'][ $field ] : null );
-				foreach ( self::components( $blob, $type ) as $c ) {
-					$inv[ $type . ':' . $c['slug'] ][] = array( 'site' => $id, 'version' => $c['version'] );
+			$src = RW_Maint_MainWP_Status::collect( $site );
+			foreach ( self::site_installs( (int) $site->portal_site_id, is_array( $src ) ? $src : array() ) as $key => $rows_for ) {
+				foreach ( $rows_for as $row ) {
+					$inv[ $key ][] = $row;
 				}
-			}
-			if ( ! empty( $src['sync']['wpversion'] ) ) {
-				$inv['core:wordpress'][] = array( 'site' => $id, 'version' => (string) $src['sync']['wpversion'] );
 			}
 		}
 

@@ -46,6 +46,10 @@ class RW_Maint_Events {
 			if ( 'monitor_down' === $event['type'] && class_exists( 'RW_Maint_Uptime_Checks' ) && RW_Maint_Uptime_Checks::enabled() ) {
 				continue;
 			}
+			// Maintenance window (P3-04): we are working on the site.
+			if ( 'monitor_down' === $event['type'] && class_exists( 'RW_Maint_Windows' ) && null !== RW_Maint_Windows::active( (int) $event['portal_site_id'] ) ) {
+				continue;
+			}
 			self::send( $event );
 		}
 	}
@@ -122,6 +126,22 @@ class RW_Maint_Events {
 	 */
 	public static function restore_drill_failed( $site, $job_id, $reason ) {
 		return self::send( self::event( 'restore_drill_failed', (int) $site, gmdate( 'c' ), (string) $job_id, array( 'drill_job' => substr( (string) $job_id, 0, 40 ), 'reason' => substr( (string) $reason, 0, 180 ) ) ) );
+	}
+
+	/**
+	 * Still down after RW_Maint_Uptime_Checks::NOTICE_AFTER (P3-04). The
+	 * portal files no new incident for this; it may send the customer a
+	 * "we're on it" notice (off by default). One per outage.
+	 *
+	 * @param int $site  Portal site.
+	 * @param int $since Outage start.
+	 * @param int $now   Time.
+	 * @return bool Delivered.
+	 */
+	public static function still_down( $site, $since, $now ) {
+		$at = gmdate( 'Y-m-d\TH:i:s\Z', (int) $since );
+
+		return self::send( self::event( 'monitor_still_down', (int) $site, gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ), 'still-' . $at, array( 'checked_at' => $at, 'down_minutes' => (int) floor( max( 0, (int) $now - (int) $since ) / 60 ) ) ) );
 	}
 
 	/**

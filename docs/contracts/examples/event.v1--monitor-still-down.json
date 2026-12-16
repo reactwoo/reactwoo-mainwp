@@ -1,0 +1,11 @@
+{
+  "schema": "maint.event/v1",
+  "type": "monitor_still_down",
+  "portal_site_id": 4,
+  "occurred_at": "2026-12-16T10:20:00Z",
+  "dedupe_key": "hub:monitor_still_down:4:0123456789abcdef",
+  "details": {
+    "checked_at": "2026-12-16T10:05:00Z",
+    "down_minutes": 15
+  }
+}

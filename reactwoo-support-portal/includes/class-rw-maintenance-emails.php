@@ -133,6 +133,17 @@ class RW_Maintenance_Emails {
 		}
 	}
 
+	/**
+	 * Who gets customer emails about a site: its report email, its client
+	 * email, or the account owner.
+	 *
+	 * @param object|null $site Managed site.
+	 * @return string
+	 */
+	public static function recipient_for( $site ) {
+		return self::recipient( $site );
+	}
+
 	private static function recipient( $site ) {
 		if ( ! $site ) {
 			return '';

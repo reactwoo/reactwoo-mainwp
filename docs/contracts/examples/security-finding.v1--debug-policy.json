@@ -1,0 +1,13 @@
+{
+  "schema": "security.finding/v1",
+  "portal_site_id": 42,
+  "finding_id": "wp.debug_display_policy",
+  "control_id": "wp.debug_display_policy",
+  "observed_at": "2026-12-15T12:00:00Z",
+  "valid_until": "2026-12-16T12:00:00Z",
+  "state": "fail",
+  "severity": "low",
+  "source": "connector",
+  "source_revision": "1",
+  "evidence_code": "debug_display_enabled"
+}

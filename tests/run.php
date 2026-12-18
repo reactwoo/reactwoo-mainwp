@@ -128,6 +128,10 @@ class RW_Maint_DB {
 	public static function table( $name ) {
 		return 'rw_maint_' . $name;
 	}
+	public static function table_exists( $table ) {
+		unset( $table );
+		return false;
+	}
 }
 
 class RW_Audit {
@@ -3576,8 +3580,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.0',
-	false !== strpos( $bridge_php, 'Version: 0.9.0' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.0' )" )
+	'bridge version is 0.9.1',
+	false !== strpos( $bridge_php, 'Version: 0.9.1' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.1' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

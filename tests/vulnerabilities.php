@@ -645,6 +645,208 @@ $vu_lc = RW_Maint_Vulnerabilities::last_check();
 unset( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::STATUS ] );
 rw_test( 'P3-07 a score records when it was read, keeps that time when carried over, and the last complete check is reported', abs( $vu_scored[ $vu_k ]['scored_at'] - time() ) <= 2 && 1700000000 === $vu_still[ $vu_k ]['scored_at'] && 1700000500 === $vu_lc['checked_at'] && 1700000000 === $vu_lc['production_copy_at'] && 0 === RW_Maint_Vulnerabilities::last_check()['checked_at'] );
 
+// --- RG-96: central reader. Local mocks only. No Wordfence and no live feed host. ---
+$vu_sched = RW_Maint_Vulnerabilities::schedules( array() );
+rw_test( 'RG-96 local scans are scheduled every 30 minutes and do not download', 1800 === RW_Maint_Vulnerabilities::SCAN_EVERY && isset( $vu_sched[ RW_Maint_Vulnerabilities::SCAN_SCHEDULE ] ) && 1800 === $vu_sched[ RW_Maint_Vulnerabilities::SCAN_SCHEDULE ]['interval'] && false !== strpos( $vu_src, 'self::local_feed(' ) && false !== strpos( $vu_src, 'LOCK_NB' ) && false !== strpos( $vu_src, 'PORT=3000' ) );
+$vu_now = time();
+rw_test( 'RG-96 fallback or data older than 24 hours is not an up-to-date check', RW_Maint_Vulnerabilities::is_current( 'cached', $vu_now - 3600, $vu_now ) && RW_Maint_Vulnerabilities::is_current( 'fresh', $vu_now - 86399, $vu_now ) && ! RW_Maint_Vulnerabilities::is_current( 'cached', $vu_now - 86400, $vu_now ) && ! RW_Maint_Vulnerabilities::is_current( 'fallback', $vu_now - 60, $vu_now ) && ! RW_Maint_Vulnerabilities::is_current( 'failed', $vu_now - 60, $vu_now ) && 'fallback' === RW_Maint_Vulnerabilities::local_source( $vu_now - 90000, '', $vu_now ) && 'failed' === RW_Maint_Vulnerabilities::local_source( $vu_now - RW_Maint_Vulnerabilities::KEEP_GOOD_FOR - 1, 'cached', $vu_now ) && 'cached' === RW_Maint_Vulnerabilities::local_source( $vu_now - 3600, 'fresh', $vu_now ) );
+rw_test( 'RG-96 the central reader does not need the Wordfence API key', RW_Maint_Vulnerabilities::accepts_central_config( 'https://feed.maint.reactwoo.com', 'feedreadtokenvalue1' ) && ! RW_Maint_Vulnerabilities::accepts_central_config( 'https://feed.maint.reactwoo.com', '' ) && ! RW_Maint_Vulnerabilities::accepts_central_config( 'https://feed.maint.reactwoo.com', 'short-token' ) && ! RW_Maint_Vulnerabilities::accepts_central_config( 'http://feed.maint.reactwoo.com', 'feedreadtokenvalue1' ) && ! RW_Maint_Vulnerabilities::accepts_central_config( 'https://user:secret@feed.maint.reactwoo.com', 'feedreadtokenvalue1' ) && ! RW_Maint_Vulnerabilities::accepts_central_config( 'https://feed.maint.reactwoo.com/api', 'feedreadtokenvalue1' ) && false !== strpos( $vu_src, "constant( 'WORDFENCE_FEED_READ_TOKEN' )" ) && false !== strpos( $vu_src, "constant( 'RW_MAINT_WFI_FEED_URL' )" ) );
+
+$vu_token = 'feedreadtokenvalue1';
+$vu_base  = 'https://feed.maint.reactwoo.com';
+$GLOBALS['rw_filters']['rw_maint_vuln_read_token'] = static function () use ( $vu_token ) {
+	return $vu_token;
+};
+$GLOBALS['rw_filters']['rw_maint_vuln_feed_base'] = static function () use ( $vu_base ) {
+	return $vu_base;
+};
+$vu_status_body = static function ( $production, $scanner = null ) {
+	if ( null === $scanner ) {
+		$scanner = $production;
+	}
+	return json_encode(
+		array(
+			'schema' => 'reactwoo.wordfence-feed/v1',
+			'state'  => 'fresh',
+			'feeds'  => array(
+				'production' => $production,
+				'scanner'    => $scanner,
+			),
+		)
+	);
+};
+$vu_feed_row = static function ( $state, $sha = '' ) {
+	$row = array(
+		'state'           => $state,
+		'bytes_available' => 'failed' !== $state,
+		'feed_date'       => '2026-12-16T03:15:00.000Z',
+	);
+	if ( '' !== $sha ) {
+		$row['sha256'] = $sha;
+	}
+	return $row;
+};
+$vu_bearer_ok = static function () use ( &$vu_calls, $vu_token, $vu_base ) {
+	$ok = array() !== $vu_calls;
+	foreach ( $vu_calls as $call ) {
+		$auth = isset( $call['headers']['Authorization'] ) ? (string) $call['headers']['Authorization'] : '';
+		$url  = (string) $call['url'];
+		$ok   = $ok && 'Bearer ' . $vu_token === $auth && 0 === strpos( $url, $vu_base . '/api/v5/internal/wordfence/' ) && false === strpos( $url, 'wordfence.com' ) && false === strpos( $auth, '0123456789abcdef' );
+	}
+	return $ok;
+};
+
+$vu_reset();
+$vu_http = array( array( 'code' => 401, 'body' => '{"error":"unauthorized"}' ), array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a 401 from the central reader is not retried and does not call Wordfence', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && $vu_bearer_ok() && false !== strpos( $vu_calls[0]['url'], '/wordfence/status' ) && false !== strpos( $vu_r['error'], 'read token' ) && false === strpos( $vu_r['error'], $vu_token ) && false === strpos( $vu_r['error'], 'API key' ) && ! file_exists( $vu_prod_file ) );
+
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - ( 6 * 86400 ), 'production_bytes' => strlen( $vu_good_json ) );
+$vu_http = array( array( 'code' => 401, 'body' => '{"error":"unauthorized"}' ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a 401 keeps a last good copy younger than 7 days', 'fallback' === $vu_r['source'] && array( $vu_prod_file ) === $vu_r['files'] && 1 === count( $vu_calls ) && false !== strpos( $vu_r['error'], 'last good copy' ) && file_get_contents( $vu_prod_file ) === $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] = time() - RW_Maint_Vulnerabilities::KEEP_GOOD_FOR - 10;
+$vu_http = array( array( 'code' => 401 ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a copy older than 7 days is not served when the reader returns 401', 'failed' === $vu_r['source'] && array() === $vu_r['files'] );
+
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - ( 6 * 86400 ) );
+$vu_http = array( array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'failed' ) ) ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 feed-not-ready (409) does not download and keeps the 6-day copy', 'fallback' === $vu_r['source'] && 409 === $vu_r['code'] && 1 === count( $vu_calls ) && false !== strpos( $vu_calls[0]['url'], '/status' ) && false === strpos( $vu_calls[0]['url'], '/feeds/' ) && array( $vu_prod_file ) === $vu_r['files'] && false !== strpos( $vu_r['error'], 'HTTP 409' ) );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] = time() - RW_Maint_Vulnerabilities::KEEP_GOOD_FOR - 10;
+$vu_calls = array();
+$vu_http  = array( array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'failed' ) ) ) );
+$vu_r     = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a 409 with no copy inside 7 days is a failure, not a clean check', 'failed' === $vu_r['source'] && array() === $vu_r['files'] && 1 === count( $vu_calls ) );
+
+$vu_plain_sha = hash( 'sha256', $vu_good_json );
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_good_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'production_fetched' => time() - 90000 );
+$vu_http = array( array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'fresh', $vu_plain_sha ) ) ), array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a matching sha256 skips the feed download', 'cached' === $vu_r['source'] && 1 === count( $vu_calls ) && $vu_bearer_ok() && file_get_contents( $vu_prod_file ) === $vu_good_json );
+
+$vu_gz_sha = hash( 'sha256', $vu_good_json );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'fresh', $vu_gz_sha ) ) ),
+	array(
+		'code'    => 200,
+		'body'    => $vu_gz,
+		'headers' => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => (string) strlen( $vu_gz ),
+			'x-rw-feed-sha256' => $vu_gz_sha,
+			'x-rw-feed-state'  => 'fresh',
+			'etag'             => '"sha256-' . $vu_gz_sha . '"',
+		),
+	),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a gzip feed is stored as JSON after the reader sha256 matches', 'fresh' === $vu_r['source'] && 2 === count( $vu_calls ) && false !== strpos( $vu_calls[1]['url'], '/feeds/production' ) && false !== strpos( (string) $vu_calls[1]['headers']['Accept-Encoding'], 'gzip' ) && file_get_contents( $vu_prod_file ) === $vu_good_json && array() === $vu_parts() );
+
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'fresh' ) ) ),
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'x-rw-feed-sha256' => str_repeat( 'ab', 32 ) ) ),
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'x-rw-feed-sha256' => $vu_plain_sha ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 a sha256 mismatch is rejected once and not cached', 'failed' === $vu_r['source'] && 2 === count( $vu_calls ) && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'sha256' ) );
+
+$vu_reset();
+file_put_contents( $vu_prod_file, $vu_old_json );
+$vu_old_sha = hash( 'sha256', $vu_old_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array(
+	'production_fetched' => time() - 90000,
+	'production_fetched_etag' => '"sha256-' . $vu_old_sha . '"',
+);
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'cached', $vu_plain_sha ) ) ),
+	array( 'code' => 304, 'headers' => array( 'x-rw-feed-state' => 'cached', 'etag' => '"sha256-' . $vu_old_sha . '"' ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 If-None-Match is sent and a 304 keeps the local file', 'cached' === $vu_r['source'] && 2 === count( $vu_calls ) && isset( $vu_calls[1]['headers']['If-None-Match'] ) && '"sha256-' . $vu_old_sha . '"' === $vu_calls[1]['headers']['If-None-Match'] && file_get_contents( $vu_prod_file ) === $vu_old_json );
+
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'fresh', $vu_plain_sha ) ) ),
+	array( 'code' => 409, 'body' => '{"schema":"reactwoo.wordfence-feed/v1","state":"failed","error":"no usable copy","feed":"production","generation":"current"}' ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'RG-96 an HTTP 409 from the feed URL is not cached', 'failed' === $vu_r['source'] && 409 === $vu_r['code'] && 2 === count( $vu_calls ) && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'HTTP 409' ) );
+
+$vu_saved_base = $GLOBALS['rw_filters']['rw_maint_vuln_feed_base'];
+$GLOBALS['rw_filters']['rw_maint_vuln_feed_base'] = static function () {
+	return '';
+};
+$vu_reset();
+$vu_http = array( array( 'code' => 200, 'body' => $vu_good_json ) );
+$vu_r    = RW_Maint_Vulnerabilities::fetch_production_feed();
+$vu_ref  = RW_Maint_Vulnerabilities::refresh_feeds();
+rw_test( 'RG-96 a half-configured reader does not fall back to Wordfence', 'central' === RW_Maint_Vulnerabilities::feed_mode() && ! RW_Maint_Vulnerabilities::central_configured() && 'failed' === $vu_r['source'] && array() === $vu_calls && false !== strpos( $vu_r['error'], 'RW_MAINT_WFI_FEED_URL' ) && false === strpos( $vu_r['error'], 'www.wordfence.com' ) && empty( $vu_ref['skipped'] ) && false !== strpos( (string) $vu_ref['error'], 'WORDFENCE_FEED_READ_TOKEN' ) && array() === $vu_calls );
+$GLOBALS['rw_filters']['rw_maint_vuln_feed_base'] = $vu_saved_base;
+
+$vu_scan_json = json_encode( array( 'cf7-2020-35489' => $vu_cf7_scan ) );
+$vu_prod_json = json_encode( array( 'cf7-2020-35489' => $vu_prod ) );
+$vu_scan_file = $vu_dir . '/wfi-scanner-feed.json';
+$vu_posted    = array();
+$GLOBALS['rw_filters']['rw_maint_vuln_inventory'] = static function () {
+	return array( 'plugin:contact-form-7' => array( array( 'site' => 4, 'version' => '5.3.1' ) ) );
+};
+$GLOBALS['rw_filters']['rw_maint_events_post'] = static function () use ( &$vu_posted ) {
+	return static function ( $route, $body ) use ( &$vu_posted ) {
+		unset( $route );
+		$vu_posted[] = $body;
+		return array( 'received' => true );
+	};
+};
+$vu_reset();
+file_put_contents( $vu_scan_file, $vu_scan_json );
+file_put_contents( $vu_prod_file, $vu_prod_json );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ] = array( 'fetched' => time() - 60, 'production_fetched' => time() - 60 );
+unset( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FINDINGS ], $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::STATUS ] );
+$vu_scan  = RW_Maint_Vulnerabilities::run();
+$vu_one   = count( $vu_posted );
+$vu_found = get_option( RW_Maint_Vulnerabilities::FINDINGS, array() );
+$vu_found = is_array( $vu_found ) ? reset( $vu_found ) : array();
+$vu_scan2 = RW_Maint_Vulnerabilities::run();
+rw_test( 'RG-96 a 30-minute scan uses the cached feeds and does not download', array() === $vu_calls && ! empty( $vu_scan['current'] ) && 1 === (int) $vu_scan['findings'] && 1 === (int) $vu_scan['scored'] && is_array( $vu_found ) && 8.1 === $vu_found['score'] && 'CVE-2020-35489' === $vu_found['cve'] && 1 === (int) $vu_scan['alerted'] && 1 === $vu_one && 1 === count( $vu_posted ) && 'vuln_found' === $vu_posted[0]['type'] && 0 === (int) $vu_scan2['alerted'] && array() === $vu_calls );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['fetched'] = time() - 90000;
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] = time() - 90000;
+$vu_stale = RW_Maint_Vulnerabilities::run();
+rw_test( 'RG-96 a scan of a feed older than 24 hours is not reported as up to date', array() === $vu_calls && empty( $vu_stale['current'] ) && false !== strpos( (string) $vu_stale['freshness'], 'Not an up-to-date security check' ) && 1 === (int) $vu_stale['findings'] && 'fallback' === $vu_stale['scanner_source'] );
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['fetched'] = time() - RW_Maint_Vulnerabilities::KEEP_GOOD_FOR - 10;
+$GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FINDINGS ] = array( 'keep' => array( 'site' => 4 ) );
+$vu_oldscan = RW_Maint_Vulnerabilities::run();
+rw_test( 'RG-96 a scan does not apply a feed older than 7 days', array() === $vu_calls && empty( $vu_oldscan['current'] ) && 'failed' === $vu_oldscan['scanner_source'] && array( 'keep' => array( 'site' => 4 ) ) === $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FINDINGS ] );
+
+$GLOBALS['rw_filters']['rw_maint_vuln_lock'] = static function () {
+	return false;
+};
+$vu_locked = RW_Maint_Vulnerabilities::run();
+rw_test( 'RG-96 a second check does not overlap the one already running', ! empty( $vu_locked['skipped'] ) && array() === $vu_calls && false !== strpos( (string) $vu_locked['error'], 'already running' ) && array( 'keep' => array( 'site' => 4 ) ) === $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FINDINGS ] );
+unset( $GLOBALS['rw_filters']['rw_maint_vuln_lock'] );
+
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_status_body( $vu_feed_row( 'fresh', $vu_plain_sha ), $vu_feed_row( 'fresh', hash( 'sha256', $vu_scan_json ) ) ) ),
+	array( 'code' => 200, 'body' => $vu_scan_json, 'headers' => array( 'x-rw-feed-sha256' => hash( 'sha256', $vu_scan_json ), 'x-rw-feed-state' => 'fresh' ) ),
+	array( 'code' => 200, 'body' => $vu_prod_json, 'headers' => array( 'x-rw-feed-sha256' => hash( 'sha256', $vu_prod_json ), 'x-rw-feed-state' => 'fresh' ) ),
+);
+$vu_ref = RW_Maint_Vulnerabilities::refresh_feeds();
+$vu_urls = array();
+foreach ( $vu_calls as $vu_c ) {
+	$vu_urls[] = $vu_c['url'];
+}
+rw_test( 'RG-96 refresh reads both feeds from the central reader and not from Wordfence', empty( $vu_ref['skipped'] ) && 3 === count( $vu_calls ) && $vu_bearer_ok() && 'fresh' === $vu_ref['scanner']['source'] && 'fresh' === $vu_ref['production']['source'] && false === strpos( implode( ' ', $vu_urls ), 'www.wordfence.com' ) );
+
 $vu_reset();
 @rmdir( $vu_dir );
 $GLOBALS['rw_filters'] = $vu_saved_filters;

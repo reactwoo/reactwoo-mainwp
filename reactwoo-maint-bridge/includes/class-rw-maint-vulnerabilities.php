@@ -1,16 +1,35 @@
 <?php
 /**
- * Daily vulnerability check (ReactWoo Connect P3-07, ADR-011).
+ * Vulnerability check (ReactWoo Connect P3-07, ADR-011; RG-96 central feed).
  *
- * Once a day maint downloads the Wordfence Intelligence v3 Scanner Feed
- * (free, needs an API key: RW_MAINT_WFI_API_KEY in wp-config.php) and
- * compares it with the plugins, themes and WordPress version MainWP already
- * knows for every managed site. Nothing runs on the sites.
+ * Every 30 minutes the hub matches plugins, themes and the WordPress version
+ * MainWP already knows against the cached Wordfence Intelligence feeds.
+ * Nothing runs on the client sites. That scan does not download anything.
  *
- * The scanner feed has no CVSS score and no CVE id. After matching, maint
- * streams the v3 Production Feed (same API key) and copies score, severity
- * and CVE onto the findings it already has. Only those records are decoded.
- * Both feeds are saved under a private folder and read one record at a time.
+ * Feed bytes come from a separate refresh (daily, and wp rw-maint
+ * vulnerabilities refresh). When the central reader is configured, refresh
+ * reads both feeds from that cache and does not call Wordfence, so
+ * RW_MAINT_WFI_API_KEY is not required:
+ *
+ *   define( 'RW_MAINT_WFI_FEED_URL', 'https://feed.maint.reactwoo.com' );
+ *   define( 'WORDFENCE_FEED_READ_TOKEN', '...' ); // at least 16 characters.
+ *
+ * The token is the reader bearer (Authorization: Bearer). It is not the
+ * Wordfence key. A partial pair does not fall back to Wordfence. Until both
+ * are set, refresh still uses RW_MAINT_WFI_API_KEY against Wordfence directly.
+ * Remove that key in the same change that turns the central cron on, and
+ * only after the reader has a copy. On maint the reader is a Node 22 app;
+ * LiteSpeed does not set PORT, so the app environment needs PORT=3000.
+ *
+ * The reader reports fresh, cached, fallback or failed. A copy older than
+ * 20 hours, or any fallback, is not an up-to-date security check. Data older
+ * than 24 hours is never reported as current. The last good copy is kept for
+ * 7 days when the reader is down; an empty list on stale data is not "clean".
+ *
+ * The scanner feed has no CVSS score and no CVE id. After matching, the hub
+ * reads the cached Production feed and copies score, severity and CVE onto
+ * the findings it already has. Only those records are decoded. Both feeds
+ * are saved under a private folder and read one record at a time.
  *
  * Downloads: one GET to a temp file (no Range resume). The request accepts
  * gzip or deflate, so the production feed is not sent as ~180 MB of plain
@@ -51,8 +70,12 @@ if ( ! defined( 'ABSPATH' ) ) {
 class RW_Maint_Vulnerabilities {
 
 	const HOOK           = 'rw_maint_vulnerabilities_daily';
+	const SCAN_HOOK      = 'rw_maint_vulnerabilities_scan';
+	const SCAN_SCHEDULE  = 'rw_maint_thirty_minutes';
+	const SCAN_EVERY     = 1800;    // Local scans use the cached feed. They do not download.
 	const FEED_URL       = 'https://www.wordfence.com/api/intelligence/v3/vulnerabilities/scanner';
 	const PRODUCTION_URL = 'https://www.wordfence.com/api/intelligence/v3/vulnerabilities/production';
+	const FEED_SCHEMA    = 'reactwoo.wordfence-feed/v1';
 	const FINDINGS       = 'rw_maint_vuln_findings';
 	const FEED_META      = 'rw_maint_vuln_feed';
 	const STATUS         = 'rw_maint_vuln_status';
@@ -62,13 +85,34 @@ class RW_Maint_Vulnerabilities {
 	const RETRY_HOOK     = 'rw_maint_vulnerabilities_retry';
 	const MAX_FEED_BYTES = 1073741824;
 	const MAX_RECORD     = 2097152;
-	const FRESH_FOR      = 72000;   // 20 hours: one download a day.
-	const KEEP_GOOD_FOR  = 604800;  // A good copy is still used for 7 days when downloads fail.
+	const FRESH_FOR      = 72000;   // 20 hours: the reader calls a copy fallback after this.
+	const STALE_AFTER    = 86400;   // Older than 24 hours is never an up-to-date check.
+	const KEEP_GOOD_FOR  = 604800;  // A good copy is still used for 7 days when the feed is down.
 	const MAX_ATTEMPTS   = 3;
 	const MAX_RETRY_WAIT = 120;     // Longer Retry-After: stop and retry later.
 	const MAX_TOTAL_WAIT = 180;
 	const BLOCK_FIRST    = 21600;   // After a 429 with no Retry-After: no request for 6 h, then 12 h, then 24 h.
 	const BLOCK_MAX      = 86400;
+
+	/**
+	 * @var resource|null
+	 */
+	private static $lock_fh = null;
+
+	/**
+	 * @var int
+	 */
+	private static $lock_depth = 0;
+
+	/**
+	 * @var bool
+	 */
+	private static $memo_status = false;
+
+	/**
+	 * @var array<string,mixed>|null
+	 */
+	private static $status_memo = null;
 
 	/**
 	 * Ratings the production feed uses for cvss.rating.
@@ -78,14 +122,32 @@ class RW_Maint_Vulnerabilities {
 	const RATINGS = array( 'None', 'Low', 'Medium', 'High', 'Critical' );
 
 	public static function register() {
+		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) );
+		add_action( self::SCAN_HOOK, array( __CLASS__, 'run_scan' ) );
 		add_action( self::HOOK, array( __CLASS__, 'run_daily' ) );
 		add_action( self::RETRY_HOOK, array( __CLASS__, 'run_daily' ) );
+		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::SCAN_HOOK ) ) {
+			wp_schedule_event( time() + 120, self::SCAN_SCHEDULE, self::SCAN_HOOK );
+		}
 		if ( function_exists( 'wp_next_scheduled' ) && ! wp_next_scheduled( self::HOOK ) ) {
 			wp_schedule_event( time() + 1800, 'daily', self::HOOK );
 		}
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( 'WP_CLI' ) ) {
 			WP_CLI::add_command( 'rw-maint vulnerabilities', array( __CLASS__, 'cli' ) );
 		}
+	}
+
+	/**
+	 * @param array<string,array<string,mixed>> $schedules Schedules.
+	 * @return array<string,array<string,mixed>>
+	 */
+	public static function schedules( $schedules ) {
+		$schedules[ self::SCAN_SCHEDULE ] = array(
+			'interval' => self::SCAN_EVERY,
+			'display'  => 'Every thirty minutes (ReactWoo vulnerability scan)',
+		);
+
+		return $schedules;
 	}
 
 	/* --------------------------------------------------------------------
@@ -756,6 +818,7 @@ class RW_Maint_Vulnerabilities {
 
 	/**
 	 * API key from wp-config. Never written to options, status, or logs.
+	 * Unused once the central feed is configured.
 	 *
 	 * @return string
 	 */
@@ -764,27 +827,257 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * Reader bearer. Not the Wordfence key, and never written to status or logs.
+	 *
+	 * @return string
+	 */
+	private static function read_token() {
+		$token = defined( 'WORDFENCE_FEED_READ_TOKEN' ) ? (string) constant( 'WORDFENCE_FEED_READ_TOKEN' ) : '';
+		$token = apply_filters( 'rw_maint_vuln_read_token', $token );
+
+		return is_string( $token ) ? trim( $token ) : '';
+	}
+
+	/**
+	 * Central reader origin, no path. Empty when this hub still calls Wordfence.
+	 *
+	 * @return string
+	 */
+	private static function feed_base() {
+		$base = defined( 'RW_MAINT_WFI_FEED_URL' ) ? (string) constant( 'RW_MAINT_WFI_FEED_URL' ) : '';
+		$base = apply_filters( 'rw_maint_vuln_feed_base', $base );
+
+		return is_string( $base ) ? untrailingslashit( trim( $base ) ) : '';
+	}
+
+	/**
+	 * wordfence until both central settings are present (even if one is wrong).
+	 * A half-set pair stays central so refresh does not call Wordfence.
+	 *
+	 * @return string central or wordfence
+	 */
+	public static function feed_mode() {
+		if ( '' !== self::feed_base() || '' !== self::read_token() ) {
+			return 'central';
+		}
+
+		return 'wordfence';
+	}
+
+	/**
+	 * An https origin with no path, query or userinfo, and a token of at least 16 characters.
+	 * The Wordfence API key is not consulted.
+	 *
+	 * @param string $base  Reader origin.
+	 * @param string $token Reader bearer.
+	 * @return bool
+	 */
+	public static function accepts_central_config( $base, $token ) {
+		$token = trim( (string) $token );
+		if ( strlen( $token ) < 16 || false !== strpos( $token, ' ' ) ) {
+			return false;
+		}
+		$parts = wp_parse_url( untrailingslashit( trim( (string) $base ) ) );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return false;
+		}
+		if ( 'https' !== $parts['scheme'] || ! empty( $parts['user'] ) || ! empty( $parts['pass'] ) || ! empty( $parts['query'] ) || ! empty( $parts['fragment'] ) ) {
+			return false;
+		}
+		$path = isset( $parts['path'] ) ? (string) $parts['path'] : '';
+
+		return '' === $path || '/' === $path;
+	}
+
+	/**
+	 * @return bool
+	 */
+	public static function central_configured() {
+		return self::accepts_central_config( self::feed_base(), self::read_token() );
+	}
+
+	/**
+	 * Central mode needs the reader settings. Otherwise the Wordfence key.
+	 *
 	 * @return bool
 	 */
 	public static function configured() {
+		if ( 'central' === self::feed_mode() ) {
+			return self::central_configured();
+		}
+
 		return strlen( self::api_key() ) >= 16;
 	}
 
 	/**
-	 * Cron entry point (actions return nothing).
+	 * A stored copy's state once age is applied. fresh is only for a download
+	 * that just succeeded; a later read of the same file is cached.
+	 *
+	 * @param int    $stored_at    When this hub saved the copy.
+	 * @param string $server_state fresh, cached, fallback, failed, or ''.
+	 * @param int    $now          Time.
+	 * @return string cached, fallback or failed
+	 */
+	public static function local_source( $stored_at, $server_state, $now ) {
+		$stored_at = (int) $stored_at;
+		$now       = (int) $now;
+		$age       = $now - $stored_at;
+		if ( $stored_at <= 0 || $age < 0 || $age >= self::KEEP_GOOD_FOR ) {
+			return 'failed';
+		}
+		if ( 'failed' === $server_state || 'fallback' === $server_state || $age >= self::FRESH_FOR ) {
+			return 'fallback';
+		}
+
+		return 'cached';
+	}
+
+	/**
+	 * True only for a fresh or cached copy younger than 24 hours.
+	 * Fallback, failed and older data are not an up-to-date security check.
+	 *
+	 * @param string $source    fresh, cached, fallback or failed.
+	 * @param int    $stored_at When the copy was saved.
+	 * @param int    $now       Time.
+	 * @return bool
+	 */
+	public static function is_current( $source, $stored_at, $now ) {
+		$source = (string) $source;
+		if ( 'fresh' !== $source && 'cached' !== $source ) {
+			return false;
+		}
+		$stored_at = (int) $stored_at;
+		$age       = (int) $now - $stored_at;
+
+		return $stored_at > 0 && $age >= 0 && $age < self::STALE_AFTER;
+	}
+
+	/**
+	 * Cron: refresh feeds, then scan. Neither overlaps another check.
 	 *
 	 * @return void
 	 */
 	public static function run_daily() {
+		if ( ! self::acquire_lock() ) {
+			return;
+		}
+		try {
+			self::refresh_unlocked();
+			self::run_locked();
+		} finally {
+			self::release_lock();
+		}
+	}
+
+	/**
+	 * Cron: match the cached feeds. Does not download.
+	 *
+	 * @return void
+	 */
+	public static function run_scan() {
 		self::run();
 	}
 
 	/**
-	 * Daily job.
+	 * Download both feeds if the cached copy is due. Does not match or alert.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function refresh_feeds() {
+		if ( ! self::acquire_lock() ) {
+			return array(
+				'skipped'    => true,
+				'error'      => 'Another vulnerability check is already running.',
+				'scanner'    => array(),
+				'production' => array(),
+			);
+		}
+		try {
+			return self::refresh_unlocked();
+		} finally {
+			self::release_lock();
+		}
+	}
+
+	/**
+	 * @return array<string,mixed>
+	 */
+	private static function refresh_unlocked() {
+		if ( ! self::configured() ) {
+			$error  = 'central' === self::feed_mode()
+				? 'The central Wordfence feed is not configured. Set RW_MAINT_WFI_FEED_URL and WORDFENCE_FEED_READ_TOKEN.'
+				: 'RW_MAINT_WFI_API_KEY is not set.';
+			$failed = array(
+				'files'       => array(),
+				'source'      => 'failed',
+				'error'       => $error,
+				'retry_after' => null,
+				'code'        => 0,
+			);
+
+			return array(
+				'skipped'    => false,
+				'error'      => $error,
+				'scanner'    => $failed,
+				'production' => $failed,
+			);
+		}
+		self::$memo_status = true;
+		self::$status_memo = null;
+		try {
+			$scanner    = self::fetch_feed();
+			$production = self::fetch_production_feed();
+			self::schedule_retry( $scanner );
+			if ( 'failed' === $production['source'] ) {
+				self::schedule_retry( $production );
+			}
+
+			return array(
+				'skipped'    => false,
+				'error'      => '',
+				'scanner'    => $scanner,
+				'production' => $production,
+			);
+		} finally {
+			self::$memo_status = false;
+			self::$status_memo = null;
+		}
+	}
+
+	/**
+	 * Manual and 30-minute scans. Reads the cached feeds and does not download.
 	 *
 	 * @return array<string,mixed> Status.
 	 */
 	public static function run() {
+		if ( ! self::acquire_lock() ) {
+			return self::note_skip();
+		}
+		try {
+			return self::run_locked();
+		} finally {
+			self::release_lock();
+		}
+	}
+
+	/**
+	 * @return array<string,mixed>
+	 */
+	private static function note_skip() {
+		$status             = get_option( self::STATUS, array() );
+		$status             = is_array( $status ) ? $status : array();
+		$status['at']       = time();
+		$status['skipped']  = true;
+		$status['error']    = 'Another vulnerability check is already running.';
+		update_option( self::STATUS, $status, false );
+
+		return $status;
+	}
+
+	/**
+	 * @return array<string,mixed> Status.
+	 */
+	private static function run_locked() {
 		$status = array(
 			'at'                => time(),
 			'sites'             => 0,
@@ -797,14 +1090,14 @@ class RW_Maint_Vulnerabilities {
 			'new'               => 0,
 			'resolved'          => 0,
 			'error'             => '',
+			'current'           => false,
+			'freshness'         => '',
+			'scanner_source'    => 'failed',
+			'production_source' => 'failed',
+			'skipped'           => false,
 		);
 		// A failed run keeps the time of the last complete one.
-		$status = array_merge( $status, self::last_check() );
-		if ( ! self::configured() ) {
-			$status['error'] = 'RW_MAINT_WFI_API_KEY is not set.';
-			update_option( self::STATUS, $status, false );
-			return $status;
-		}
+		$status    = array_merge( $status, self::last_check() );
 		$inventory = self::inventory();
 		$sites     = array();
 		foreach ( $inventory as $installs ) {
@@ -816,15 +1109,16 @@ class RW_Maint_Vulnerabilities {
 		$status['components'] = count( $inventory );
 		if ( array() === $inventory ) {
 			$status['error'] = 'No plugin or theme inventory from MainWP yet.';
-			update_option( self::STATUS, $status, false );
-			return $status;
+			return self::finish( $status, false );
 		}
 
 		$wanted = array();
 		foreach ( array_keys( $inventory ) as $k ) {
 			$wanted[ substr( $k, (int) strpos( $k, ':' ) + 1 ) ] = true;
 		}
-		$feed                     = self::fetch_feed();
+		// Cached bytes only. Refresh is a different job, so a scan cannot
+		// start a Wordfence download.
+		$feed                     = self::local_feed( 'scanner' );
 		$status['scanner_source'] = $feed['source'];
 		$after                    = array();
 		$got                      = self::read_first_good( $feed['files'], $wanted, 'slug' );
@@ -836,9 +1130,7 @@ class RW_Maint_Vulnerabilities {
 		}
 		if ( false === $read ) {
 			$status['error'] = '' !== $feed['error'] ? $feed['error'] : 'The scanner feed could not be read.';
-			$status['retry'] = self::schedule_retry( $feed );
-			update_option( self::STATUS, $status, false );
-			return $status;
+			return self::finish( $status, false );
 		}
 		$status['records']         = (int) $read;
 		$status['checked_at']      = time();
@@ -847,10 +1139,10 @@ class RW_Maint_Vulnerabilities {
 			$status['error'] = $feed['error'];
 		}
 
+		$prod                        = self::local_feed( 'production' );
+		$status['production_source'] = $prod['source'];
 		if ( array() !== $after ) {
-			$prod                        = self::fetch_production_feed();
-			$status['production_source'] = $prod['source'];
-			$ids                         = array();
+			$ids = array();
 			foreach ( $after as $f ) {
 				$ids[ $f['vuln_id'] ] = true;
 			}
@@ -866,16 +1158,20 @@ class RW_Maint_Vulnerabilities {
 			if ( false === $read_p ) {
 				// Nothing complete to read: no partial scores.
 				$status['production_source'] = 'failed';
-				$status['error']             = trim( $status['error'] . ' ' . ( '' !== $prod['error'] ? $prod['error'] : 'The Wordfence production feed could not be read.' ) . ' Findings have no CVSS score from this run.' );
-				$status['retry']             = self::schedule_retry( $prod );
+				$status['error']             = trim( $status['error'] . ' ' . ( '' !== $prod['error'] ? $prod['error'] : 'The production feed could not be read.' ) . ' Findings have no CVSS score from this run.' );
 			} else {
 				if ( '' !== $prod['error'] ) {
 					$status['error'] = trim( $status['error'] . ' ' . $prod['error'] );
 				}
 				$status['intel_records']      = (int) $read_p;
 				$status['production_copy_at'] = self::copy_time( $got_p['file'] );
-				$status['production_bytes'] = (int) filesize( $got_p['file'] );
-				$after                      = self::apply_intel( $after, $intel );
+				$status['production_bytes']   = (int) filesize( $got_p['file'] );
+				$after                        = self::apply_intel( $after, $intel );
+			}
+		} else {
+			$status['production_copy_at'] = isset( $prod['files'][0] ) ? self::copy_time( $prod['files'][0] ) : 0;
+			if ( '' !== $prod['error'] && '' === $status['error'] ) {
+				$status['error'] = $prod['error'];
 			}
 		}
 		$before = get_option( self::FINDINGS, array() );
@@ -907,12 +1203,47 @@ class RW_Maint_Vulnerabilities {
 		update_option( self::FINDINGS, $after, false );
 		$status['new']      = count( $change['new'] );
 		$status['resolved'] = count( $change['resolved'] );
+
+		return self::finish( $status, true );
+	}
+
+	/**
+	 * Store the run and say when it must not be read as a clean bill of health.
+	 *
+	 * @param array<string,mixed> $status Status.
+	 * @param bool                $audit  Write the audit row (a finished scan).
+	 * @return array<string,mixed>
+	 */
+	private static function finish( array $status, $audit ) {
+		$scanner    = isset( $status['scanner_source'] ) ? (string) $status['scanner_source'] : '';
+		$production = isset( $status['production_source'] ) ? (string) $status['production_source'] : '';
+		$now        = isset( $status['at'] ) ? (int) $status['at'] : time();
+		$status['current']   = self::is_current( $scanner, isset( $status['scanner_copy_at'] ) ? (int) $status['scanner_copy_at'] : 0, $now )
+			&& self::is_current( $production, isset( $status['production_copy_at'] ) ? (int) $status['production_copy_at'] : 0, $now );
+		$status['freshness'] = self::freshness_note( $status );
+		if ( '' === $status['error'] && '' !== $status['freshness'] ) {
+			$status['error'] = $status['freshness'];
+		}
 		update_option( self::STATUS, $status, false );
-		if ( class_exists( 'RW_Maint_Audit' ) ) {
+		if ( $audit && class_exists( 'RW_Maint_Audit' ) ) {
 			RW_Maint_Audit::log( 'vulnerability_check', array_diff_key( $status, array( 'error' => 1 ) ) );
 		}
 
 		return $status;
+	}
+
+	/**
+	 * @param array<string,mixed> $status Status.
+	 * @return string
+	 */
+	private static function freshness_note( array $status ) {
+		if ( ! empty( $status['current'] ) ) {
+			return '';
+		}
+		$scanner    = isset( $status['scanner_source'] ) && is_string( $status['scanner_source'] ) && '' !== $status['scanner_source'] ? $status['scanner_source'] : 'missing';
+		$production = isset( $status['production_source'] ) && is_string( $status['production_source'] ) && '' !== $status['production_source'] ? $status['production_source'] : 'missing';
+
+		return 'Not an up-to-date security check (scanner ' . $scanner . ', production ' . $production . '). An empty list does not mean the site is clean.';
 	}
 
 	/**
@@ -1116,6 +1447,10 @@ class RW_Maint_Vulnerabilities {
 	 * @return array<string,array<int,array{site:int,version:string}>>
 	 */
 	public static function inventory() {
+		$injected = apply_filters( 'rw_maint_vuln_inventory', null );
+		if ( is_array( $injected ) ) {
+			return $injected;
+		}
 		global $wpdb;
 		$table = RW_Maint_DB::table( 'sites' );
 		if ( ! RW_Maint_DB::table_exists( $table ) || ! class_exists( 'RW_Maint_MainWP_Status' ) ) {
@@ -1154,6 +1489,270 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * Cached feed only. No HTTP.
+	 *
+	 * @param string $kind scanner or production.
+	 * @return array{files:array<int,string>,source:string,error:string,retry_after:int|null,code:int}
+	 */
+	private static function local_feed( $kind ) {
+		$production  = 'production' === $kind;
+		$name        = $production ? 'wfi-production-feed.json' : 'wfi-scanner-feed.json';
+		$fetched_key = $production ? 'production_fetched' : 'fetched';
+		$label       = $production ? 'production feed' : 'scanner feed';
+		$out         = array(
+			'files'       => array(),
+			'source'      => 'failed',
+			'error'       => '',
+			'retry_after' => null,
+			'code'        => 0,
+		);
+		$dir         = self::private_dir();
+		if ( is_wp_error( $dir ) ) {
+			$out['error'] = $dir->get_error_message();
+			return $out;
+		}
+		$file         = $dir . '/' . $name;
+		$meta         = self::feed_meta();
+		$server       = isset( $meta[ $fetched_key . '_server_state' ] ) ? (string) $meta[ $fetched_key . '_server_state' ] : '';
+		$out['files'] = self::good_copies( $file, $fetched_key );
+		if ( array() === $out['files'] ) {
+			$out['error'] = 'The ' . $label . ' has no usable copy.';
+			return $out;
+		}
+		$out['source'] = self::local_source( isset( $meta[ $fetched_key ] ) ? (int) $meta[ $fetched_key ] : 0, $server, time() );
+		if ( 'failed' === $out['source'] ) {
+			$out['files'] = array();
+			$out['error'] = 'The ' . $label . ' has no usable copy.';
+			return $out;
+		}
+		if ( 'fallback' === $out['source'] ) {
+			$out['error'] = 'The ' . $label . ' is out of date. Using the last good copy.';
+		}
+
+		return $out;
+	}
+
+	/**
+	 * @param string $kind scanner or production.
+	 * @return string
+	 */
+	private static function central_feed_url( $kind ) {
+		return self::feed_base() . '/api/v5/internal/wordfence/feeds/' . $kind;
+	}
+
+	/**
+	 * Ask the reader before pulling a feed. Null means the feed URL should be fetched.
+	 * A 401, a 409 (no usable bytes) or a sha256 we already have does not fetch the body.
+	 *
+	 * @param string $kind        scanner or production.
+	 * @param string $file        Local copy.
+	 * @param string $fetched_key Meta field.
+	 * @param string $label       Short name.
+	 * @return array{files:array<int,string>,source:string,error:string,retry_after:int|null,code:int}|null
+	 */
+	private static function central_gate( $kind, $file, $fetched_key, $label ) {
+		$status = self::central_status();
+		if ( empty( $status['ok'] ) ) {
+			$files = self::good_copies( $file, $fetched_key );
+			$error = isset( $status['error'] ) ? (string) $status['error'] : 'The central feed could not be read.';
+
+			return array(
+				'files'       => $files,
+				'source'      => array() === $files ? 'failed' : 'fallback',
+				'error'       => $error . ( array() === $files ? '' : ' Using the last good copy.' ),
+				'retry_after' => isset( $status['retry_after'] ) ? $status['retry_after'] : null,
+				'code'        => isset( $status['code'] ) ? (int) $status['code'] : 0,
+			);
+		}
+		$feeds = isset( $status['feeds'] ) && is_array( $status['feeds'] ) ? $status['feeds'] : array();
+		$feed  = isset( $feeds[ $kind ] ) && is_array( $feeds[ $kind ] ) ? $feeds[ $kind ] : array();
+		$state = isset( $feed['state'] ) ? self::normalize_state( (string) $feed['state'] ) : 'failed';
+		$bytes = ! empty( $feed['bytes_available'] );
+		if ( ! $bytes || 'failed' === $state || '' === $state ) {
+			$files = self::good_copies( $file, $fetched_key );
+
+			return array(
+				'files'       => $files,
+				'source'      => array() === $files ? 'failed' : 'fallback',
+				'error'       => 'The central ' . $label . ' has no usable copy (HTTP 409).' . ( array() === $files ? '' : ' Using the last good copy.' ),
+				'retry_after' => null,
+				'code'        => 409,
+			);
+		}
+		$sha   = isset( $feed['sha256'] ) ? strtolower( (string) $feed['sha256'] ) : '';
+		$local = self::file_sha256( $file );
+		if ( 1 === preg_match( '/^[a-f0-9]{64}$/', $sha ) && 64 === strlen( $local ) && hash_equals( $sha, $local ) ) {
+			$meta   = self::feed_meta();
+			$now    = time();
+			$result = array(
+				'feed_state' => $state,
+				'feed_date'  => isset( $feed['feed_date'] ) && is_string( $feed['feed_date'] ) ? $feed['feed_date'] : '',
+				'etag'       => '"sha256-' . $sha . '"',
+				'sha256'     => $sha,
+			);
+			self::remember_feed( $meta, $fetched_key, $state, $result );
+			if ( 'fresh' === $state || 'cached' === $state ) {
+				$meta[ $fetched_key ] = $now;
+			} elseif ( empty( $meta[ $fetched_key ] ) || ( $now - (int) $meta[ $fetched_key ] ) >= self::KEEP_GOOD_FOR ) {
+				$meta[ $fetched_key ] = $now - self::FRESH_FOR - 1;
+			}
+			update_option( self::FEED_META, $meta, false );
+			$source = self::local_source( (int) $meta[ $fetched_key ], $state, $now );
+			$files  = self::good_copies( $file, $fetched_key );
+
+			return array(
+				'files'       => $files,
+				'source'      => array() === $files ? 'failed' : $source,
+				'error'       => 'fallback' === $source ? 'The central ' . $label . ' is a fallback copy. Using the last good copy.' : '',
+				'retry_after' => null,
+				'code'        => 200,
+			);
+		}
+
+		return null;
+	}
+
+	/**
+	 * @return array<string,mixed>
+	 */
+	private static function central_status() {
+		if ( self::$memo_status && is_array( self::$status_memo ) ) {
+			return self::$status_memo;
+		}
+		$loaded = self::load_central_status();
+		if ( self::$memo_status ) {
+			self::$status_memo = $loaded;
+		}
+
+		return $loaded;
+	}
+
+	/**
+	 * @return array<string,mixed>
+	 */
+	private static function load_central_status() {
+		$dir = self::private_dir();
+		if ( is_wp_error( $dir ) ) {
+			return array(
+				'ok'          => false,
+				'code'        => 0,
+				'error'       => $dir->get_error_message(),
+				'retry_after' => null,
+			);
+		}
+		$tmp    = $dir . '/wfi-status.part-' . bin2hex( random_bytes( 4 ) );
+		$result = self::download_with_retries( self::feed_base() . '/api/v5/internal/wordfence/status', $tmp, '' );
+		$code   = isset( $result['code'] ) ? (int) $result['code'] : 0;
+		if ( empty( $result['ok'] ) ) {
+			self::unlink_quiet( $tmp );
+			if ( 401 === $code || 403 === $code ) {
+				$error = 'The central feed refused the read token.';
+			} elseif ( 503 === $code ) {
+				$error = 'The central feed reader is not configured.';
+			} else {
+				$why   = isset( $result['reason'] ) && is_string( $result['reason'] ) && '' !== $result['reason'] ? $result['reason'] : 'HTTP ' . $code;
+				$error = 'The central feed could not be reached (' . $why . ').';
+			}
+
+			return array(
+				'ok'          => false,
+				'code'        => $code,
+				'error'       => $error,
+				'retry_after' => isset( $result['retry_after'] ) ? $result['retry_after'] : null,
+			);
+		}
+		$decoded = self::read_small_json( $tmp, 2097152 );
+		self::unlink_quiet( $tmp );
+		if ( ! is_array( $decoded ) || ! isset( $decoded['feeds'] ) || ! is_array( $decoded['feeds'] ) ) {
+			return array(
+				'ok'          => false,
+				'code'        => $code,
+				'error'       => 'The central feed status was not valid.',
+				'retry_after' => null,
+			);
+		}
+
+		return array(
+			'ok'          => true,
+			'code'        => 200,
+			'feeds'       => $decoded['feeds'],
+			'error'       => '',
+			'retry_after' => null,
+		);
+	}
+
+	/**
+	 * @param string $path File.
+	 * @param int    $max  Bytes.
+	 * @return array<string,mixed>|null
+	 */
+	private static function read_small_json( $path, $max ) {
+		if ( ! is_string( $path ) || ! is_file( $path ) || filesize( $path ) > $max ) {
+			return null;
+		}
+		$raw = file_get_contents( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- small status JSON, capped above.
+		if ( ! is_string( $raw ) || '' === $raw ) {
+			return null;
+		}
+		$decoded = json_decode( $raw, true );
+
+		return is_array( $decoded ) ? $decoded : null;
+	}
+
+	/**
+	 * @param array<string,mixed> $meta        Feed meta.
+	 * @param string              $fetched_key Meta field.
+	 * @param string              $state       Reader state.
+	 * @param array<string,mixed> $result      Download result.
+	 * @return void
+	 */
+	private static function remember_feed( array &$meta, $fetched_key, $state, array $result ) {
+		if ( '' !== $state ) {
+			$meta[ $fetched_key . '_server_state' ] = $state;
+		}
+		if ( ! empty( $result['feed_date'] ) && is_string( $result['feed_date'] ) ) {
+			$meta[ $fetched_key . '_feed_date' ] = $result['feed_date'];
+		}
+		$etag = isset( $result['etag'] ) && is_string( $result['etag'] ) ? trim( $result['etag'] ) : '';
+		$sha  = isset( $result['sha256'] ) && is_string( $result['sha256'] ) ? strtolower( $result['sha256'] ) : '';
+		if ( '' === $etag && 1 === preg_match( '/^[a-f0-9]{64}$/', $sha ) ) {
+			$etag = '"sha256-' . $sha . '"';
+		}
+		if ( '' !== $etag ) {
+			$meta[ $fetched_key . '_etag' ] = $etag;
+		}
+		if ( 1 === preg_match( '/^[a-f0-9]{64}$/', $sha ) ) {
+			$meta[ $fetched_key . '_sha256' ] = $sha;
+		}
+	}
+
+	/**
+	 * @param string $state Header or status field.
+	 * @return string
+	 */
+	private static function normalize_state( $state ) {
+		$state = strtolower( trim( (string) $state ) );
+		if ( 'fresh' === $state || 'cached' === $state || 'fallback' === $state || 'failed' === $state ) {
+			return $state;
+		}
+
+		return '';
+	}
+
+	/**
+	 * @param string $path File.
+	 * @return string 64 hex chars, or ''.
+	 */
+	private static function file_sha256( $path ) {
+		if ( ! is_string( $path ) || ! is_file( $path ) ) {
+			return '';
+		}
+		$hex = hash_file( 'sha256', $path );
+
+		return is_string( $hex ) ? strtolower( $hex ) : '';
+	}
+
+	/**
 	 * Use today's copy, or download a new one. A download is written to a
 	 * temp file and only renamed into place once json_file_error() and the
 	 * size check pass, so the cached file is always a complete feed. The
@@ -1187,13 +1786,17 @@ class RW_Maint_Vulnerabilities {
 		$meta = self::feed_meta();
 		$now  = time();
 		if ( is_file( $file ) && ! empty( $meta[ $fetched_key ] ) && $now - (int) $meta[ $fetched_key ] < self::FRESH_FOR ) {
+			$server        = isset( $meta[ $fetched_key . '_server_state' ] ) ? (string) $meta[ $fetched_key . '_server_state' ] : '';
 			$out['files']  = self::good_copies( $file, $fetched_key );
-			$out['source'] = 'cached';
+			$out['source'] = self::local_source( (int) $meta[ $fetched_key ], $server, $now );
+			if ( 'fallback' === $out['source'] ) {
+				$out['error'] = 'The ' . $label . ' is out of date. Using the last good copy.';
+			}
 			return $out;
 		}
 
 		$blocked = isset( $meta[ $fetched_key . '_blocked_until' ] ) ? (int) $meta[ $fetched_key . '_blocked_until' ] : 0;
-		if ( $blocked > $now ) {
+		if ( 'wordfence' === self::feed_mode() && $blocked > $now ) {
 			$out['files']       = self::good_copies( $file, $fetched_key );
 			$out['source']      = array() === $out['files'] ? 'failed' : 'fallback';
 			$out['code']        = 429;
@@ -1202,8 +1805,41 @@ class RW_Maint_Vulnerabilities {
 			return $out;
 		}
 
+		if ( 'central' === self::feed_mode() ) {
+			if ( ! self::central_configured() ) {
+				$out['files']  = self::good_copies( $file, $fetched_key );
+				$out['source'] = array() === $out['files'] ? 'failed' : 'fallback';
+				$out['error']  = 'The central Wordfence feed is not configured. Set RW_MAINT_WFI_FEED_URL and WORDFENCE_FEED_READ_TOKEN.' . ( 'fallback' === $out['source'] ? ' Using the last good copy.' : '' );
+				return $out;
+			}
+			$kind = false !== strpos( $name, 'production' ) ? 'production' : 'scanner';
+			$url  = self::central_feed_url( $kind );
+			$gate = self::central_gate( $kind, $file, $fetched_key, $label );
+			if ( is_array( $gate ) ) {
+				return $gate;
+			}
+		}
+
+		$etag   = isset( $meta[ $fetched_key . '_etag' ] ) ? (string) $meta[ $fetched_key . '_etag' ] : '';
 		$tmp    = $file . '.part-' . bin2hex( random_bytes( 6 ) );
-		$result = self::download_with_retries( $url, $tmp );
+		$result = self::download_with_retries( $url, $tmp, $etag );
+		if ( $result['ok'] && ! empty( $result['not_modified'] ) ) {
+			$state = isset( $result['feed_state'] ) && is_string( $result['feed_state'] ) && '' !== $result['feed_state'] ? $result['feed_state'] : 'cached';
+			self::remember_feed( $meta, $fetched_key, $state, $result );
+			if ( 'fresh' === $state || 'cached' === $state ) {
+				$meta[ $fetched_key ] = $now;
+			}
+			update_option( self::FEED_META, $meta, false );
+			$out['files']  = self::good_copies( $file, $fetched_key );
+			$out['source'] = array() === $out['files'] ? 'failed' : self::local_source( isset( $meta[ $fetched_key ] ) ? (int) $meta[ $fetched_key ] : 0, $state, $now );
+			$out['code']   = 304;
+			if ( 'fallback' === $out['source'] ) {
+				$out['error'] = 'The central ' . $label . ' is a fallback copy. Using the last good copy.';
+			} elseif ( 'failed' === $out['source'] ) {
+				$out['error'] = 'The central ' . $label . ' has not changed, and there is no usable local copy.';
+			}
+			return $out;
+		}
 		if ( $result['ok'] ) {
 			if ( is_file( $file ) ) {
 				rename( $file, $file . '.prev' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
@@ -1219,11 +1855,16 @@ class RW_Maint_Vulnerabilities {
 			}
 			$meta[ $fetched_key ] = $now;
 			$meta[ $bytes_key ]   = (int) filesize( $file );
+			$state                = isset( $result['feed_state'] ) && is_string( $result['feed_state'] ) && '' !== $result['feed_state'] ? $result['feed_state'] : 'fresh';
+			self::remember_feed( $meta, $fetched_key, $state, $result );
 			unset( $meta[ $fetched_key . '_blocked_until' ], $meta[ $fetched_key . '_strikes' ] );
 			update_option( self::FEED_META, $meta, false );
 			$out['files']  = self::good_copies( $file, $fetched_key );
-			$out['source'] = 'fresh';
+			$out['source'] = ( 'fallback' === $state || 'failed' === $state ) ? 'fallback' : 'fresh';
 			$out['code']   = 200;
+			if ( 'fallback' === $out['source'] ) {
+				$out['error'] = 'The central ' . $label . ' is a fallback copy. Using the last good copy.';
+			}
 			return $out;
 		}
 
@@ -1297,7 +1938,10 @@ class RW_Maint_Vulnerabilities {
 	 * scanner_copy_at / production_copy_at: when those feed copies were
 	 * downloaded. A finding's own scored_at says when its score was read.
 	 *
-	 * @return array{checked_at:int,scanner_copy_at:int,production_copy_at:int}
+	 * current is false for fallback, failed, or a copy older than 24 hours,
+	 * so a report does not treat stale data as a clean check.
+	 *
+	 * @return array{checked_at:int,scanner_copy_at:int,production_copy_at:int,scanner_source:string,production_source:string,current:bool}
 	 */
 	public static function last_check() {
 		$s = get_option( self::STATUS, array() );
@@ -1305,11 +1949,17 @@ class RW_Maint_Vulnerabilities {
 		$g = static function ( $k ) use ( $s ) {
 			return isset( $s[ $k ] ) ? (int) $s[ $k ] : 0;
 		};
+		$scanner    = isset( $s['scanner_source'] ) ? (string) $s['scanner_source'] : '';
+		$production = isset( $s['production_source'] ) ? (string) $s['production_source'] : '';
+		$now        = time();
 
 		return array(
 			'checked_at'         => $g( 'checked_at' ),
 			'scanner_copy_at'    => $g( 'scanner_copy_at' ),
 			'production_copy_at' => $g( 'production_copy_at' ),
+			'scanner_source'     => $scanner,
+			'production_source'  => $production,
+			'current'            => self::is_current( $scanner, $g( 'scanner_copy_at' ), $now ) && self::is_current( $production, $g( 'production_copy_at' ), $now ),
 		);
 	}
 
@@ -1326,6 +1976,56 @@ class RW_Maint_Vulnerabilities {
 		unset( $meta[ $field ] );
 		update_option( self::FEED_META, $meta, false );
 		self::unlink_quiet( $path );
+	}
+
+	/**
+	 * One check at a time. The lock is per process and drops if PHP exits.
+	 *
+	 * @return bool
+	 */
+	private static function acquire_lock() {
+		if ( self::$lock_depth > 0 ) {
+			++self::$lock_depth;
+			return true;
+		}
+		$override = apply_filters( 'rw_maint_vuln_lock', null );
+		if ( false === $override ) {
+			return false;
+		}
+		if ( true !== $override ) {
+			$dir = self::private_dir();
+			if ( is_wp_error( $dir ) ) {
+				return false;
+			}
+			$fh = fopen( $dir . '/rw-maint-vulnerabilities.lock', 'c' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- lock file.
+			if ( ! $fh ) {
+				return false;
+			}
+			if ( ! flock( $fh, LOCK_EX | LOCK_NB ) ) {
+				fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+				return false;
+			}
+			self::$lock_fh = $fh;
+		}
+		self::$lock_depth = 1;
+
+		return true;
+	}
+
+	/**
+	 * @return void
+	 */
+	private static function release_lock() {
+		if ( self::$lock_depth > 1 ) {
+			--self::$lock_depth;
+			return;
+		}
+		self::$lock_depth = 0;
+		if ( is_resource( self::$lock_fh ) ) {
+			flock( self::$lock_fh, LOCK_UN );
+			fclose( self::$lock_fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		}
+		self::$lock_fh = null;
 	}
 
 	/**
@@ -1355,16 +2055,17 @@ class RW_Maint_Vulnerabilities {
 	 * MAX_RETRY_WAIT, or past MAX_TOTAL_WAIT in all, is not slept: the
 	 * attempt stops and the caller falls back to a good copy.
 	 *
-	 * @param string $url URL.
-	 * @param string $tmp Temp file.
+	 * @param string $url  URL.
+	 * @param string $tmp  Temp file.
+	 * @param string $etag If-None-Match, or '' .
 	 * @return array{ok:bool,code:int,reason:string,retry_after:int|null,attempts:int}
 	 */
-	private static function download_with_retries( $url, $tmp ) {
+	private static function download_with_retries( $url, $tmp, $etag = '' ) {
 		$waited = 0;
 		$result = array();
 		$tries  = array();
 		for ( $attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++ ) {
-			$result             = self::download_once( $url, $tmp );
+			$result             = self::download_once( $url, $tmp, $etag );
 			$tries[]            = '' !== $result['reason'] ? $result['reason'] : 'HTTP ' . (int) $result['code'];
 			$result['attempts'] = $attempt;
 			$result['tries']    = $tries;
@@ -1397,22 +2098,41 @@ class RW_Maint_Vulnerabilities {
 	 * compressed, the size cap on the JSON, and json_file_error(). The API
 	 * key is sent only as a Bearer header. $tmp is deleted on failure.
 	 *
-	 * @param string $url URL.
-	 * @param string $tmp Temp file.
+	 * @param string $url  URL.
+	 * @param string $tmp  Temp file.
+	 * @param string $etag If-None-Match, or ''.
 	 * @return array{ok:bool,code:int,reason:string,retry_after:int|null,attempts:int}
 	 */
-	private static function download_once( $url, $tmp ) {
+	private static function download_once( $url, $tmp, $etag = '' ) {
 		self::unlink_quiet( $tmp );
-		$out      = array(
-			'ok'          => false,
-			'code'        => 0,
-			'reason'      => '',
-			'retry_after' => null,
-			'attempts'    => 1,
+		$out       = array(
+			'ok'           => false,
+			'code'         => 0,
+			'reason'       => '',
+			'retry_after'  => null,
+			'attempts'     => 1,
+			'not_modified' => false,
+			'feed_state'   => '',
+			'feed_date'    => '',
+			'etag'         => '',
+			'sha256'       => '',
 		);
 		$curl_hook = static function ( $handle ) {
 			self::disable_curl_decode( $handle );
 		};
+		if ( 'central' === self::feed_mode() ) {
+			$authorization = 'Bearer ' . self::read_token();
+		} else {
+			$authorization = 'Bearer ' . self::api_key();
+		}
+		$headers = array(
+			'Authorization'   => $authorization,
+			'Accept'          => 'application/json',
+			'Accept-Encoding' => 'gzip, deflate',
+		);
+		if ( '' !== $etag ) {
+			$headers['If-None-Match'] = $etag;
+		}
 		if ( function_exists( 'add_action' ) ) {
 			add_action( 'http_api_curl', $curl_hook, 10, 1 );
 		}
@@ -1424,11 +2144,7 @@ class RW_Maint_Vulnerabilities {
 					'timeout'  => 600,
 					'stream'   => true,
 					'filename' => $tmp,
-					'headers'  => array(
-						'Authorization'   => 'Bearer ' . self::api_key(),
-						'Accept'          => 'application/json',
-						'Accept-Encoding' => 'gzip, deflate',
-					),
+					'headers'  => $headers,
 				)
 			);
 		} finally {
@@ -1443,6 +2159,16 @@ class RW_Maint_Vulnerabilities {
 		}
 		$out['code']        = (int) wp_remote_retrieve_response_code( $response );
 		$out['retry_after'] = self::retry_after( self::header_value( $response, 'retry-after' ) );
+		$out['feed_state']  = self::normalize_state( self::header_value( $response, 'x-rw-feed-state' ) );
+		$out['feed_date']   = trim( self::header_value( $response, 'x-rw-feed-date' ) );
+		$out['etag']        = trim( self::header_value( $response, 'etag' ) );
+		$out['sha256']      = strtolower( trim( self::header_value( $response, 'x-rw-feed-sha256' ) ) );
+		if ( 304 === $out['code'] ) {
+			self::unlink_quiet( $tmp );
+			$out['ok']           = true;
+			$out['not_modified'] = true;
+			return $out;
+		}
 		if ( 200 !== $out['code'] ) {
 			self::unlink_quiet( $tmp );
 			$out['reason'] = 'HTTP ' . $out['code'];
@@ -1462,6 +2188,9 @@ class RW_Maint_Vulnerabilities {
 		}
 		if ( '' === $out['reason'] ) {
 			$out['reason'] = self::inflate_encoded( $tmp, $enc );
+		}
+		if ( '' === $out['reason'] ) {
+			$out['reason'] = self::feed_sha_error( $response, $tmp );
 		}
 		if ( '' === $out['reason'] ) {
 			clearstatcache( true, $tmp );
@@ -1728,6 +2457,36 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
+	 * The reader's sha256 is of the JSON file, checked after inflate.
+	 * A Wordfence response does not send this header.
+	 *
+	 * @param mixed  $response HTTP response.
+	 * @param string $file     Plain JSON.
+	 * @return string
+	 */
+	private static function feed_sha_error( $response, $file ) {
+		$hex = strtolower( trim( self::header_value( $response, 'x-rw-feed-sha256' ) ) );
+		if ( '' === $hex ) {
+			$etag = self::header_value( $response, 'etag' );
+			if ( 1 === preg_match( '/sha256-([a-f0-9]{64})/i', $etag, $m ) ) {
+				$hex = strtolower( $m[1] );
+			}
+		}
+		if ( '' === $hex ) {
+			return '';
+		}
+		if ( 1 !== preg_match( '/^[a-f0-9]{64}$/', $hex ) ) {
+			return 'the feed sha256 header is not valid';
+		}
+		$actual = self::file_sha256( $file );
+		if ( 64 !== strlen( $actual ) || ! hash_equals( $hex, $actual ) ) {
+			return 'the feed sha256 does not match';
+		}
+
+		return '';
+	}
+
+	/**
 	 * Compare the wire body with Content-MD5 or a sha-256 Content-Digest/Digest,
 	 * when the server sends one. Call this before inflate: the headers cover
 	 * the bytes as transferred, Content-Encoding included.
@@ -1808,16 +2567,23 @@ class RW_Maint_Vulnerabilities {
 		$each  = isset( $result['tries'] ) && is_array( $result['tries'] ) && $tries > 1 ? ' (' . implode( '; ', array_map( 'strval', $result['tries'] ) ) . ')' : '';
 		$after = ' after ' . $tries . ' ' . ( 1 === $tries ? 'try' : 'tries' ) . $each;
 		if ( 401 === $code || 403 === $code ) {
+			if ( 'central' === self::feed_mode() ) {
+				return 'The central feed refused the read token (' . $label . ').';
+			}
 			return 'Wordfence refused the API key (' . $label . ').';
 		}
+		if ( 409 === $code ) {
+			return 'The central ' . $label . ' has no usable copy (HTTP 409).';
+		}
+		$who = 'central' === self::feed_mode() ? 'The central feed' : 'Wordfence';
 		if ( 429 === $code ) {
-			return 'Wordfence rate-limited the ' . $label . ' (HTTP 429' . ( null !== $result['retry_after'] ? ', retry after ' . (int) $result['retry_after'] . ' s' : '' ) . ')' . $after . '.';
+			return $who . ' rate-limited the ' . $label . ' (HTTP 429' . ( null !== $result['retry_after'] ? ', retry after ' . (int) $result['retry_after'] . ' s' : '' ) . ')' . $after . '.';
 		}
 		if ( 200 === $code ) {
-			return 'The Wordfence ' . $label . ' download was rejected' . ( '' === $each ? ': ' . $result['reason'] : '' ) . $after . '.';
+			return 'The ' . ( 'central' === self::feed_mode() ? 'central' : 'Wordfence' ) . ' ' . $label . ' download was rejected' . ( '' === $each ? ': ' . $result['reason'] : '' ) . $after . '.';
 		}
 
-		return 'The Wordfence ' . $label . ' could not be downloaded (' . $result['reason'] . ')' . $after . '.';
+		return 'The ' . ( 'central' === self::feed_mode() ? 'central' : 'Wordfence' ) . ' ' . $label . ' could not be downloaded (' . $result['reason'] . ')' . $after . '.';
 	}
 
 	/**
@@ -1839,7 +2605,7 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * wp rw-maint vulnerabilities run|status|site <portal_site_id>
+	 * wp rw-maint vulnerabilities run|refresh|status|site <portal_site_id>
 	 *
 	 * @param array<int,string>    $args  Positional.
 	 * @param array<string,string> $assoc Named.
@@ -1848,6 +2614,18 @@ class RW_Maint_Vulnerabilities {
 	public static function cli( $args, $assoc ) {
 		unset( $assoc );
 		$cmd = isset( $args[0] ) ? $args[0] : 'status';
+		if ( 'refresh' === $cmd ) {
+			$refreshed = self::refresh_feeds();
+			if ( ! empty( $refreshed['skipped'] ) ) {
+				WP_CLI::log( (string) $refreshed['error'] );
+				return;
+			}
+			foreach ( array( 'scanner', 'production' ) as $kind ) {
+				$row = isset( $refreshed[ $kind ] ) && is_array( $refreshed[ $kind ] ) ? $refreshed[ $kind ] : array();
+				WP_CLI::log( $kind . ': ' . ( isset( $row['source'] ) ? (string) $row['source'] : 'failed' ) . ( ! empty( $row['error'] ) ? ' – ' . (string) $row['error'] : '' ) );
+			}
+			return;
+		}
 		if ( 'run' === $cmd || 'status' === $cmd ) {
 			$s = 'run' === $cmd ? self::run() : get_option( self::STATUS, array() );
 			if ( ! is_array( $s ) || array() === $s ) {
@@ -1858,7 +2636,11 @@ class RW_Maint_Vulnerabilities {
 			$mb     = isset( $s['production_bytes'] ) ? (int) round( (int) $s['production_bytes'] / 1048576 ) : 0;
 			$scored = isset( $s['scored'] ) ? (int) $s['scored'] : 0;
 			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
+			$lc = self::last_check();
 			WP_CLI::log( ! empty( $s['checked_at'] ) ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', (int) $s['checked_at'] ) . ' UTC.' : 'No complete check yet.' );
+			if ( empty( $lc['current'] ) ) {
+				WP_CLI::log( 'Not an up-to-date security check. An empty list does not mean the site is clean.' );
+			}
 			return;
 		}
 		if ( 'site' === $cmd ) {
@@ -1872,9 +2654,12 @@ class RW_Maint_Vulnerabilities {
 			}
 			$lc = self::last_check();
 			WP_CLI::log( $lc['checked_at'] ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', $lc['checked_at'] ) . ' UTC (scanner feed of ' . ( $lc['scanner_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['scanner_copy_at'] ) : 'unknown' ) . ', production feed of ' . ( $lc['production_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['production_copy_at'] ) : 'none yet' ) . ').' : 'No complete check yet: an empty list does not mean the site is clean.' );
+			if ( $lc['checked_at'] && empty( $lc['current'] ) ) {
+				WP_CLI::log( 'Not an up-to-date security check (scanner ' . ( '' !== $lc['scanner_source'] ? $lc['scanner_source'] : 'missing' ) . ', production ' . ( '' !== $lc['production_source'] ? $lc['production_source'] : 'missing' ) . '). An empty list does not mean the site is clean.' );
+			}
 			WP_CLI::log( self::ATTRIBUTION );
 			return;
 		}
-		WP_CLI::error( 'Use: run | status | site <portal_site_id>' );
+		WP_CLI::error( 'Use: run | refresh | status | site <portal_site_id>' );
 	}
 }

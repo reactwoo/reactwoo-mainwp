@@ -12,14 +12,23 @@
  * and CVE onto the findings it already has. Only those records are decoded.
  * Both feeds are saved under a private folder and read one record at a time.
  *
- * Downloads: one plain GET to a temp file (no Range resume). The file is
- * cached only after it matches Content-Length (and Content-MD5 or a sha-256
- * digest when sent) and parses as one JSON object to the last byte. 429,
- * 5xx and bad bodies are retried (Retry-After honoured, capped; a 429
- * without Retry-After is not retried, and no request is made for 6 h, then
- * 12 h, then 24 h, so our own retries do not keep the limit alive). When a
- * download still fails, the last good copy (up to 7 days old) is used, and
- * a copy that will not read is deleted, never half-applied.
+ * Downloads: one GET to a temp file (no Range resume). The request accepts
+ * gzip or deflate, so the production feed is not sent as ~180 MB of plain
+ * JSON. Requests sets CURLOPT_ENCODING to '' before http_api_curl
+ * (curl.before_send), which would inflate the body before it is written
+ * while Content-Length stays the wire size, and a broken gzip makes
+ * Requests request the URL again at once. Decoding is turned off for this
+ * request and the file is inflated here, after the wire size matches
+ * Content-Length. A digest, when sent, is of those wire bytes. The copy is
+ * cached only when the inflated JSON parses to the last byte and is within
+ * the size cap. A 200 that fails a check is not requested again in the same
+ * run (that second request is what earns a long 429). It is scheduled for
+ * later, at least 15 minutes on. 429, 5xx and transport failures are
+ * retried as before (Retry-After honoured, capped; a 429 without
+ * Retry-After is not retried, and no request is made for 6 h, then 12 h,
+ * then 24 h). When a download still fails, the last good copy (up to 7
+ * days old) is used, and a copy that will not read is deleted, never
+ * half-applied.
  *
  * - New findings become observations ('vuln', state 'found', value = CVSS).
  * - Findings that have gone (updated or removed) become 'resolved'.
@@ -941,15 +950,17 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * After a rate limit or server error with no good copy to fall back on,
-	 * run once more later (Retry-After, at least 15 minutes, at most 6 hours).
+	 * After a rate limit, a rejected 200, or a server error, with no good
+	 * copy to fall back on, run once more later (Retry-After, at least 15
+	 * minutes, at most 6 hours). A rejected 200 has no Retry-After; 15
+	 * minutes is long enough that the follow-up is not a second immediate hit.
 	 *
 	 * @param array{source:string,retry_after:int|null,code:int} $fetch fetch_cached() result.
 	 * @return int 0, or when the retry is due.
 	 */
 	private static function schedule_retry( array $fetch ) {
 		$code = (int) $fetch['code'];
-		if ( ! self::configured() || 'failed' !== $fetch['source'] || ! ( 0 === $code || 429 === $code || $code >= 500 ) || ! function_exists( 'wp_schedule_single_event' ) ) {
+		if ( ! self::configured() || 'failed' !== $fetch['source'] || ! ( 0 === $code || 200 === $code || 429 === $code || $code >= 500 ) || ! function_exists( 'wp_schedule_single_event' ) ) {
 			return 0;
 		}
 		$next = function_exists( 'wp_next_scheduled' ) ? wp_next_scheduled( self::RETRY_HOOK ) : false;
@@ -1335,10 +1346,14 @@ class RW_Maint_Vulnerabilities {
 
 	/**
 	 * Try a download up to MAX_ATTEMPTS times. Rate limits (429), server
-	 * errors (5xx), transport failures and corrupt bodies are retried, after
-	 * Retry-After when the server sends one, otherwise 30 s then 60 s. A wait
-	 * longer than MAX_RETRY_WAIT, or past MAX_TOTAL_WAIT in all, is not
-	 * slept: the attempt stops and the caller falls back to a good copy.
+	 * errors (5xx), transport failures and a 206 are retried, after
+	 * Retry-After when the server sends one, otherwise 30 s then 60 s. A
+	 * 200 is not retried here, even when the body is short or will not
+	 * parse: Wordfence has already counted that request, and an immediate
+	 * second one is answered with 429. The caller schedules a later run
+	 * instead. A 429 with no Retry-After is not retried. A wait longer than
+	 * MAX_RETRY_WAIT, or past MAX_TOTAL_WAIT in all, is not slept: the
+	 * attempt stops and the caller falls back to a good copy.
 	 *
 	 * @param string $url URL.
 	 * @param string $tmp Temp file.
@@ -1357,7 +1372,7 @@ class RW_Maint_Vulnerabilities {
 				return $result;
 			}
 			$code      = (int) $result['code'];
-			$retryable = 0 === $code || 429 === $code || $code >= 500 || ( $code >= 200 && $code < 300 ); // A 2xx that failed a check (cut, partial 206, bad digest) is fetched again whole.
+			$retryable = 0 === $code || 429 === $code || $code >= 500 || 206 === $code;
 			if ( ! $retryable || self::MAX_ATTEMPTS === $attempt ) {
 				return $result;
 			}
@@ -1376,10 +1391,11 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * One plain download (no Range, no resume) to $tmp, then checks:
-	 * HTTP 200, the byte count against Content-Length, Content-MD5 or a
-	 * sha-256 Content-Digest/Digest when sent, and json_file_error(). The
-	 * API key is sent only as a Bearer header. $tmp is deleted on failure.
+	 * One download (no Range, no resume) to $tmp, then checks: HTTP 200,
+	 * the wire byte count against Content-Length, Content-MD5 or a sha-256
+	 * Content-Digest/Digest when sent, inflate when the body is still
+	 * compressed, the size cap on the JSON, and json_file_error(). The API
+	 * key is sent only as a Bearer header. $tmp is deleted on failure.
 	 *
 	 * @param string $url URL.
 	 * @param string $tmp Temp file.
@@ -1394,20 +1410,32 @@ class RW_Maint_Vulnerabilities {
 			'retry_after' => null,
 			'attempts'    => 1,
 		);
-		$response = call_user_func(
-			apply_filters( 'rw_maint_vuln_http', 'wp_remote_get' ),
-			$url,
-			array(
-				'timeout'  => 600,
-				'stream'   => true,
-				'filename' => $tmp,
-				'headers'  => array(
-					'Authorization'   => 'Bearer ' . self::api_key(),
-					'Accept'          => 'application/json',
-					'Accept-Encoding' => 'identity',
-				),
-			)
-		);
+		$curl_hook = static function ( $handle ) {
+			self::disable_curl_decode( $handle );
+		};
+		if ( function_exists( 'add_action' ) ) {
+			add_action( 'http_api_curl', $curl_hook, 10, 1 );
+		}
+		try {
+			$response = call_user_func(
+				apply_filters( 'rw_maint_vuln_http', 'wp_remote_get' ),
+				$url,
+				array(
+					'timeout'  => 600,
+					'stream'   => true,
+					'filename' => $tmp,
+					'headers'  => array(
+						'Authorization'   => 'Bearer ' . self::api_key(),
+						'Accept'          => 'application/json',
+						'Accept-Encoding' => 'gzip, deflate',
+					),
+				)
+			);
+		} finally {
+			if ( function_exists( 'remove_action' ) ) {
+				remove_action( 'http_api_curl', $curl_hook, 10 );
+			}
+		}
 		if ( is_wp_error( $response ) ) {
 			self::unlink_quiet( $tmp );
 			$out['reason'] = 'the connection failed';
@@ -1421,22 +1449,33 @@ class RW_Maint_Vulnerabilities {
 			return $out;
 		}
 		clearstatcache( true, $tmp );
-		$size = is_file( $tmp ) ? (int) filesize( $tmp ) : 0;
-		$want = self::header_value( $response, 'content-length' );
-		$enc  = strtolower( trim( self::header_value( $response, 'content-encoding' ) ) );
+		$size    = is_file( $tmp ) ? (int) filesize( $tmp ) : 0;
+		$want    = self::header_value( $response, 'content-length' );
+		$enc     = self::content_encoding( $response );
+		$on_wire = ! self::decoded_by_transport( $enc, $tmp );
 		if ( $size > self::MAX_FEED_BYTES ) {
 			$out['reason'] = 'the file is larger than ' . self::MAX_FEED_BYTES . ' bytes';
-		} elseif ( ctype_digit( $want ) && ( '' === $enc || 'identity' === $enc ) && (int) $want !== $size ) {
+		} elseif ( $on_wire && ctype_digit( $want ) && (int) $want !== $size ) {
 			$out['reason'] = 'got ' . $size . ' of ' . (int) $want . ' bytes';
-		} else {
+		} elseif ( $on_wire ) {
 			$out['reason'] = self::digest_error( $response, $tmp );
-			if ( '' === $out['reason'] ) {
+		}
+		if ( '' === $out['reason'] ) {
+			$out['reason'] = self::inflate_encoded( $tmp, $enc );
+		}
+		if ( '' === $out['reason'] ) {
+			clearstatcache( true, $tmp );
+			$plain = is_file( $tmp ) ? (int) filesize( $tmp ) : 0;
+			if ( $plain > self::MAX_FEED_BYTES ) {
+				$out['reason'] = 'the file is larger than ' . self::MAX_FEED_BYTES . ' bytes';
+			} else {
 				$bad           = self::json_file_error( $tmp );
 				$out['reason'] = '' === $bad ? '' : 'not valid JSON (' . $bad . ')';
 			}
 		}
 		if ( '' !== $out['reason'] ) {
 			self::unlink_quiet( $tmp );
+			self::unlink_quiet( $tmp . '.plain' );
 			return $out;
 		}
 		$out['ok'] = true;
@@ -1445,11 +1484,256 @@ class RW_Maint_Vulnerabilities {
 	}
 
 	/**
-	 * Compare the file with Content-MD5 or a sha-256 Content-Digest/Digest,
-	 * when the server sends one.
+	 * Requests sets CURLOPT_ENCODING to '' in the cURL constructor, before
+	 * http_api_curl (curl.before_send). That inflates the body before it is
+	 * written, so Content-Length (the wire size) no longer matches the file,
+	 * and a truncated gzip makes Requests request the URL again at once.
+	 * Clear it so the file is the bytes Wordfence sent. inflate_encoded()
+	 * turns those into JSON after the length and digest checks.
+	 *
+	 * @param mixed $handle cURL handle from http_api_curl.
+	 * @return void
+	 */
+	private static function disable_curl_decode( $handle ) {
+		if ( ! function_exists( 'curl_setopt' ) || ( ! is_resource( $handle ) && ! is_object( $handle ) ) ) {
+			return;
+		}
+		curl_setopt( $handle, CURLOPT_ENCODING, null );
+	}
+
+	/**
+	 * Content-Encoding the body is still in, or '' for identity / none.
+	 * The last coding is the one applied last (RFC 9110).
+	 *
+	 * @param mixed $response HTTP response.
+	 * @return string gzip, deflate, another token, or ''.
+	 */
+	private static function content_encoding( $response ) {
+		$value = strtolower( trim( self::header_value( $response, 'content-encoding' ) ) );
+		if ( '' === $value ) {
+			return '';
+		}
+		$parts = array_map( 'trim', explode( ',', $value ) );
+		$last  = (string) end( $parts );
+		if ( 'identity' === $last ) {
+			return '';
+		}
+		if ( 'x-gzip' === $last ) {
+			return 'gzip';
+		}
+
+		return $last;
+	}
+
+	/**
+	 * True when cURL already inflated the body. Content-Encoding is still
+	 * the wire coding (cURL does not remove it) but the file is JSON, so
+	 * Content-Length and the digest describe bytes we no longer have.
+	 *
+	 * @param string $enc  content_encoding().
+	 * @param string $path Saved body.
+	 * @return bool
+	 */
+	private static function decoded_by_transport( $enc, $path ) {
+		return self::encoding_is_compressed( $enc ) && ! self::body_still_encoded( $path, $enc );
+	}
+
+	/**
+	 * @param string $enc content_encoding().
+	 * @return bool
+	 */
+	private static function encoding_is_compressed( $enc ) {
+		return 'gzip' === $enc || 'deflate' === $enc;
+	}
+
+	/**
+	 * The saved body is still compressed: gzip magic, or a deflate body
+	 * that is not already JSON.
+	 *
+	 * @param string $path File.
+	 * @param string $enc  content_encoding().
+	 * @return bool
+	 */
+	private static function body_still_encoded( $path, $enc ) {
+		$prefix = self::file_prefix( $path, 3 );
+		if ( strlen( $prefix ) >= 2 && "\x1f\x8b" === substr( $prefix, 0, 2 ) ) {
+			return true;
+		}
+		if ( 'deflate' !== $enc || '' === $prefix ) {
+			return false;
+		}
+		$first = $prefix[0];
+
+		return '{' !== $first && '[' !== $first && "\xEF" !== $first && ' ' !== $first && "\n" !== $first && "\r" !== $first && "\t" !== $first;
+	}
+
+	/**
+	 * @param string $path   File.
+	 * @param int    $length Bytes.
+	 * @return string
+	 */
+	private static function file_prefix( $path, $length ) {
+		$fh = is_string( $path ) && is_file( $path ) ? fopen( $path, 'rb' ) : false; // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- two or three bytes of a local download.
+		if ( ! $fh ) {
+			return '';
+		}
+		$prefix = (string) fread( $fh, $length ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+		fclose( $fh ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		return $prefix;
+	}
+
+	/**
+	 * Replace a gzip or deflate body with the JSON it contains. A body cURL
+	 * already inflated is left as it is. Inflate stops at MAX_FEED_BYTES
+	 * and requires the compressed stream to finish (gzip CRC included).
+	 *
+	 * @param string $path Temp file.
+	 * @param string $enc  content_encoding().
+	 * @return string '' when the file is plain JSON bytes, or what went wrong.
+	 */
+	private static function inflate_encoded( $path, $enc ) {
+		if ( ! self::body_still_encoded( $path, $enc ) ) {
+			return '';
+		}
+		if ( ! function_exists( 'inflate_init' ) || ! function_exists( 'inflate_add' ) || ! function_exists( 'inflate_get_status' ) || ! defined( 'ZLIB_ENCODING_GZIP' ) || ! defined( 'ZLIB_ENCODING_DEFLATE' ) || ! defined( 'ZLIB_ENCODING_RAW' ) || ! defined( 'ZLIB_NO_FLUSH' ) || ! defined( 'ZLIB_FINISH' ) || ! defined( 'ZLIB_STREAM_END' ) ) {
+			return 'the compressed download could not be read';
+		}
+		$reason = 'the compressed download is incomplete';
+		foreach ( self::inflate_modes( $path, $enc ) as $mode ) {
+			$dest = $path . '.plain';
+			self::unlink_quiet( $dest );
+			$reason = self::inflate_to( $path, $dest, $mode );
+			if ( '' === $reason && is_file( $dest ) ) {
+				if ( ! rename( $dest, $path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- replace the wire body with JSON once inflate finished.
+					self::unlink_quiet( $dest );
+					return 'the compressed download could not be read';
+				}
+				return '';
+			}
+			self::unlink_quiet( $dest );
+		}
+
+		return $reason;
+	}
+
+	/**
+	 * @param string $path File.
+	 * @param string $enc  content_encoding().
+	 * @return array<int,int>
+	 */
+	private static function inflate_modes( $path, $enc ) {
+		$prefix = self::file_prefix( $path, 2 );
+		$gzip   = strlen( $prefix ) >= 2 && "\x1f\x8b" === $prefix;
+		$modes  = array();
+		if ( $gzip || 'gzip' === $enc ) {
+			$modes[] = ZLIB_ENCODING_GZIP;
+		}
+		if ( 'deflate' === $enc ) {
+			$modes[] = ZLIB_ENCODING_DEFLATE;
+			$modes[] = ZLIB_ENCODING_RAW;
+		}
+
+		return $modes;
+	}
+
+	/**
+	 * @param string $src      Compressed file.
+	 * @param string $dest     Plain output.
+	 * @param int    $encoding inflate_init encoding.
+	 * @return string '' on a finished stream within the size cap.
+	 */
+	private static function inflate_to( $src, $dest, $encoding ) {
+		$in  = fopen( $src, 'rb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- streaming a compressed download.
+		$out = fopen( $dest, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+		if ( ! $in || ! $out ) {
+			if ( $in ) {
+				fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			}
+			if ( $out ) {
+				fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			}
+			return 'the compressed download could not be read';
+		}
+		$ctx = inflate_init( $encoding );
+		if ( false === $ctx ) {
+			fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+			return 'the compressed download could not be read';
+		}
+		$total   = 0;
+		$pending = null;
+		$reason  = '';
+		while ( '' === $reason && ! feof( $in ) ) {
+			$chunk = fread( $in, 1048576 ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+			if ( false === $chunk ) {
+				$reason = 'the compressed download could not be read';
+				break;
+			}
+			if ( '' === $chunk ) {
+				break;
+			}
+			if ( null !== $pending ) {
+				$reason = self::write_inflated( $out, $ctx, $pending, ZLIB_NO_FLUSH, $total );
+			}
+			$pending = $chunk;
+		}
+		if ( '' === $reason ) {
+			if ( null === $pending ) {
+				$reason = 'the compressed download is incomplete';
+			} else {
+				$reason = self::write_inflated( $out, $ctx, $pending, ZLIB_FINISH, $total );
+				if ( '' === $reason && ZLIB_STREAM_END !== inflate_get_status( $ctx ) ) {
+					$reason = 'the compressed download is incomplete';
+				}
+			}
+		}
+		fclose( $in ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+
+		return $reason;
+	}
+
+	/**
+	 * @param resource $out   Plain output.
+	 * @param resource $ctx   inflate_init() context (InflateContext on PHP 8; analysed as PHP 7.4).
+	 * @param string   $chunk Compressed input.
+	 * @param int      $flush ZLIB_NO_FLUSH or ZLIB_FINISH.
+	 * @param int      $total Plain bytes written so far.
+	 * @return string
+	 */
+	private static function write_inflated( $out, $ctx, $chunk, $flush, &$total ) {
+		set_error_handler(
+			static function () {
+				return true;
+			}
+		);
+		try {
+			$decoded = inflate_add( $ctx, $chunk, $flush );
+		} finally {
+			restore_error_handler();
+		}
+		if ( false === $decoded ) {
+			return 'the compressed download is incomplete';
+		}
+		$total += strlen( $decoded );
+		if ( $total > self::MAX_FEED_BYTES ) {
+			return 'the file is larger than ' . self::MAX_FEED_BYTES . ' bytes';
+		}
+		if ( '' !== $decoded && false === fwrite( $out, $decoded ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+			return 'the compressed download could not be read';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Compare the wire body with Content-MD5 or a sha-256 Content-Digest/Digest,
+	 * when the server sends one. Call this before inflate: the headers cover
+	 * the bytes as transferred, Content-Encoding included.
 	 *
 	 * @param mixed  $response HTTP response.
-	 * @param string $file     Saved body.
+	 * @param string $file     Saved wire body.
 	 * @return string '' when it matches or no digest was sent.
 	 */
 	private static function digest_error( $response, $file ) {

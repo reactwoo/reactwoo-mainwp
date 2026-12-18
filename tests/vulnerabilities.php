@@ -316,34 +316,46 @@ file_put_contents( $vu_tmp, $vu_good_json );
 rw_test( 'P3-07 a feed must parse as JSON to the end: cut, spliced, trailing and brace-only files fail', $vu_bad_ok && '' === RW_Maint_Vulnerabilities::json_file_error( $vu_tmp ) );
 unlink( $vu_tmp );
 
-// A spliced 200 body (the staging failure) is rejected, retried, and never cached.
+// A spliced 200 already used the rate-limit slot. It is rejected once and never cached.
 $vu_reset();
 $vu_http = array(
 	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
-	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
-	array( 'code' => 200, 'body' => $vu_bad['spliced'] ),
+	array( 'code' => 200, 'body' => $vu_good_json ),
 );
 $vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
-rw_test( 'P3-07 the error lists why each try failed', 1 === substr_count( $vu_r['error'], 'rejected after 3 tries (not valid JSON' ) && 3 === substr_count( $vu_r['error'], 'not valid JSON' ) );
-rw_test( 'P3-07 a spliced or truncated download is rejected and not cached', 'failed' === $vu_r['source'] && array() === $vu_r['files'] && ! file_exists( $vu_prod_file ) && array() === $vu_parts() && 3 === count( $vu_calls ) && false !== strpos( $vu_r['error'], 'not valid JSON' ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
+rw_test( 'P3-07 a spliced 200 is rejected once and not fetched again in the same run', 'failed' === $vu_r['source'] && array() === $vu_r['files'] && ! file_exists( $vu_prod_file ) && array() === $vu_parts() && 1 === count( $vu_calls ) && array() === $vu_sleeps && false !== strpos( $vu_r['error'], 'not valid JSON' ) && false !== strpos( $vu_r['error'], 'after 1 try' ) && 1 === substr_count( $vu_r['error'], 'not valid JSON' ) && empty( $GLOBALS['rw_options'][ RW_Maint_Vulnerabilities::FEED_META ]['production_fetched'] ) );
 
-// Short body against Content-Length is rejected even if what arrived parses.
+// Short body against Content-Length is rejected even if what arrived parses, and not fetched again.
+$vu_reset();
+$vu_short = strlen( $vu_good_json );
+$vu_http  = array(
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) ( $vu_short + 23200 ) ) ),
+	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) $vu_short ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a truncated HTTP 200 is not requested again in the same run', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && array() === $vu_sleeps && ! file_exists( $vu_prod_file ) && array() === $vu_parts() && false !== strpos( $vu_r['error'], 'got ' . $vu_short . ' of ' . ( $vu_short + 23200 ) . ' bytes' ) && false !== strpos( $vu_r['error'], 'after 1 try' ) );
 $vu_reset();
 $vu_http = array(
-	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) ( strlen( $vu_good_json ) + 500 ) ) ),
 	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-length' => (string) strlen( $vu_good_json ) ) ),
 );
 $vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
-rw_test( 'P3-07 a body shorter than Content-Length is rejected; the full one is cached', 'fresh' === $vu_r['source'] && array( $vu_prod_file ) === $vu_r['files'] && 2 === count( $vu_calls ) && file_get_contents( $vu_prod_file ) === $vu_good_json && array() === $vu_parts() );
+rw_test( 'P3-07 a body that matches Content-Length is cached', 'fresh' === $vu_r['source'] && array( $vu_prod_file ) === $vu_r['files'] && file_get_contents( $vu_prod_file ) === $vu_good_json && array() === $vu_parts() );
 
-// A Content-MD5 mismatch is rejected.
+// A Content-MD5 mismatch is a served 200: one try. 401 on its own is not retried either.
 $vu_reset();
 $vu_http = array(
 	array( 'code' => 200, 'body' => $vu_good_json, 'headers' => array( 'content-md5' => base64_encode( md5( 'other', true ) ) ) ),
-	array( 'code' => 401 ),
+	array( 'code' => 200, 'body' => $vu_good_json ),
 );
 $vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
-rw_test( 'P3-07 a Content-MD5 mismatch is rejected, and 401 is not retried', 'failed' === $vu_r['source'] && 2 === count( $vu_calls ) && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'refused the API key' ) );
+rw_test( 'P3-07 a Content-MD5 mismatch is rejected and not fetched again', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && array() === $vu_sleeps && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'Content-MD5' ) );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 401 ),
+	array( 'code' => 200, 'body' => $vu_good_json ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 401 is not retried', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'refused the API key' ) );
 
 // No resume: never a Range request, and a 206 continuation is not used.
 $vu_reset();
@@ -354,9 +366,189 @@ $vu_http = array(
 $vu_r        = RW_Maint_Vulnerabilities::fetch_production_feed();
 $vu_no_range = true;
 foreach ( $vu_calls as $vu_c ) {
-	$vu_no_range = $vu_no_range && ! isset( $vu_c['headers']['Range'] ) && 'identity' === $vu_c['headers']['Accept-Encoding'];
+	$vu_enc      = isset( $vu_c['headers']['Accept-Encoding'] ) ? (string) $vu_c['headers']['Accept-Encoding'] : '';
+	$vu_no_range = $vu_no_range && ! isset( $vu_c['headers']['Range'] ) && false !== strpos( $vu_enc, 'gzip' ) && false !== strpos( $vu_enc, 'deflate' ) && false === strpos( $vu_enc, 'identity' );
 }
 rw_test( 'P3-07 a 206 partial is discarded and downloaded again in full (no Range resume)', 'fresh' === $vu_r['source'] && $vu_no_range && 2 === count( $vu_calls ) && file_get_contents( $vu_prod_file ) === $vu_good_json && false === strpos( (string) file_get_contents( dirname( __DIR__ ) . '/reactwoo-maint-bridge/includes/class-rw-maint-vulnerabilities.php' ), "'Range'" ) );
+
+// Gzip and deflate: the saved file is JSON. Length and digest are the wire bytes.
+$vu_gz     = gzencode( $vu_good_json );
+$vu_gz_md5 = base64_encode( md5( $vu_gz, true ) );
+$vu_gz_sha = base64_encode( hash( 'sha256', $vu_gz, true ) );
+$vu_hook_n = static function () {
+	$n = 0;
+	foreach ( (array) ( isset( $GLOBALS['rw_actions'] ) ? $GLOBALS['rw_actions'] : array() ) as $action ) {
+		if ( is_array( $action ) && isset( $action['hook'] ) && 'http_api_curl' === $action['hook'] ) {
+			++$n;
+		}
+	}
+	return $n;
+};
+$vu_hooks_before = $vu_hook_n();
+$vu_reset();
+$vu_http = array(
+	array(
+		'code'    => 200,
+		'body'    => $vu_gz,
+		'headers' => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => (string) strlen( $vu_gz ),
+			'content-md5'      => $vu_gz_md5,
+			'digest'           => 'sha-256=' . $vu_gz_sha,
+		),
+	),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a gzip body is saved as JSON after the wire length and digest match', 'fresh' === $vu_r['source'] && 1 === count( $vu_calls ) && $vu_hook_n() === $vu_hooks_before + 1 && file_get_contents( $vu_prod_file ) === $vu_good_json && strlen( $vu_gz ) < strlen( $vu_good_json ) && array() === $vu_parts() );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_gz, 'headers' => array( 'content-encoding' => 'gzip', 'content-length' => (string) strlen( $vu_good_json ), 'content-md5' => base64_encode( md5( $vu_good_json, true ) ) ) ),
+	array( 'code' => 200, 'body' => $vu_gz, 'headers' => array( 'content-encoding' => 'gzip', 'content-length' => (string) strlen( $vu_gz ), 'content-md5' => $vu_gz_md5 ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a gzip download is judged on the compressed bytes, and a mismatch is not fetched again', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && array() === $vu_sleeps && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'got ' . strlen( $vu_gz ) . ' of ' . strlen( $vu_good_json ) . ' bytes' ) );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => substr( $vu_gz, 0, -8 ), 'headers' => array( 'content-encoding' => 'gzip' ) ),
+	array( 'code' => 200, 'body' => $vu_gz, 'headers' => array( 'content-encoding' => 'gzip' ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a gzip stream that does not finish is rejected once', 'failed' === $vu_r['source'] && 1 === count( $vu_calls ) && array() === $vu_sleeps && ! file_exists( $vu_prod_file ) && false !== strpos( $vu_r['error'], 'incomplete' ) );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_gz, 'headers' => array( 'content-encoding' => 'x-gzip' ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 gzip with no Content-Length is still inflated when the stream finishes', 'fresh' === $vu_r['source'] && file_get_contents( $vu_prod_file ) === $vu_good_json );
+$vu_zlib = gzcompress( $vu_good_json );
+$vu_raw  = gzdeflate( $vu_good_json );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_zlib, 'headers' => array( 'content-encoding' => 'deflate', 'content-length' => (string) strlen( $vu_zlib ) ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a zlib deflate body is inflated to JSON', 'fresh' === $vu_r['source'] && file_get_contents( $vu_prod_file ) === $vu_good_json && "\x1f\x8b" !== substr( $vu_zlib, 0, 2 ) );
+$vu_reset();
+$vu_http = array(
+	array( 'code' => 200, 'body' => $vu_raw, 'headers' => array( 'content-encoding' => 'deflate', 'content-length' => (string) strlen( $vu_raw ) ) ),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a raw deflate body is inflated to JSON', 'fresh' === $vu_r['source'] && file_get_contents( $vu_prod_file ) === $vu_good_json );
+$vu_reset();
+$vu_http = array(
+	array(
+		'code'    => 200,
+		'body'    => $vu_good_json,
+		'headers' => array(
+			'content-encoding' => 'gzip',
+			'content-length'   => (string) strlen( $vu_gz ),
+		),
+	),
+);
+$vu_r = RW_Maint_Vulnerabilities::fetch_production_feed();
+rw_test( 'P3-07 a gzip response the transport already inflated is kept, even though Content-Length is the wire size', 'fresh' === $vu_r['source'] && file_get_contents( $vu_prod_file ) === $vu_good_json && strlen( $vu_gz ) !== strlen( $vu_good_json ) );
+
+// The real cURL quirk: CURLOPT_ENCODING '' (what Requests sets) inflates before the write, so Content-Length no longer matches the file. The feed hook turns that off.
+$vu_live = sys_get_temp_dir() . '/rw-wfi-live-' . bin2hex( random_bytes( 3 ) );
+mkdir( $vu_live );
+file_put_contents( $vu_live . '/feed.php', "<?php\n\$json = " . var_export( $vu_good_json, true ) . ";\n\$gz = gzencode( \$json );\nheader( 'Content-Type: application/json' );\nheader( 'Content-Encoding: gzip' );\nheader( 'Content-Length: ' . strlen( \$gz ) );\necho \$gz;\n" );
+$vu_port = 0;
+$vu_proc = null;
+for ( $vu_try = 0; $vu_try < 5 && ! is_resource( $vu_proc ); $vu_try++ ) {
+	$vu_candidate = random_int( 20000, 45000 );
+	$vu_pipes     = array();
+	$vu_started   = proc_open( array( PHP_BINARY, '-S', '127.0.0.1:' . $vu_candidate, '-t', $vu_live ), array( 0 => array( 'pipe', 'r' ), 1 => array( 'file', '/dev/null', 'w' ), 2 => array( 'file', '/dev/null', 'w' ) ), $vu_pipes, $vu_live );
+	if ( ! is_resource( $vu_started ) ) {
+		continue;
+	}
+	if ( isset( $vu_pipes[0] ) && is_resource( $vu_pipes[0] ) ) {
+		fclose( $vu_pipes[0] );
+	}
+	$vu_up = false;
+	for ( $vu_wait = 0; $vu_wait < 30; $vu_wait++ ) {
+		$vu_sock = @fsockopen( '127.0.0.1', $vu_candidate, $vu_errno, $vu_err, 0.1 );
+		if ( is_resource( $vu_sock ) ) {
+			fclose( $vu_sock );
+			$vu_up = true;
+			break;
+		}
+		usleep( 50000 );
+	}
+	if ( $vu_up ) {
+		$vu_port = $vu_candidate;
+		$vu_proc = $vu_started;
+	} else {
+		proc_terminate( $vu_started );
+		proc_close( $vu_started );
+	}
+}
+$vu_pull = static function ( $url, $disable ) {
+	$path    = tempnam( sys_get_temp_dir(), 'wfiwire' );
+	$fh      = fopen( $path, 'wb' );
+	$headers = '';
+	$ch      = curl_init( $url );
+	curl_setopt( $ch, CURLOPT_ENCODING, '' );
+	curl_setopt( $ch, CURLOPT_HTTPHEADER, array( 'Accept-Encoding: gzip, deflate', 'Accept: application/json' ) );
+	curl_setopt(
+		$ch,
+		CURLOPT_HEADERFUNCTION,
+		static function ( $ch, $line ) use ( &$headers ) {
+			unset( $ch );
+			$headers .= $line;
+			return strlen( $line );
+		}
+	);
+	curl_setopt(
+		$ch,
+		CURLOPT_WRITEFUNCTION,
+		static function ( $ch, $data ) use ( $fh ) {
+			unset( $ch );
+			$n = fwrite( $fh, $data );
+			return false === $n ? 0 : $n;
+		}
+	);
+	if ( $disable ) {
+		$keep = new ReflectionMethod( 'RW_Maint_Vulnerabilities', 'disable_curl_decode' );
+		$keep->setAccessible( true );
+		$keep->invoke( null, $ch );
+	}
+	curl_exec( $ch );
+	curl_close( $ch );
+	fclose( $fh );
+	$length = 1 === preg_match( '/Content-Length:\s*(\d+)/i', $headers, $m ) ? (int) $m[1] : -1;
+	return array(
+		'path'   => $path,
+		'length' => $length,
+		'size'   => (int) filesize( $path ),
+		'magic'  => (string) file_get_contents( $path, false, null, 0, 2 ),
+	);
+};
+$vu_curl_ok = false;
+if ( $vu_port > 0 && function_exists( 'curl_init' ) ) {
+	$vu_url   = 'http://127.0.0.1:' . $vu_port . '/feed.php';
+	$vu_plain = $vu_pull( $vu_url, false );
+	$vu_wire  = $vu_pull( $vu_url, true );
+	$vu_inf   = new ReflectionMethod( 'RW_Maint_Vulnerabilities', 'inflate_encoded' );
+	$vu_inf->setAccessible( true );
+	$vu_inf_err = $vu_inf->invoke( null, $vu_wire['path'], 'gzip' );
+	$vu_curl_ok = $vu_plain['size'] === strlen( $vu_good_json )
+		&& $vu_plain['size'] !== $vu_plain['length']
+		&& $vu_plain['length'] === strlen( $vu_gz )
+		&& "\x1f\x8b" !== $vu_plain['magic']
+		&& "\x1f\x8b" === $vu_wire['magic']
+		&& $vu_wire['size'] === $vu_wire['length']
+		&& '' === $vu_inf_err
+		&& file_get_contents( $vu_wire['path'] ) === $vu_good_json;
+	unlink( $vu_plain['path'] );
+	unlink( $vu_wire['path'] );
+}
+if ( is_resource( $vu_proc ) ) {
+	proc_terminate( $vu_proc );
+	proc_close( $vu_proc );
+}
+unlink( $vu_live . '/feed.php' );
+@rmdir( $vu_live );
+rw_test( 'P3-07 streamed cURL keeps gzip bytes only when decoding is turned off, then inflate restores the JSON', $vu_curl_ok );
 
 // 429 honours Retry-After, then succeeds.
 $vu_reset();
@@ -418,6 +610,14 @@ rw_test( 'P3-07 a good download clears the rate-limit back-off', 'fresh' === $vu
 $vu_sched = new ReflectionMethod( 'RW_Maint_Vulnerabilities', 'schedule_retry' );
 $vu_sched->setAccessible( true );
 rw_test( 'P3-07 no retry run is scheduled when the API key is not available in that context', 0 === $vu_sched->invoke( null, array( 'source' => 'failed', 'retry_after' => 3600, 'code' => 429 ) ) );
+if ( ! defined( 'RW_MAINT_WFI_API_KEY' ) ) {
+	define( 'RW_MAINT_WFI_API_KEY', '0123456789abcdef' );
+}
+$GLOBALS['rw_scheduled'] = array();
+$vu_when = $vu_sched->invoke( null, array( 'source' => 'failed', 'retry_after' => null, 'code' => 200 ) );
+$vu_row  = is_array( $GLOBALS['rw_scheduled'] ) ? end( $GLOBALS['rw_scheduled'] ) : false;
+rw_test( 'P3-07 a rejected 200 is scheduled at least 15 minutes later', $vu_when > time() && abs( $vu_when - time() - 960 ) <= 2 && is_array( $vu_row ) && RW_Maint_Vulnerabilities::RETRY_HOOK === $vu_row['hook'] && $vu_when === (int) $vu_row['time'] );
+rw_test( 'P3-07 a 401 is not scheduled, and a rejected 200 that still has a good copy is not scheduled either', 0 === $vu_sched->invoke( null, array( 'source' => 'failed', 'retry_after' => null, 'code' => 401 ) ) && 0 === $vu_sched->invoke( null, array( 'source' => 'fallback', 'retry_after' => null, 'code' => 200 ) ) );
 
 // Today's copy is reused without a download.
 $vu_reset();

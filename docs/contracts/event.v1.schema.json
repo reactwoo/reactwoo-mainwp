@@ -8,7 +8,7 @@
   "required": ["schema", "type", "portal_site_id", "occurred_at", "dedupe_key", "details"],
   "properties": {
     "schema": { "const": "maint.event/v1" },
-    "type": { "enum": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact", "restore_drill_failed"] },
+    "type": { "enum": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact", "restore_drill_failed", "vuln_found"] },
     "portal_site_id": { "type": "integer", "minimum": 1 },
     "occurred_at": { "type": "string", "format": "date-time" },
     "dedupe_key": { "type": "string", "pattern": "^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$" },
@@ -20,7 +20,13 @@
         "last_backup_at": { "type": ["string", "null"] },
         "last_synced_at": { "type": ["string", "null"] },
         "drill_job": { "type": "string", "pattern": "^drill-[0-9a-f]{16}$" },
-        "reason": { "type": "string", "maxLength": 180 }
+        "reason": { "type": "string", "maxLength": 180 },
+        "component": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 160 },
+        "cvss": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+        "rating": { "type": "string", "maxLength": 16 },
+        "fixed_in": { "type": "string", "maxLength": 40 },
+        "cve": { "type": "string", "maxLength": 24 }
       },
       "additionalProperties": false
     }

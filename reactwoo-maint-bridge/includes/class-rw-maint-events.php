@@ -139,6 +139,26 @@ class RW_Maint_Events {
 	}
 
 	/**
+	 * A high or critical vulnerability on a site (P3-07). One incident per
+	 * site, vulnerability and component.
+	 *
+	 * @param array<string,mixed> $f Finding.
+	 * @return bool Delivered.
+	 */
+	public static function vuln_found( array $f ) {
+		$details = array(
+			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
+			'title'     => substr( (string) $f['title'], 0, 160 ),
+			'cvss'      => null === $f['score'] ? null : (float) $f['score'],
+			'rating'    => isset( $f['rating'] ) ? substr( (string) $f['rating'], 0, 16 ) : '',
+			'fixed_in'  => (string) $f['fixed_in'],
+			'cve'       => substr( (string) $f['cve'], 0, 24 ),
+		);
+
+		return self::send( self::event( 'vuln_found', (int) $f['site'], gmdate( 'c' ), (string) $f['vuln_id'] . '|' . $f['type'] . ':' . $f['slug'], $details ) );
+	}
+
+	/**
 	 * Send now; keep it in the outbox if the portal is not reachable.
 	 *
 	 * @param array<string,mixed> $event Event.

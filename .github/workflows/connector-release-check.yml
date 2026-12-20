@@ -29,4 +29,6 @@ jobs:
           coverage: none
 
       - name: Run plugin tests
-        run: php tests/run.php
+        run: |
+          php tests/run.php
+          php tests/security-collector-runtime.php

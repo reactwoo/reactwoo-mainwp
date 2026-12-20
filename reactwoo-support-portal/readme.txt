@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.36
+Stable tag: 0.5.37
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.37 =
+* Dormant read-only security assessment foundation: a coverage helper is included for later use. No active scanning hooks are enabled, and no quotes, credits, or customer records are changed.
 
 = 0.5.36 =
 * Daily vulnerability check (ReactWoo Connect P3-07): a high or critical known vulnerability on a managed site becomes a ReactWoo Flow incident ("Security vulnerability"), with the version that fixes it. Restore-test failures now get their own incident wording.

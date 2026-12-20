@@ -102,9 +102,14 @@ class WP_REST_Request {
 class WP_REST_Response {
 	private $data;
 	private $status;
-	public function __construct( $data, $status ) {
+	private $headers;
+	public function __construct( $data, $status, $headers = array() ) {
 		$this->data   = $data;
 		$this->status = (int) $status;
+		$this->headers = $headers;
+	}
+	public function get_headers() {
+		return $this->headers;
 	}
 	public function get_data() {
 		return $this->data;
@@ -363,8 +368,8 @@ function sanitize_text_field( $text ) {
 function wp_strip_all_tags( $text ) {
 	return trim( strip_tags( (string) $text ) );
 }
-function wp_json_encode( $data ) {
-	return json_encode( $data );
+function wp_json_encode( $data, $flags = 0 ) {
+	return json_encode( $data, $flags );
 }
 function wp_parse_url( $url, $component = -1 ) {
 	$parsed = parse_url( (string) $url );
@@ -4148,6 +4153,7 @@ require __DIR__ . '/maintenance-windows.php';
 require __DIR__ . '/account-health.php';
 require __DIR__ . '/customer-report.php';
 require __DIR__ . '/css-balance.php';
+require __DIR__ . '/security-native-route.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

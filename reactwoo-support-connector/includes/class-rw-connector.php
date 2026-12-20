@@ -55,6 +55,12 @@ class RW_Connector {
 		RW_Connector_Bootstrap::register_routes();
 		RW_Component_Installer::register_routes();
 		RW_Connector_Security_Scan::register_routes();
+		// Only a site owner explicitly opting into staging QA exposes this route.
+		if ( defined( 'RW_CONNECTOR_NATIVE_ASSESSMENT_ENABLED' ) && true === constant( 'RW_CONNECTOR_NATIVE_ASSESSMENT_ENABLED' ) ) {
+			require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-native-assessment-route.php';
+			RW_Connector_Native_Assessment_Route::register_routes();
+		}
+
 		RW_Connector_Snapshot::register_routes();
 		RW_Connector_Rotation::register_routes();
 		RW_Connector_Profile::register_routes();

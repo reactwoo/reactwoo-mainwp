@@ -24,6 +24,8 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `health.v1` | monitoring health | draft | hub → portal, as `monitoring` in the signed site status (P3-09) |
 | `report.v1` | monthly customer report | draft | hub figures (`/report`) + portal → My Account, print page and email (P3-08) |
 
+| `security-native-policy-request.v1` | Opt-in native policy request | draft | portal → connector |
+| `security-native-policy-result.v1` | Three-check policy result | draft | connector → portal → Security Core |
 | `security-finding.v1` | security finding observation | draft | Security Core → maintenance portal → Flow |
 
 ## What CI checks

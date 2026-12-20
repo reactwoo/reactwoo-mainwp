@@ -1,0 +1,70 @@
+name: Build isolated QA plugin packages
+
+on:
+  push:
+    branches:
+      - build/qa-packages-9a1cbf0
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact merged source
+        uses: actions/checkout@v5
+        with:
+          ref: '9a1cbf0e8dd159b4c72dd7ab9e5d885ec9e15cc3'
+          persist-credentials: false
+
+      - name: Verify and package three test plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '9a1cbf0e8dd159b4c72dd7ab9e5d885ec9e15cc3'
+          python3 scripts/test_package_zip.py
+          python3 - <<'PY'
+          import hashlib, json, re, subprocess, zipfile
+          from pathlib import Path
+
+          commit = '9a1cbf0e8dd159b4c72dd7ab9e5d885ec9e15cc3'
+          out = Path('qa-builds')
+          out.mkdir(exist_ok=False)
+          manifest = {'source_commit': commit, 'kind': 'isolated QA builds, not a published release', 'packages': []}
+          folders = ('reactwoo-support-portal', 'reactwoo-maint-bridge', 'reactwoo-support-connector')
+          for folder in folders:
+              main = Path(folder, folder + '.php')
+              version = re.search(r'^\s*\*\s*Version:\s*([^\s\r\n]+)', main.read_text(encoding='utf-8'), re.MULTILINE).group(1)
+              assert re.fullmatch(r'[0-9]+(?:\.[0-9]+)+', version), version
+              files = subprocess.check_output(['git', 'ls-files', '-z', '--', folder]).decode('utf-8').split('\x00')
+              files = sorted(f for f in files if f and not any(part.startswith('.') for part in Path(f).parts))
+              assert main.as_posix() in files
+              assert all(f.startswith(folder+'/') and not Path(f).is_symlink() and Path(f).is_file() for f in files)
+              name = f'{folder}-{version}-{commit[:7]}-test.zip'
+              target = out / name
+              with zipfile.ZipFile(target, 'w', zipfile.ZIP_STORED) as z:
+                  for f in files:
+                      info = zipfile.ZipInfo(f, date_time=(1980,1,1,0,0,0))
+                      info.compress_type = zipfile.ZIP_STORED
+                      info.external_attr = (0o100644 & 0xffff) << 16
+                      info.create_system = 3
+                      z.writestr(info, Path(f).read_bytes())
+              with zipfile.ZipFile(target) as z:
+                  assert z.testzip() is None and z.namelist() == files
+                  assert all(z.read(f) == Path(f).read_bytes() for f in files)
+              digest = hashlib.sha256(target.read_bytes()).hexdigest()
+              manifest['packages'].append({'filename': name, 'version': version, 'sha256': digest, 'bytes': target.stat().st_size, 'file_count': len(files)})
+              print(f'{digest}  {name} ({len(files)} verified files)')
+          (out/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+          (out/'SHA256SUMS.txt').write_text(''.join(p['sha256']+'  '+p['filename']+'\n' for p in manifest['packages']))
+          PY
+
+      - name: Upload test package bundle privately to Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: reactwoo-test-builds-9a1cbf0
+          path: qa-builds/
+          if-no-files-found: error
+          retention-days: 14

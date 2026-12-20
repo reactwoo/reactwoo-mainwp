@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 require_once __DIR__ . '/class-rw-connector-security-controls.php';
 
 class RW_Connector_Security_Assessment {
-	const REVISION = 'native-policy.v1';
+	const REVISION = 'native-policy.v1.1';
 	const MAX_ROWS_PER_KIND = 500;
 
 	/**
@@ -28,8 +28,8 @@ class RW_Connector_Security_Assessment {
 			return self::snapshot( true, array(), null, null, null, null, $started );
 		}
 		$flags = array(
-			'debug'         => self::flag( 'WP_DEBUG', false ),
-			'debug_display' => self::flag( 'WP_DEBUG_DISPLAY', null ),
+			'debug'         => self::flag( 'WP_DEBUG', null ),
+			'debug_display' => self::flag( 'WP_DEBUG_DISPLAY', true ),
 			'file_edit'     => self::flag( 'DISALLOW_FILE_EDIT', false ),
 			'admin_https'   => force_ssl_admin(),
 		);

@@ -16,7 +16,10 @@ final class RW_Security_Coverage {
 	 * resolved subscription and plan site, operator-reviewed work category
 	 * and effort, and a complete owner ledger read. Never accept request
 	 * payloads as these facts. Caller must distinguish query errors from
-	 * empty ledgers. Local ledger time follows the existing balance API.
+	 * empty ledgers. The trusted adapter must validate and normalize numeric
+	 * DB strings to bounded integers for scope IDs and monthly_minutes; this
+	 * policy intentionally rejects unnormalized values. Local ledger time
+	 * follows the existing balance API.
 	 *
 	 * @param array<string,mixed> $scope Site, customer, plan and status.
 	 * @param array<string,mixed> $work Reviewed category and estimate.

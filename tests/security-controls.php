@@ -57,7 +57,7 @@ $serialized = json_encode( $snapshot );
 $checks = array(
 	'configuration checks separate hardening policy from exploit proof' => array_column( $snapshot['checks'], 'state' ) === array( 'fail', 'pass', 'fail' ),
 	'failures are low-severity policy observations' => array_column( $snapshot['checks'], 'severity' ) === array( 'low', 'informational', 'low' ),
-	'observation has stable IDs, source revision and UTC time' => array_column( $snapshot['checks'], 'control_id' ) === array( 'wp.debug_display_policy', 'wp.file_edit_policy', 'wp.admin_https_policy' ) && '2023-11-14T22:13:20Z' === $snapshot['observed_at'] && 'native-policy.v1' === $snapshot['source_revision'],
+	'observation has stable IDs, source revision and UTC time' => array_column( $snapshot['checks'], 'control_id' ) === array( 'wp.debug_display_policy', 'wp.file_edit_policy', 'wp.admin_https_policy' ) && '2023-11-14T22:13:20Z' === $snapshot['observed_at'] && 'native-policy.v1.1' === $snapshot['source_revision'],
 	'core and running PHP versions retained' => '6.8.3' === $snapshot['inventory']['core'] && '8.3.1' === $snapshot['inventory']['php'],
 	'only conventional unique plugin slugs and versions exported' => $snapshot['inventory']['plugins'] === array( 'state' => 'partial', 'rows' => array( array( 'slug' => 'contact-form-7', 'version' => '5.3.1' ), array( 'slug' => 'hello', 'version' => '1.7.2' ) ) ),
 	'broken or nested themes prevent complete metadata' => $snapshot['inventory']['themes'] === array( 'state' => 'partial', 'rows' => array( array( 'slug' => 'twentytwentyfour', 'version' => '1.3' ) ) ),
@@ -83,3 +83,5 @@ foreach ( $checks as $label => $passed ) {
 if ( ! function_exists( 'rw_test' ) ) {
 	echo "Security assessment fixtures passed\n";
 }
+
+require __DIR__ . '/security-http-assessment.php';

@@ -63,3 +63,7 @@ $sc_bad[0]['user_id'] = 99;
 rw_test( 'security coverage rejects mixed-owner and duplicate ledger rows',
 	'ledger_scope_or_shape' === RW_Security_Coverage::preview( $sc_scope, $sc_work, $sc_bad, $sc_now )['reason'] &&
 	'ledger_scope_or_shape' === RW_Security_Coverage::preview( $sc_scope, $sc_work, array_merge( $sc_rows, array( $sc_rows[0] ) ), $sc_now )['reason'] );
+
+rw_test( 'security coverage holds unnormalized DB allowance strings for trusted adapter normalization',
+	'allowance_unconfirmed' === RW_Security_Coverage::preview( array_merge( $sc_scope, array( 'monthly_minutes' => '60' ) ), $sc_work, $sc_rows, $sc_now )['reason'] &&
+	'allowance_unconfirmed' === RW_Security_Coverage::preview( array_merge( $sc_scope, array( 'monthly_minutes' => '60minutes' ) ), $sc_work, $sc_rows, $sc_now )['reason'] );

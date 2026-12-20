@@ -8,7 +8,7 @@ if ( 'cli' !== PHP_SAPI ) {
 }
 define( 'ABSPATH', __DIR__ . '/' );
 define( 'WP_DEBUG', true );
-define( 'WP_DEBUG_DISPLAY', false );
+// Deliberately absent: WordPress defaults WP_DEBUG_DISPLAY to true.
 define( 'DISALLOW_FILE_EDIT', true );
 
 $fixture_multisite = false;
@@ -57,7 +57,8 @@ $fixture_multisite = true;
 $calls_before = $fixture_calls;
 $multi = RW_Connector_Security_Assessment::collect();
 
-if ( array_column( $local['checks'], 'state' ) !== array( 'pass', 'pass', 'pass' )
+if ( array_column( $local['checks'], 'state' ) !== array( 'fail', 'pass', 'pass' )
+	|| 'debug_display_enabled' !== $local['checks'][0]['evidence_code']
 	|| '6.8.3' !== $local['inventory']['core']
 	|| PHP_VERSION !== $local['inventory']['php']
 	|| array( array( 'slug' => 'example-plugin', 'version' => '1.2.3' ) ) !== $local['inventory']['plugins']['rows']

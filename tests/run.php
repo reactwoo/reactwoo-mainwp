@@ -128,6 +128,10 @@ class RW_Maint_DB {
 	public static function table( $name ) {
 		return 'rw_maint_' . $name;
 	}
+	public static function table_exists( $table ) {
+		unset( $table );
+		return false;
+	}
 }
 
 class RW_Audit {
@@ -1655,7 +1659,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.35' === RW_PORTAL_VERSION
+		&& '0.5.36' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3576,8 +3580,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.8.0',
-	false !== strpos( $bridge_php, 'Version: 0.8.0' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.8.0' )" )
+	'bridge version is 0.9.1',
+	false !== strpos( $bridge_php, 'Version: 0.9.1' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.1' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4121,6 +4125,7 @@ require __DIR__ . '/backup-storage.php';
 require __DIR__ . '/backup-destination.php';
 require __DIR__ . '/restore-drill.php';
 require __DIR__ . '/uptime-checks.php';
+require __DIR__ . '/vulnerabilities.php';
 require __DIR__ . '/security-controls.php';
 require __DIR__ . '/security-coverage.php';
 

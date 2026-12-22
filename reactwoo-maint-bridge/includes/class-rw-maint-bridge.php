@@ -65,6 +65,7 @@ final class RW_Maint_Bridge {
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-vulnerabilities.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-windows.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-health.php';
+		require_once RW_MAINT_DIR . 'includes/class-rw-maint-report.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-update-guard.php';
 		require_once RW_MAINT_DIR . 'includes/class-rw-maint-portal-client.php';
 		require_once RW_MAINT_DIR . 'includes/connect/class-rw-connect-job-store.php';

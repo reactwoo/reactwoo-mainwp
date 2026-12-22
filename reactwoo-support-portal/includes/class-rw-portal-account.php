@@ -1219,6 +1219,8 @@ class RW_Portal_Account {
 			}
 		}
 
+		$report_data = ( 'connected' === $state && $site && class_exists( 'RW_Portal_Reports' ) ) ? RW_Portal_Reports::requested( $site, $user_id ) : null;
+
 		return array(
 			'subscription_id' => $subscription_id,
 			'plan_name'       => $plan_name,
@@ -1251,6 +1253,8 @@ class RW_Portal_Account {
 			'manual_pending'  => $site && class_exists( 'RW_Temporary_Access' ) && RW_Temporary_Access::is_pending( $site ),
 			'replace_connection' => $site && isset( $site->connection_error_code ) && 'existing_connection' === $site->connection_error_code,
 			'maintenance'     => ( 'connected' === $state && $site && class_exists( 'RW_Portal_Maintenance_Status' ) ) ? RW_Portal_Maintenance_Status::view_for_site( $site ) : null,
+			'monthly_reports' => ( $site && class_exists( 'RW_Portal_Reports' ) ) ? RW_Portal_Reports::links( (int) $site->id, (int) $subscription->get_id() ) : array(),
+			'report'          => null !== $report_data ? RW_Portal_Reports::view( $report_data ) : null,
 			'renews_on'       => self::renews_label( $subscription ),
 			'support_offer'   => ( 'connected' === $state && class_exists( 'RW_Support_Offers' ) ) ? RW_Support_Offers::card_for_subscription( $subscription, $user_id, $site ) : null,
 		);

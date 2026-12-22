@@ -23,6 +23,7 @@ final class RW_Portal {
 		RW_Portal_Admin_Menu::register();
 		RW_Portal_Settings::register();
 		RW_Portal_Account::register();
+		RW_Portal_Reports::register();
 		RW_Portal_Customer_Actions::register();
 		RW_Portal_Identity_Sync::register();
 		RW_Portal_Audit_Admin::register();
@@ -89,6 +90,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-subscriptions.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-maint-client.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-maintenance-status.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-reports.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-admin-menu.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-settings.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-account.php';

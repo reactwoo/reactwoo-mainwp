@@ -180,6 +180,30 @@ class RW_Maint_Client {
 		);
 	}
 
+	/**
+	 * Monthly report figures for one site and period (P3-08).
+	 *
+	 * @param object $site Managed site.
+	 * @param int    $from Period start (Unix).
+	 * @param int    $to   Period end (Unix, exclusive).
+	 * @return array|WP_Error
+	 */
+	public static function fetch_site_report( $site, $from, $to ) {
+		if ( ! $site ) {
+			return new WP_Error( 'rw_maint_missing_site', 'Managed site is required.' );
+		}
+
+		return self::post(
+			'report',
+			array(
+				'portal_site_id'  => (int) $site->id,
+				'subscription_id' => (int) $site->subscription_id,
+				'from'            => (int) $from,
+				'to'              => (int) $to,
+			)
+		);
+	}
+
 	public static function test_connection() {
 		$result = self::post( 'test', array() );
 		if ( is_wp_error( $result ) ) {

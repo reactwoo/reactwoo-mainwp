@@ -1,0 +1,100 @@
+{
+  "schema": "maint.report/v1",
+  "site": {
+    "id": 4,
+    "host": "client.example.com"
+  },
+  "period": {
+    "month": "2026-11",
+    "label": "November 2026",
+    "from": "2026-10-31T22:00:00Z",
+    "to": "2026-11-30T22:00:00Z",
+    "timezone": "Africa/Johannesburg"
+  },
+  "generated_at": "2026-12-01T06:10:00Z",
+  "brand": {
+    "name": "ReactWoo",
+    "support_name": "ReactWoo Support"
+  },
+  "history": {
+    "partial": false,
+    "note": ""
+  },
+  "uptime": {
+    "state": "measured",
+    "uptime_pct": 99.95,
+    "coverage_pct": 98.6,
+    "down_minutes": 21,
+    "unknown_minutes": 605,
+    "outages": [
+      {
+        "started_at": "2026-11-14T03:10:00Z",
+        "ended_at": "2026-11-14T03:31:00Z",
+        "minutes": 21
+      }
+    ],
+    "source": "ReactWoo uptime checks (every 5 minutes)",
+    "measured_at": "2026-11-30T22:00:00Z"
+  },
+  "backups": {
+    "state": "measured",
+    "successful": 30,
+    "failed": 0,
+    "last_success_at": "2026-11-30T00:05:00Z",
+    "source": "updraftplus",
+    "measured_at": "2026-11-30T22:00:00Z"
+  },
+  "drill": {
+    "state": "pass",
+    "at": "2026-11-03T04:10:00Z",
+    "source": "restore drills",
+    "measured_at": "2026-11-30T22:00:00Z"
+  },
+  "vulnerabilities": {
+    "state": "measured",
+    "found": [
+      {
+        "title": "plugin contact-form-7 5.3.1: Contact Form 7 <= 5.3.1 - Unrestricted File Upload",
+        "cvss": 8.1,
+        "at": "2026-11-20T08:30:00Z"
+      }
+    ],
+    "resolved": [
+      {
+        "title": "plugin contact-form-7: Contact Form 7 <= 5.3.1 - Unrestricted File Upload",
+        "cvss": 8.1,
+        "at": "2026-11-21T08:30:00Z"
+      }
+    ],
+    "open_now": null,
+    "source": "Wordfence Intelligence",
+    "measured_at": "2026-11-30T22:00:00Z"
+  },
+  "updates": {
+    "state": "not_measured",
+    "note": "Updates applied are not recorded in reports yet."
+  },
+  "performance": {
+    "state": "not_measured",
+    "note": "Speed tests are not part of reports yet."
+  },
+  "tickets": {
+    "state": "measured",
+    "completed": 2,
+    "items": [
+      {
+        "title": "Change the footer phone number",
+        "completed_at": "2026-11-08T09:12:00Z"
+      },
+      {
+        "title": "Website down: client.example.com",
+        "completed_at": "2026-11-14T04:00:00Z"
+      }
+    ],
+    "source": "ReactWoo support tickets",
+    "measured_at": "2026-11-30T22:00:00Z"
+  },
+  "next_steps": [
+    "Nothing needs your attention. We will keep monitoring and maintaining the website."
+  ]
+}

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.39
+Stable tag: 0.5.40
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.40 =
+* Monthly customer report (ReactWoo Connect P3-08, report.v1): built on days 1 to 5 of each month for the month before, from the hub's stored figures (uptime with coverage and outages, backups, the restore test, vulnerabilities found and resolved) plus completed support tickets and next steps. Shown in My Account with a print page that saves as PDF; every figure shows its source and when it was measured, and anything not measured is shown as unknown or not measured. Agency branding is used where it is on. The monthly email (summary and link, no attachment) is off until Pro Reports is retired for customers: set rw_portal_reports_email to 1. Needs bridge 0.9.5 (/report).
 = 0.5.39 =
 * Health in My Account (ReactWoo Connect P3-09): a Monitoring section on each site's dashboard shows our own checks: confirmed uptime, the last offsite backup, the last restore test and known vulnerabilities, each with when it was last checked. Results that are missing or out of date say so and are never shown as OK. The sites list shows uptime per site, and offline sites, failed offsite backups, failed restore tests and known vulnerabilities raise attention flags. Needs bridge 0.9.4 (health.v1); with an older hub the page looks as before.
 = 0.5.38 =

@@ -3185,4 +3185,33 @@
 }
 .rw-maint-monitoring li .rw-maint-site-meta {
 	display: block;
+/* Monthly report (P3-08). */
+.rw-maint-report {
+	display: grid;
+	gap: 12px;
+	margin-bottom: 32px;
+}
+.rw-report-section {
+	border-top: 1px solid var(--rw-maint-line, rgba(0, 0, 0, 0.12));
+	padding: 14px 0;
+}
+.rw-report-value {
+	font-size: 22px;
+	font-weight: 600;
+	margin: 0 0 4px;
+}
+.rw-report-note {
+	padding: 8px 12px;
+	border-radius: 8px;
+	background: rgba(255, 176, 0, 0.12);
+}
+.rw-maint-report-list {
+	margin: 8px 0 0;
+	padding-left: 18px;
+}
+.rw-maint-report-list li + li {
+	margin-top: 6px;
+}
+.rw-maint-report-list .rw-maint-site-meta {
+	margin-left: 8px;
 }

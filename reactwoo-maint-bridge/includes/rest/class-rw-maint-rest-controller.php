@@ -146,6 +146,16 @@ class RW_Maint_Rest_Controller {
 				'permission_callback' => array( __CLASS__, 'authorize_request' ),
 			)
 		);
+
+		register_rest_route(
+			'reactwoo-maint/v1',
+			'/report',
+			array(
+				'methods'             => WP_REST_Server::CREATABLE,
+				'callback'            => array( __CLASS__, 'site_report' ),
+				'permission_callback' => array( __CLASS__, 'authorize_request' ),
+			)
+		);
 	}
 
 	/**
@@ -564,6 +574,30 @@ class RW_Maint_Rest_Controller {
 				RW_Maint_MainWP_Client::component_versions( $portal_site_id )
 			)
 		);
+	}
+
+	/**
+	 * Monthly report figures (P3-08): stored observations for one period.
+	 * Signed like /status.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public static function site_report( WP_REST_Request $request ) {
+		$portal_site_id  = self::extract_portal_site_id( $request );
+		$subscription_id = self::extract_subscription_id( $request );
+		$from            = absint( $request->get_param( 'from' ) );
+		$to              = absint( $request->get_param( 'to' ) );
+		if ( ! $portal_site_id || ! $subscription_id || ! $from || ! $to ) {
+			return new WP_Error( 'rw_maint_missing', 'Portal site ID, subscription ID and the report period are required.', array( 'status' => 400 ) );
+		}
+		$site = RW_Maint_Sites::get_by_portal_site_id( $portal_site_id );
+		if ( ! RW_Maint_Site_Snapshot::site_is_in_scope( $site, $subscription_id ) ) {
+			return new WP_Error( 'rw_maint_not_found', 'Site not found.', array( 'status' => 404 ) );
+		}
+		$report = RW_Maint_Report::for_site( (int) $portal_site_id, $from, $to );
+
+		return is_wp_error( $report ) ? $report : rest_ensure_response( $report );
 	}
 
 	/**

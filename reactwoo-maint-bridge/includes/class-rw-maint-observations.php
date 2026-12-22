@@ -263,6 +263,32 @@ class RW_Maint_Observations {
 	}
 
 	/**
+	 * Latest row of a kind for a site, with its times and source (P3-09).
+	 *
+	 * @param int    $site_id Portal site.
+	 * @param string $kind    Kind.
+	 * @return array{state:string,source:string,observed_at:int,recorded_at:int}|null observed_at is 0 when the source gave no time.
+	 */
+	public static function latest_row( $site_id, $kind ) {
+		global $wpdb;
+		$table = RW_Maint_DB::table( 'observations' );
+		if ( ! RW_Maint_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT state, source, observed_at, recorded_at FROM {$table} WHERE portal_site_id = %d AND kind = %s ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		if ( ! is_array( $row ) ) {
+			return null;
+		}
+
+		return array(
+			'state'       => (string) $row['state'],
+			'source'      => (string) $row['source'],
+			'observed_at' => ! empty( $row['observed_at'] ) ? (int) strtotime( $row['observed_at'] . ' UTC' ) : 0,
+			'recorded_at' => (int) strtotime( $row['recorded_at'] . ' UTC' ),
+		);
+	}
+
+	/**
 	 * @param int    $site_id Portal site.
 	 * @param string $kind    Kind.
 	 * @return int|null Unix time the kind was last recorded for the site.

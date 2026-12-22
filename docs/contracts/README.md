@@ -20,6 +20,7 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `backup-destination.v1` | offsite backup destination | draft | hub → portal → connector (P3-05) |
 | `read-model.v1` | maintenance read model | stable | hub → portal, in the signed site status (P2-07) |
 | `event.v1` | maintenance event | stable | hub → portal → Flow incident (P2-10) |
+| `health.v1` | monitoring health | draft | hub → portal, as `monitoring` in the signed site status (P3-09) |
 
 | `security-finding.v1` | security finding observation | draft | Security Core → maintenance portal → Flow |
 

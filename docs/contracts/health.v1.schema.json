@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/health/v1",
+  "title": "maint.health/v1",
+  "x-status": "draft",
+  "description": "What the hub's own checks know about one site (P3-09), returned as monitoring in the signed site status answer: confirmed uptime (P3-03), the last offsite backup (P3-05), the last restore drill (P3-06) and open vulnerabilities (P3-07). Every part has a time and a stale flag. unknown means no data; a consumer must never present unknown or stale as healthy.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generated_at",
+    "uptime",
+    "backup",
+    "drill",
+    "vulnerabilities"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "maint.health/v1"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "uptime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "checked_at",
+        "down_since",
+        "stale",
+        "unconfirmed",
+        "maintenance"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "up",
+            "down",
+            "unknown",
+            "stale"
+          ],
+          "description": "stale: no check for more than 15 minutes."
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "down_since": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "unconfirmed": {
+          "type": "boolean",
+          "description": "Up, but the last check failed once; it is re-checked in five minutes."
+        },
+        "maintenance": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "reason",
+            "ends_at"
+          ],
+          "properties": {
+            "reason": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "ends_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      }
+    },
+    "backup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "last_at",
+        "source",
+        "stale"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "ok",
+            "failed",
+            "warning",
+            "unknown"
+          ]
+        },
+        "last_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 40
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "No backup for more than two days."
+        }
+      }
+    },
+    "drill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "last_at",
+        "stale"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "pass",
+            "fail",
+            "skipped",
+            "unknown"
+          ]
+        },
+        "last_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "No drill for more than 45 days (they run every 30)."
+        }
+      }
+    },
+    "vulnerabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "open",
+        "high",
+        "checked_at",
+        "stale",
+        "items"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "clear",
+            "found",
+            "unknown"
+          ],
+          "description": "clear only when the last complete check is current and found nothing."
+        },
+        "open": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "high": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "stale": {
+          "type": "boolean",
+          "description": "The last check used feed data that is a fallback, failed or more than 24 hours old."
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "component",
+              "title",
+              "cvss",
+              "rating",
+              "fixed_in",
+              "cve"
+            ],
+            "properties": {
+              "component": {
+                "type": "string",
+                "maxLength": 120
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "cvss": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 10
+              },
+              "rating": {
+                "type": "string",
+                "maxLength": 16
+              },
+              "fixed_in": {
+                "type": "string",
+                "maxLength": 40
+              },
+              "cve": {
+                "type": "string",
+                "maxLength": 24
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

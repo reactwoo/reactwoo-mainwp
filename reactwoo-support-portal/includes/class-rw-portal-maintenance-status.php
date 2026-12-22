@@ -113,6 +113,7 @@ class RW_Portal_Maintenance_Status {
 			'flags'     => self::attention_flags( $payload ),
 			'inventory'      => self::inventory_panel( $payload ),
 			'backup_panel'   => self::backup_panel( $payload ),
+			'monitoring'     => self::monitoring_panel( $payload ),
 		);
 	}
 
@@ -178,6 +179,10 @@ class RW_Portal_Maintenance_Status {
 			$lines[] = $count . ' security ' . ( 1 === $count ? 'issue' : 'issues' );
 		}
 
+		foreach ( self::monitoring_flags( $payload ) as $line ) {
+			$lines[] = $line;
+		}
+
 		$health = isset( $payload['health']['status'] ) ? (string) $payload['health']['status'] : '';
 		if ( in_array( $health, array( 'critical', 'needs_attention' ), true ) ) {
 			$lines[] = 'Site health needs attention';
@@ -204,7 +209,12 @@ class RW_Portal_Maintenance_Status {
 			$backup = self::format_when( $payload['backups']['last']['time'] );
 		}
 
+		$up = self::card_uptime( $payload );
+
 		return array(
+			'uptime_label'      => (string) $up['state_label'],
+			'uptime_checked'    => ! empty( $up['items'] ) ? (string) $up['items'][0] : '',
+			'uptime_state'      => (string) $up['state'],
 			'updates_pending'   => $pending,
 			'updates_label'     => null === $pending ? 'Not checked yet' : $pending . ' pending',
 			'updates_attention' => null !== $pending && $pending > 0,
@@ -574,6 +584,11 @@ class RW_Portal_Maintenance_Status {
 	 * @return array<string,mixed>
 	 */
 	private static function card_uptime( array $payload ) {
+		$ours = self::monitoring( $payload );
+		if ( null !== $ours && isset( $ours['uptime']['state'] ) && 'unknown' !== $ours['uptime']['state'] ) {
+			$row = self::monitoring_uptime_row( $ours );
+			return self::card( 'uptime', 'Uptime', 'Uptime', $row['state'], $row['headline'], $row['detail'], '' !== $row['checked'] ? array( 'Last check ' . $row['checked'] ) : array() );
+		}
 		$uptime = isset( $payload['uptime'] ) && is_array( $payload['uptime'] ) ? $payload['uptime'] : array();
 		if ( empty( $uptime['monitored'] ) ) {
 			return self::card( 'uptime', 'Uptime', 'Uptime', 'unknown', 'Not available yet', 'Uptime monitoring has not been reported yet.' );
@@ -593,6 +608,262 @@ class RW_Portal_Maintenance_Status {
 		}
 
 		return self::card( 'uptime', 'Uptime', 'Uptime', 'unknown', 'Not available yet', 'A monitor exists, but the latest result was not reported.', $items );
+	}
+
+	/* --------------------------------------------------------------------
+	 * Monitoring (P3-09): our own checks, from health.v1
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * The hub's health.v1 block, or null when this hub does not send one.
+	 *
+	 * @param array<string,mixed> $payload Snapshot.
+	 * @return array<string,mixed>|null
+	 */
+	public static function monitoring( array $payload ) {
+		$m = isset( $payload['monitoring'] ) && is_array( $payload['monitoring'] ) ? $payload['monitoring'] : null;
+		if ( null === $m || ! isset( $m['schema'] ) || 'maint.health/v1' !== $m['schema'] ) {
+			return null;
+		}
+		foreach ( array( 'uptime', 'backup', 'drill', 'vulnerabilities' ) as $part ) {
+			if ( ! isset( $m[ $part ] ) || ! is_array( $m[ $part ] ) ) {
+				$m[ $part ] = array( 'state' => 'unknown' );
+			}
+		}
+
+		return $m;
+	}
+
+	/**
+	 * Four rows: uptime, backup, restore test, vulnerabilities. Each has a
+	 * state (good, attention or unknown), a headline, a sentence and when it
+	 * was last checked. Only a recent, positive result is "good".
+	 *
+	 * @param array<string,mixed> $payload Snapshot.
+	 * @return array{known:bool,rows:array<int,array<string,string>>,vulnerabilities:array<int,array<string,string>>,attribution:string}
+	 */
+	public static function monitoring_panel( array $payload ) {
+		$m = self::monitoring( $payload );
+		if ( null === $m ) {
+			return array(
+				'known'           => false,
+				'rows'            => array(),
+				'vulnerabilities' => array(),
+				'attribution'     => '',
+			);
+		}
+		$items = array();
+		foreach ( isset( $m['vulnerabilities']['items'] ) && is_array( $m['vulnerabilities']['items'] ) ? $m['vulnerabilities']['items'] : array() as $v ) {
+			if ( ! is_array( $v ) ) {
+				continue;
+			}
+			$score   = isset( $v['cvss'] ) && is_numeric( $v['cvss'] ) ? number_format( (float) $v['cvss'], 1 ) : '';
+			$rating  = isset( $v['rating'] ) ? (string) $v['rating'] : '';
+			$fixed   = isset( $v['fixed_in'] ) ? (string) $v['fixed_in'] : '';
+			$items[] = array(
+				'component' => isset( $v['component'] ) ? (string) $v['component'] : '',
+				'title'     => isset( $v['title'] ) ? (string) $v['title'] : '',
+				'severity'  => '' !== $score ? trim( 'CVSS ' . $score . ' ' . $rating ) : 'Severity not known yet',
+				'fix'       => '' !== $fixed ? 'Fixed in ' . $fixed : 'No fixed version yet',
+				'cve'       => isset( $v['cve'] ) ? (string) $v['cve'] : '',
+			);
+		}
+
+		return array(
+			'known'           => true,
+			'rows'            => array(
+				self::monitoring_uptime_row( $m ),
+				self::monitoring_backup_row( $m ),
+				self::monitoring_drill_row( $m ),
+				self::monitoring_vuln_row( $m ),
+			),
+			'vulnerabilities' => $items,
+			'attribution'     => 'unknown' !== ( isset( $m['vulnerabilities']['state'] ) ? $m['vulnerabilities']['state'] : 'unknown' ) || ! empty( $items ) ? 'Vulnerability data: Wordfence Intelligence' : '',
+		);
+	}
+
+	/**
+	 * @param array<string,mixed>|null $m health.v1.
+	 * @return array<string,string>
+	 */
+	private static function monitoring_uptime_row( $m ) {
+		$u       = is_array( $m ) && isset( $m['uptime'] ) && is_array( $m['uptime'] ) ? $m['uptime'] : array();
+		$state   = isset( $u['state'] ) ? (string) $u['state'] : 'unknown';
+		$checked = self::format_when( isset( $u['checked_at'] ) ? $u['checked_at'] : null );
+		$row     = array(
+			'id'       => 'uptime',
+			'kicker'   => 'Uptime',
+			'state'    => 'unknown',
+			'headline' => 'Not checked yet',
+			'detail'   => 'Our uptime checks have not reported on this website yet.',
+			'checked'  => $checked,
+		);
+		if ( 'down' === $state ) {
+			$since           = self::format_when( isset( $u['down_since'] ) ? $u['down_since'] : null );
+			$row['state']    = 'attention';
+			$row['headline'] = 'Offline';
+			$row['detail']   = ( '' !== $since ? 'Offline since ' . $since . '.' : 'Offline at the last check.' ) . ' We have been alerted.';
+		} elseif ( 'up' === $state && ! empty( $u['unconfirmed'] ) ) {
+			$row['headline'] = 'Re-checking';
+			$row['detail']   = 'The last check could not reach the website once. It is checked again within five minutes.';
+		} elseif ( 'up' === $state ) {
+			$row['state']    = 'good';
+			$row['headline'] = 'Online';
+			$row['detail']   = 'Online at the last check' . ( '' !== $checked ? ', ' . $checked : '' ) . '. Checked every five minutes.';
+		} elseif ( 'stale' === $state ) {
+			$row['headline'] = 'Out of date';
+			$row['detail']   = 'The last uptime check was ' . ( '' !== $checked ? $checked : 'a while ago' ) . '. Checks run every five minutes, so this result is out of date.';
+		}
+		if ( isset( $u['maintenance'] ) && is_array( $u['maintenance'] ) ) {
+			$ends           = self::format_when( isset( $u['maintenance']['ends_at'] ) ? $u['maintenance']['ends_at'] : null );
+			$reason         = isset( $u['maintenance']['reason'] ) ? trim( (string) $u['maintenance']['reason'] ) : '';
+			$row['detail'] .= ' Maintenance in progress' . ( '' !== $reason ? ' (' . $reason . ')' : '' ) . ( '' !== $ends ? ' until ' . $ends : '' ) . '.';
+		}
+
+		return $row;
+	}
+
+	/**
+	 * @param array<string,mixed> $m health.v1.
+	 * @return array<string,string>
+	 */
+	private static function monitoring_backup_row( array $m ) {
+		$b     = $m['backup'];
+		$state = isset( $b['state'] ) ? (string) $b['state'] : 'unknown';
+		$at    = self::format_when( isset( $b['last_at'] ) ? $b['last_at'] : null );
+		$row   = array(
+			'id'       => 'backup',
+			'kicker'   => 'Offsite backup',
+			'state'    => 'unknown',
+			'headline' => 'No backup recorded',
+			'detail'   => 'No offsite backup has been recorded for this website yet.',
+			'checked'  => $at,
+		);
+		if ( 'failed' === $state ) {
+			$row['state']    = 'attention';
+			$row['headline'] = 'Backup failed';
+			$row['detail']   = 'The last backup' . ( '' !== $at ? ', ' . $at . ',' : '' ) . ' failed. We have been alerted.';
+		} elseif ( 'warning' === $state ) {
+			$row['state']    = 'attention';
+			$row['headline'] = 'Backup needs a look';
+			$row['detail']   = 'The last backup' . ( '' !== $at ? ', ' . $at . ',' : '' ) . ' finished with a warning.';
+		} elseif ( 'ok' === $state && ! empty( $b['stale'] ) ) {
+			$row['state']    = 'attention';
+			$row['headline'] = 'Backup overdue';
+			$row['detail']   = 'The last backup was ' . ( '' !== $at ? $at : 'some time ago' ) . ', more than two days ago.';
+		} elseif ( 'ok' === $state ) {
+			$row['state']    = 'good';
+			$row['headline'] = 'Backed up';
+			$row['detail']   = 'Last backup ' . $at . '.';
+		} elseif ( '' !== $at ) {
+			$row['headline'] = 'Result not reported';
+			$row['detail']   = 'A backup was recorded ' . $at . ', but its result was not reported.';
+		}
+
+		return $row;
+	}
+
+	/**
+	 * @param array<string,mixed> $m health.v1.
+	 * @return array<string,string>
+	 */
+	private static function monitoring_drill_row( array $m ) {
+		$d     = $m['drill'];
+		$state = isset( $d['state'] ) ? (string) $d['state'] : 'unknown';
+		$at    = self::format_when( isset( $d['last_at'] ) ? $d['last_at'] : null );
+		$row   = array(
+			'id'       => 'drill',
+			'kicker'   => 'Restore test',
+			'state'    => 'unknown',
+			'headline' => 'Not tested yet',
+			'detail'   => 'Each month we restore a recent backup to a test server and check it works. The first test has not run yet.',
+			'checked'  => $at,
+		);
+		if ( 'fail' === $state ) {
+			$row['state']    = 'attention';
+			$row['headline'] = 'Restore test failed';
+			$row['detail']   = 'The restore test' . ( '' !== $at ? ' on ' . $at : '' ) . ' did not pass. We are looking into it.';
+		} elseif ( 'pass' === $state && ! empty( $d['stale'] ) ) {
+			$row['headline'] = 'Test overdue';
+			$row['detail']   = 'The last restore test passed on ' . $at . ', but a newer test is overdue.';
+		} elseif ( 'pass' === $state ) {
+			$row['state']    = 'good';
+			$row['headline'] = 'Restore test passed';
+			$row['detail']   = 'On ' . $at . ' a recent backup was restored and checked.';
+		} elseif ( 'skipped' === $state ) {
+			$row['headline'] = 'Test skipped';
+			$row['detail']   = 'The restore test' . ( '' !== $at ? ' on ' . $at : '' ) . ' was skipped: there was no recent backup to test.';
+		}
+
+		return $row;
+	}
+
+	/**
+	 * @param array<string,mixed> $m health.v1.
+	 * @return array<string,string>
+	 */
+	private static function monitoring_vuln_row( array $m ) {
+		$v       = $m['vulnerabilities'];
+		$state   = isset( $v['state'] ) ? (string) $v['state'] : 'unknown';
+		$checked = self::format_when( isset( $v['checked_at'] ) ? $v['checked_at'] : null );
+		$open    = isset( $v['open'] ) && is_numeric( $v['open'] ) ? (int) $v['open'] : 0;
+		$late    = ! empty( $v['stale'] ) ? ' The vulnerability data used was out of date, so there may be more.' : '';
+		$row     = array(
+			'id'       => 'vulnerabilities',
+			'kicker'   => 'Known vulnerabilities',
+			'state'    => 'unknown',
+			'headline' => 'Not checked yet',
+			'detail'   => 'Checks for known vulnerabilities in WordPress, plugins and themes have not completed for this website yet.',
+			'checked'  => $checked,
+		);
+		if ( 'found' === $state && $open > 0 ) {
+			$row['state']    = 'attention';
+			$row['headline'] = $open . ' known ' . ( 1 === $open ? 'vulnerability' : 'vulnerabilities' );
+			$row['detail']   = 'Found at the last check' . ( '' !== $checked ? ', ' . $checked : '' ) . '. Updating the affected items usually fixes this.' . $late;
+		} elseif ( 'clear' === $state ) {
+			$row['state']    = 'good';
+			$row['headline'] = 'None known';
+			$row['detail']   = 'No known vulnerabilities in WordPress, plugins or themes at the last check, ' . $checked . '.';
+		} elseif ( '' !== $checked ) {
+			$row['headline'] = 'Out of date';
+			$row['detail']   = 'The last check, ' . $checked . ', used vulnerability data that was out of date, so it cannot confirm the website is clear.';
+		}
+
+		return $row;
+	}
+
+	/**
+	 * Attention lines from our own checks. Backup lines are added only
+	 * where the existing backup flags have not already said it.
+	 *
+	 * @param array<string,mixed> $payload Snapshot.
+	 * @return array<int,string>
+	 */
+	private static function monitoring_flags( array $payload ) {
+		$m = self::monitoring( $payload );
+		if ( null === $m ) {
+			return array();
+		}
+		$lines = array();
+		if ( 'down' === ( isset( $m['uptime']['state'] ) ? $m['uptime']['state'] : '' ) ) {
+			$lines[] = 'Website offline';
+		}
+		$theirs = isset( $payload['backups']['last']['status'] ) ? (string) $payload['backups']['last']['status'] : '';
+		$bstate = isset( $m['backup']['state'] ) ? (string) $m['backup']['state'] : '';
+		if ( 'failed' === $bstate && 'failed' !== $theirs ) {
+			$lines[] = 'Offsite backup failed';
+		} elseif ( 'ok' === $bstate && ! empty( $m['backup']['stale'] ) ) {
+			$lines[] = 'Backup overdue';
+		}
+		if ( 'fail' === ( isset( $m['drill']['state'] ) ? $m['drill']['state'] : '' ) ) {
+			$lines[] = 'Restore test failed';
+		}
+		$open = isset( $m['vulnerabilities']['open'] ) && is_numeric( $m['vulnerabilities']['open'] ) ? (int) $m['vulnerabilities']['open'] : 0;
+		if ( 'found' === ( isset( $m['vulnerabilities']['state'] ) ? $m['vulnerabilities']['state'] : '' ) && $open > 0 ) {
+			$lines[] = $open . ' known ' . ( 1 === $open ? 'vulnerability' : 'vulnerabilities' );
+		}
+
+		return $lines;
 	}
 
 	/**

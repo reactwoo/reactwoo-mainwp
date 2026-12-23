@@ -49,6 +49,9 @@ class RW_Connector {
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-updater.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-security-scan.php';
 		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-snapshot.php';
+		// Loaded always so the site profile can say whether the native policy
+		// check is available; the route itself is registered only on opt-in.
+		require_once RW_CONNECTOR_DIR . 'includes/class-rw-connector-native-assessment-route.php';
 	}
 
 	public static function register_routes() {

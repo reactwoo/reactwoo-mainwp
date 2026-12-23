@@ -98,6 +98,51 @@ rw_test( 'authorized native response echoes correlation ID with fixed checks and
 	str_repeat( 'a', 32 ) === ( $nr_data['request_id'] ?? null ) &&
 	3 === count( $nr_data['checks'] ?? array() ) && ! isset( $nr_data['inventory'] ) && ! isset( $nr_data['portal_site_id'] ) );
 rw_test( 'native policy response is private and not cacheable', $nr_response instanceof WP_REST_Response && 'no-store, private' === ( $nr_response->get_headers()['Cache-Control'] ?? null ) );
+// Response signing over the exact emitted bytes (agreed with the API owner).
+$nr_bytes = (string) wp_json_encode( $nr_data, JSON_UNESCAPED_SLASHES );
+$nr_sig   = $nr_response instanceof WP_REST_Response ? ( $nr_response->get_headers()['X-RW-Response-Signature'] ?? '' ) : '';
+rw_test( 'native response carries an HMAC over "reactwoo-native-policy-response/v1\\n{request_id}\\n200\\n{sha256(bytes)}"',
+	1 === preg_match( '/^[a-f0-9]{64}$/', $nr_sig ) &&
+	hash_hmac( 'sha256', "reactwoo-native-policy-response/v1\n" . str_repeat( 'a', 32 ) . "\n200\n" . hash( 'sha256', $nr_bytes ), 'fixture-native-signing' ) === $nr_sig );
+rw_test( 'the portal verifier accepts the connector signature for the exact bytes (shared fixture)',
+	! class_exists( 'RW_Security_Assessment_Policy' ) || '' === RW_Security_Assessment_Policy::verify_response_signature( $nr_sig, 'fixture-native-signing', str_repeat( 'a', 32 ), 200, $nr_bytes ) );
+ob_start();
+$nr_other  = RW_Connector_Native_Assessment_Route::serve( false, $nr_response, new WP_REST_Request( '', array(), 'GET', '/reactwoo-connector/v2/status' ), null );
+$nr_served = RW_Connector_Native_Assessment_Route::serve( false, $nr_response, $nr_execute, null );
+$nr_again  = RW_Connector_Native_Assessment_Route::serve( false, $nr_response, $nr_execute, null );
+$nr_out    = ob_get_clean();
+rw_test( 'the route serves exactly the signed bytes once, and only for itself', false === $nr_other && true === $nr_served && false === $nr_again && $nr_bytes === $nr_out );
+$GLOBALS['rw_options']['rw_connector_site_secret_previous'] = 'fixture-previous-key';
+$GLOBALS['rw_options']['rw_connector_site_secret_previous_until'] = time() + 600;
+$nr_prev_ts    = (string) time();
+$nr_prev_req   = new WP_REST_Request(
+	$nr_body,
+	array(
+		'x-rw-site-id'   => '42',
+		'x-rw-timestamp' => $nr_prev_ts,
+		'x-rw-nonce'     => 'nr-prev',
+		'x-rw-signature' => hash_hmac( 'sha256', 'POST|' . $nr_route . '|' . $nr_prev_ts . '|nr-prev|' . hash( 'sha256', $nr_body ), 'fixture-previous-key' ),
+	),
+	'POST',
+	$nr_route
+);
+$nr_prev_ok    = RW_Connector_Native_Assessment_Route::authorize( $nr_prev_req );
+$nr_prev_resp  = true === $nr_prev_ok ? RW_Connector_Native_Assessment_Route::handle( $nr_prev_req ) : null;
+$nr_prev_bytes = $nr_prev_resp instanceof WP_REST_Response ? (string) wp_json_encode( $nr_prev_resp->get_data(), JSON_UNESCAPED_SLASHES ) : '';
+rw_test( 'during a key rotation the answer is signed with the key that verified the request',
+	true === $nr_prev_ok && ( $nr_prev_resp instanceof WP_REST_Response && RW_Connector_Native_Assessment_Route::sign( 'fixture-previous-key', str_repeat( 'a', 32 ), 200, $nr_prev_bytes ) === $nr_prev_resp->get_headers()['X-RW-Response-Signature'] ) );
+unset( $GLOBALS['rw_options']['rw_connector_site_secret_previous'], $GLOBALS['rw_options']['rw_connector_site_secret_previous_until'] );
+ob_start();
+RW_Connector_Native_Assessment_Route::serve( false, $nr_prev_resp, $nr_prev_req, null );
+ob_end_clean();
+rw_test( 'clock: a portal up to 5 s ahead is accepted on this route; 6 s is not',
+	true === RW_Connector_Native_Assessment_Route::authorize( $nr_request( 'nr-ahead-5', $nr_body, '42', time() + 4 ) ) &&
+	is_wp_error( RW_Connector_Native_Assessment_Route::authorize( $nr_request( 'nr-ahead-6', $nr_body, '42', time() + 6 ) ) ) );
+if ( class_exists( 'RW_Connector_Profile' ) ) {
+	$nr_caps = array_column( RW_Connector_Profile::capabilities(), null, 'id' );
+	rw_test( 'the site profile advertises the native check: enabled, its revision and signature scheme',
+		isset( $nr_caps['security.native_policy'] ) && 'enabled' === $nr_caps['security.native_policy']['state'] && 'native-policy.v1.1' === $nr_caps['security.native_policy']['revision'] && 'connector_hmac_v1' === $nr_caps['security.native_policy']['response_signature'] );
+}
 rw_contract_sample( 'security-native-policy-request.v1', 'canonical-request', json_decode( $nr_body, true ) );
 rw_contract_sample( 'security-native-policy-result.v1', 'signed-route', $nr_data );
 $GLOBALS['rw_native_fixture_multisite'] = true;

@@ -1809,6 +1809,11 @@ class RW_Portal_Account {
 			case 'update_reporting':
 				RW_Portal_Customer_Actions::handle_update_reporting( $user_id );
 				break;
+			case 'security_checks_save':
+			case 'security_checks_run':
+				$rw_sc = 'security_checks_run' === $action ? RW_Security_Checks_Panel::handle_run( $user_id ) : RW_Security_Checks_Panel::handle_save( $user_id );
+				self::add_notice( $rw_sc['message'], $rw_sc['type'] );
+				break;
 			case 'request_manual_setup':
 				self::handle_manual_setup( $user_id );
 				break;

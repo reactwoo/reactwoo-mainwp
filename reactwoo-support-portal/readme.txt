@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.46
+Stable tag: 0.5.47
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.47 =
+* My Account → Maintenance: "Security checks" panel. Shows the last check in plain language, lets the customer opt in and choose how often (capped by the plan), offers "Run check now" on Standard and Business, and explains why checks are not running. It says plainly that this is a configuration check, not a malware scan. Customer wording names no hub, vendor or brand. Hidden while rw_security_assessments_enabled is off.
 
 = 0.5.46 =
 * Security assessments: durable outbox that submits validated native results to Security Core (security.assessment-submission/v1), signed with a dedicated portal-API credential. Off by default (rw_security_submissions_enabled) and inert until RW_SECURITY_CORE_KEY and RW_SECURITY_INSTALLATION_ID are set in wp-config and an HTTPS Security Core URL is configured.

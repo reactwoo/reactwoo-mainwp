@@ -22,8 +22,10 @@ final class RW_Security_Assessment_Policy {
 	const RESULT_SCHEMA  = 'security.native-policy-result/v1';
 	const SOURCE         = 'wp_native_metadata';
 	const REVISIONS      = array( 'native-policy.v1.1' );
-	const SKEW           = 5;    // Seconds a connector clock may run ahead.
-	const MAX_AGE        = 120;  // An answer observed this long after the request is stale.
+	const SKEW           = 5;    // Seconds of clock skew allowed either way (agreed with the API owner).
+	const MAX_COLLECTION = 60;   // A request-to-answer interval longer than this is refused.
+	const SIGNATURE_HEADER = 'x-rw-response-signature';
+	const SIGNATURE_DOMAIN = 'reactwoo-native-policy-response/v1';
 	const JITTER         = 21600;
 
 	/** Cadence => seconds. */
@@ -256,10 +258,10 @@ final class RW_Security_Assessment_Policy {
 	 * @param mixed  $data         Decoded JSON.
 	 * @param string $request_id   The id this run sent.
 	 * @param int    $requested_at When the request was signed.
-	 * @param int    $now          Time.
+	 * @param int    $received_at  When the answer arrived.
 	 * @return array{ok:bool,reason:string,result:array<string,mixed>|null}
 	 */
-	public static function validate_result( $data, $request_id, $requested_at, $now ) {
+	public static function validate_result( $data, $request_id, $requested_at, $received_at ) {
 		$bad = static function ( $reason ) {
 			return array( 'ok' => false, 'reason' => $reason, 'result' => null );
 		};
@@ -279,8 +281,13 @@ final class RW_Security_Assessment_Policy {
 		if ( ! is_string( $data['observed_at'] ) || 1 !== preg_match( '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $data['observed_at'] ) ) {
 			return $bad( 'observed_at' );
 		}
+		// Agreed clock policy: collection within 60 s, and observed_at within
+		// the actual request/answer interval, allowing 5 s of skew.
 		$observed = strtotime( $data['observed_at'] );
-		if ( false === $observed || $observed < (int) $requested_at - self::SKEW || $observed > (int) $requested_at + self::MAX_AGE || $observed > (int) $now + self::SKEW ) {
+		if ( (int) $received_at < (int) $requested_at || (int) $received_at - (int) $requested_at > self::MAX_COLLECTION ) {
+			return $bad( 'stale' );
+		}
+		if ( false === $observed || $observed < (int) $requested_at - self::SKEW || $observed > (int) $received_at + self::SKEW ) {
 			return $bad( 'stale' );
 		}
 		if ( ! in_array( $data['scope'], array( 'single_installation', 'multisite_unverified' ), true ) ) {
@@ -336,5 +343,48 @@ final class RW_Security_Assessment_Policy {
 				'checks'          => array_values( $checks ),
 			),
 		);
+	}
+
+	/**
+	 * The response signing input agreed with the API owner: domain-separated,
+	 * versioned, binding the request id, HTTP status and the SHA-256 of the
+	 * exact response body bytes.
+	 *
+	 * @param string $request_id Request id.
+	 * @param int    $status     HTTP status.
+	 * @param string $body       Exact response body bytes.
+	 * @return string
+	 */
+	public static function response_signing_input( $request_id, $status, $body ) {
+		return self::SIGNATURE_DOMAIN . "\n" . (string) $request_id . "\n" . (int) $status . "\n" . hash( 'sha256', (string) $body );
+	}
+
+	/**
+	 * Verify the connector's response signature over the exact bytes received,
+	 * before anything is parsed. Missing, duplicated or malformed headers fail.
+	 *
+	 * @param mixed  $header     The header value(s) as received.
+	 * @param string $secret     Connection key.
+	 * @param string $request_id Request id this run sent.
+	 * @param int    $status     HTTP status received.
+	 * @param string $body       Exact body bytes received.
+	 * @return string '' when valid, else a fixed reason.
+	 */
+	public static function verify_response_signature( $header, $secret, $request_id, $status, $body ) {
+		if ( is_array( $header ) ) {
+			return count( $header ) > 1 ? 'signature_duplicate' : self::verify_response_signature( reset( $header ), $secret, $request_id, $status, $body );
+		}
+		if ( ! is_string( $header ) || '' === $header ) {
+			return 'signature_missing';
+		}
+		if ( 1 !== preg_match( '/^[a-f0-9]{64}$/', $header ) ) {
+			return 'signature_malformed';
+		}
+		if ( '' === (string) $secret ) {
+			return 'signature_no_key';
+		}
+		$want = hash_hmac( 'sha256', self::response_signing_input( $request_id, $status, $body ), (string) $secret );
+
+		return hash_equals( $want, $header ) ? '' : 'signature_mismatch';
 	}
 }

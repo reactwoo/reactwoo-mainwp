@@ -78,8 +78,8 @@ rw_test(
 	&& 'scope' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_connector_signature_invalid', 'x', array( 'status' => 401 ) ) ) && 'request' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_native_assessment_request', 'x', array( 'status' => 400 ) ) )
 	&& 'missing' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rest_no_route', 'x', array( 'status' => 404 ) ) )
 );
-$sa_v  = static function ( $data, $req = null, $at = null ) use ( $sa_req, $sa_now ) {
-	return RW_Security_Assessment_Policy::validate_result( $data, null === $req ? $sa_req : $req, null === $at ? $sa_now : $at, $sa_now + 3 );
+$sa_v  = static function ( $data, $req = null, $at = null, $recv = null ) use ( $sa_req, $sa_now ) {
+	return RW_Security_Assessment_Policy::validate_result( $data, null === $req ? $sa_req : $req, null === $at ? $sa_now : $at, null === $recv ? $sa_now + 3 : $recv );
 };
 $sa_ok1 = $sa_v( $sa_ok( $sa_req, $sa_now + 1 ) );
 // Contract sample to add once #73's security-native-policy-result.v1 schema is on main.
@@ -87,7 +87,9 @@ rw_test( 'SA a correct answer validates and is normalised (controls sorted, only
 $sa_bad = array(
 	'request_id'   => $sa_v( $sa_ok( str_repeat( 'b', 32 ), $sa_now ) ),
 	'stale'        => $sa_v( $sa_ok( $sa_req, $sa_now - 60 ) ),
-	'stale_future' => $sa_v( $sa_ok( $sa_req, $sa_now + 60 ) ),
+	'stale_future' => $sa_v( $sa_ok( $sa_req, $sa_now + 9 ) ),
+	'stale_slow'   => $sa_v( $sa_ok( $sa_req, $sa_now + 1 ), null, null, $sa_now + 61 ),
+	'stale_before' => $sa_v( $sa_ok( $sa_req, $sa_now + 1 ), null, null, $sa_now - 1 ),
 	'shape'        => $sa_v( array_merge( $sa_ok( $sa_req, $sa_now ), array( 'inventory' => array() ) ) ),
 	'revision'     => $sa_v( array_merge( $sa_ok( $sa_req, $sa_now ), array( 'source_revision' => 'native-policy.v2' ) ) ),
 );
@@ -105,17 +107,32 @@ $sa_sev['checks'][1]['severity'] = 'critical';
 $sa_bad['evidence_severity']   = $sa_v( $sa_sev );
 $sa_all = true;
 foreach ( $sa_bad as $sa_k => $sa_res ) {
-	$sa_want = preg_replace( '/_(future|manual|severity)$/', '', $sa_k );
+	$sa_want = preg_replace( '/_(future|slow|before|manual|severity)$/', '', $sa_k );
 	$sa_all  = $sa_all && false === $sa_res['ok'] && $sa_want === $sa_res['reason'] && null === $sa_res['result'];
 }
 rw_test( 'SA answers are refused for a wrong request id, staleness, extra fields, unknown revision, duplicate controls or inconsistent evidence', $sa_all );
 rw_test( 'SA a severity can never be raised by the connector (fail is low; nothing is critical)', 'evidence' === $sa_bad['evidence_severity']['reason'] );
+rw_test( 'SA agreed clock window: observed within request..answer +/- 5 s, collection at most 60 s', true === $sa_v( $sa_ok( $sa_req, $sa_now + 8 ) )['ok'] && true === $sa_v( $sa_ok( $sa_req, $sa_now - 5 ) )['ok'] && false === $sa_v( $sa_ok( $sa_req, $sa_now - 6 ) )['ok'] && true === $sa_v( $sa_ok( $sa_req, $sa_now + 30 ), null, null, $sa_now + 60 )['ok'] );
+
+// Response signature (agreed fixture: domain-separated, versioned).
+$sa_body  = '{"schema":"security.native-policy-result/v1"}';
+$sa_input = RW_Security_Assessment_Policy::response_signing_input( $sa_req, 200, $sa_body );
+$sa_sig   = hash_hmac( 'sha256', $sa_input, 'site-secret' );
+rw_test( 'SA the response signing input is "reactwoo-native-policy-response/v1\\n{request_id}\\n{status}\\n{sha256(body)}"', "reactwoo-native-policy-response/v1\n" . $sa_req . "\n200\n" . hash( 'sha256', $sa_body ) === $sa_input );
+rw_test(
+	'SA the signature is checked over the exact bytes: missing, duplicate, malformed, wrong key, other status or changed bytes all fail',
+	'' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'site-secret', $sa_req, 200, $sa_body ) && '' === RW_Security_Assessment_Policy::verify_response_signature( array( $sa_sig ), 'site-secret', $sa_req, 200, $sa_body )
+	&& 'signature_missing' === RW_Security_Assessment_Policy::verify_response_signature( null, 'site-secret', $sa_req, 200, $sa_body ) && 'signature_duplicate' === RW_Security_Assessment_Policy::verify_response_signature( array( $sa_sig, $sa_sig ), 'site-secret', $sa_req, 200, $sa_body )
+	&& 'signature_malformed' === RW_Security_Assessment_Policy::verify_response_signature( strtoupper( $sa_sig ), 'site-secret', $sa_req, 200, $sa_body ) && 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'other-secret', $sa_req, 200, $sa_body )
+	&& 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'site-secret', $sa_req, 201, $sa_body ) && 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'site-secret', $sa_req, 200, $sa_body . ' ' )
+	&& 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'site-secret', str_repeat( 'b', 32 ), 200, $sa_body )
+);
 
 // ----- Runner (SQLite) -------------------------------------------------------
 $sa_file = sys_get_temp_dir() . '/rw-sa-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
 $sa_db   = new RW_SQLite_Wpdb( $sa_file );
 $sa_db->pdo->exec( "CREATE TABLE rw_security_sites ( managed_site_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, consent_user_id INTEGER, consent_at DATETIME, cadence VARCHAR(16) NOT NULL DEFAULT 'off', next_due_at DATETIME, connector_state VARCHAR(16) NOT NULL DEFAULT 'unknown', last_run_id INTEGER, last_success_at DATETIME, consecutive_failures INTEGER NOT NULL DEFAULT 0, paused_reason VARCHAR(190) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
-$sa_db->pdo->exec( "CREATE TABLE rw_security_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_uid CHAR(32) NOT NULL UNIQUE, managed_site_id INTEGER NOT NULL, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL, kind VARCHAR(32) NOT NULL, run_trigger VARCHAR(16) NOT NULL, slot VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued', attempt INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token CHAR(32), lease_until DATETIME, request_id CHAR(32), started_at DATETIME, finished_at DATETIME, observed_at DATETIME, result TEXT, error_code VARCHAR(64) NOT NULL DEFAULT '', submission_state VARCHAR(16) NOT NULL DEFAULT 'none', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE (managed_site_id, kind, slot) )" );
+$sa_db->pdo->exec( "CREATE TABLE rw_security_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_uid CHAR(32) NOT NULL UNIQUE, managed_site_id INTEGER NOT NULL, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL, kind VARCHAR(32) NOT NULL, run_trigger VARCHAR(16) NOT NULL, slot VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued', attempt INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token CHAR(32), lease_until DATETIME, request_id CHAR(32), started_at DATETIME, finished_at DATETIME, observed_at DATETIME, result TEXT, response_sha256 CHAR(64), error_code VARCHAR(64) NOT NULL DEFAULT '', submission_state VARCHAR(16) NOT NULL DEFAULT 'none', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE (managed_site_id, kind, slot) )" );
 $sa_saved_wpdb    = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
 $sa_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
 $sa_saved_options = isset( $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'] : array();
@@ -131,18 +148,27 @@ $GLOBALS['rw_filters']['rw_security_assessment_entitlement'] = static function (
 	return $sa_ent( $sa_plan[ (int) $site->id ] );
 };
 $sa_calls = array();
-$sa_reply = 'ok'; // ok, a WP_Error, or 'wrong_id'.
+$sa_reply = 'ok'; // ok, a WP_Error, 'wrong_id', 'unsigned' or 'tampered'.
 $GLOBALS['rw_filters']['rw_security_assessment_transport'] = static function () use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock ) {
 	return static function ( $url, $body, $site_id, $secret ) use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock ) {
 		$sa_calls[] = array( 'url' => $url, 'body' => $body, 'site' => $site_id, 'secret' => $secret );
 		if ( $sa_reply instanceof WP_Error ) {
 			return $sa_reply;
 		}
-		$req = json_decode( $body, true );
-		return $sa_ok( 'wrong_id' === $sa_reply ? str_repeat( 'f', 32 ) : $req['request_id'], $sa_clock + 1 );
+		$req  = json_decode( $body, true );
+		$raw  = (string) json_encode( $sa_ok( 'wrong_id' === $sa_reply ? str_repeat( 'f', 32 ) : $req['request_id'], $sa_clock + 1 ), JSON_UNESCAPED_SLASHES );
+		$sign = hash_hmac( 'sha256', RW_Security_Assessment_Policy::response_signing_input( $req['request_id'], 200, $raw ), $secret );
+		return array(
+			'status'    => 200,
+			'body'      => 'tampered' === $sa_reply ? str_replace( '"pass"', '"fail"', $raw ) : $raw,
+			'signature' => 'unsigned' === $sa_reply ? null : $sign,
+		);
 	};
 };
 $sa_clock = $sa_now;
+$GLOBALS['rw_filters']['rw_security_assessment_now'] = static function () use ( &$sa_clock ) {
+	return $sa_clock + 2;
+};
 $sa_q     = static function ( $sql ) use ( $sa_db ) {
 	return $sa_db->get_var( $sql );
 };
@@ -174,7 +200,7 @@ $sa_t = RW_Security_Assessments::tick( $sa_now );
 $sa_r = $sa_run_status();
 $sa_s = RW_Security_Assessments::settings( 13 );
 rw_test( 'SA a due site is queued and run once: canonical signed body, the site\'s key, a fresh request id', array( 'queued' => 1, 'ran' => 1 ) === $sa_t && 1 === count( $sa_calls ) && 'https://a.example.com' === $sa_calls[0]['url'] && 'site-secret' === $sa_calls[0]['secret'] && RW_Security_Assessment_Policy::request_body( 13, $sa_r[0]['request_id'] ) === $sa_calls[0]['body'] && 1 === preg_match( '/^[a-f0-9]{32}$/', $sa_r[0]['request_id'] ) );
-rw_test( 'SA success stores the validated result, resets failures and sets the next due time', 'succeeded' === $sa_r[0]['status'] && 'available' === $sa_s['connector_state'] && gmdate( 'Y-m-d H:i:s', RW_Security_Assessment_Policy::next_due( 13, $sa_now, 'weekly' ) ) === $sa_s['next_due_at'] && 0 === (int) $sa_s['consecutive_failures'] );
+rw_test( 'SA success stores the validated result and the digest of the signed bytes, resets failures and sets the next due time', 'succeeded' === $sa_r[0]['status'] && 1 === preg_match( '/^[a-f0-9]{64}$/', (string) $sa_q( 'SELECT response_sha256 FROM rw_security_runs' ) ) && 'available' === $sa_s['connector_state'] && gmdate( 'Y-m-d H:i:s', RW_Security_Assessment_Policy::next_due( 13, $sa_now, 'weekly' ) ) === $sa_s['next_due_at'] && 0 === (int) $sa_s['consecutive_failures'] );
 $sa_h  = RW_Security_Assessments::history( 13, 5 );
 $sa_he = RW_Security_Assessments::history( 13, 5, true );
 rw_test( 'SA history gives a plain summary; evidence only when asked', 1 === count( $sa_h ) && array( 'pass' => 1, 'fail' => 1, 'not_assessed' => 1 ) === $sa_h[0]['summary'] && ! isset( $sa_h[0]['checks'] ) && 3 === count( $sa_he[0]['checks'] ) && 'single_installation' === $sa_he[0]['scope'] && 'schedule' === $sa_h[0]['trigger'] );
@@ -227,6 +253,15 @@ $sa_reset();
 RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
 $sa_reply = 'wrong_id';
 RW_Security_Assessments::tick( $sa_now );
+$sa_reply = 'unsigned';
+$sa_db->pdo->exec( "UPDATE rw_security_sites SET next_due_at = '" . gmdate( 'Y-m-d H:i:s', $sa_now ) . "'" );
+RW_Security_Assessments::request_run( 13, $sa_op, $sa_now );
+RW_Security_Assessments::tick( $sa_now );
+$sa_reply = 'tampered';
+RW_Security_Assessments::request_run( 13, $sa_op, $sa_now );
+RW_Security_Assessments::tick( $sa_now );
+$sa_rr = $sa_run_status();
+rw_test( 'SA an unsigned answer, or one changed after signing, fails before it is read', 'invalid_response:signature_missing' === $sa_rr[1]['error_code'] && 'invalid_response:signature_mismatch' === $sa_rr[2]['error_code'] && 0 === (int) $sa_q( 'SELECT COUNT(*) FROM rw_security_runs WHERE result IS NOT NULL' ) );
 rw_test( 'SA an answer for another request id fails the run and stores nothing', 'failed' === $sa_run_status()[0]['status'] && 'invalid_response:request_id' === $sa_run_status()[0]['error_code'] && null === $sa_q( 'SELECT result FROM rw_security_runs' ) && 'security_check_invalid_response' === RW_Audit::$events[ count( RW_Audit::$events ) - 1 ]['event'] );
 
 // Ownership changes between queueing and running.

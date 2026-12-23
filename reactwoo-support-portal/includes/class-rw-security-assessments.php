@@ -301,7 +301,7 @@ final class RW_Security_Assessments {
 			return self::finish( $run, 'blocked', 'no_connection_key', $now );
 		}
 		$request_id = bin2hex( random_bytes( 16 ) );
-		$requested  = (int) $now;
+		$requested  = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
 		self::update_run(
 			$run,
 			array(
@@ -313,7 +313,7 @@ final class RW_Security_Assessments {
 		$run['attempt'] = (int) $run['attempt'] + 1;
 		$send           = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
 		$result         = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
-		$after          = (int) apply_filters( 'rw_security_assessment_now', $now );
+		$received       = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
 
 		if ( is_wp_error( $result ) ) {
 			$class = RW_Security_Assessment_Policy::classify( $result );
@@ -332,18 +332,32 @@ final class RW_Security_Assessments {
 			return self::finish( $run, 'failed', $class . ':' . sanitize_key( $result->get_error_code() ), $now );
 		}
 
-		$v = RW_Security_Assessment_Policy::validate_result( $result, $request_id, $requested, $after );
+		// Agreed with the API owner: verify the signature over the exact bytes
+		// received, before parsing anything.
+		$body   = is_array( $result ) && isset( $result['body'] ) && is_string( $result['body'] ) ? $result['body'] : '';
+		$status = is_array( $result ) && isset( $result['status'] ) ? (int) $result['status'] : 0;
+		$sig    = RW_Security_Assessment_Policy::verify_response_signature( is_array( $result ) && array_key_exists( 'signature', $result ) ? $result['signature'] : null, $secret, $request_id, $status, $body );
+		if ( '' !== $sig ) {
+			RW_Audit::log( 'security_check_invalid_response', array( 'managed_site_id' => (int) $site->id, 'message' => 'reason=' . $sig ) );
+			return self::finish( $run, 'failed', 'invalid_response:' . $sig, $now );
+		}
+		$data = json_decode( $body, true, 8 );
+		$v    = RW_Security_Assessment_Policy::validate_result( $data, $request_id, $requested, $received );
 		if ( ! $v['ok'] ) {
 			RW_Audit::log( 'security_check_invalid_response', array( 'managed_site_id' => (int) $site->id, 'message' => 'reason=' . $v['reason'] ) );
 			return self::finish( $run, 'failed', 'invalid_response:' . $v['reason'], $now );
 		}
+		self::update_run( $run, array( 'response_sha256' => hash( 'sha256', $body ) ) );
 
 		return self::finish( $run, 'succeeded', '', $now, $v['result'] );
 	}
 
 	/**
-	 * Default transport: the signed connector call, over each REST root the
-	 * site may use (as RW_WordPress_Client::connector_command does).
+	 * Default transport: the signed connector call over each REST root the
+	 * site may use. Returns the raw answer, not parsed, so the response
+	 * signature can be checked over the exact bytes:
+	 * array{status:int, body:string, signature:string|array|null}.
+	 * Request signing is the existing connector scheme, unchanged.
 	 *
 	 * @param string $site_url Site.
 	 * @param string $body     Canonical request body.
@@ -352,16 +366,70 @@ final class RW_Security_Assessments {
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function transport( $site_url, $body, $site_id, $secret ) {
-		$last = new WP_Error( 'rw_connector_unreachable', 'The website could not be reached.', array( 'status' => 502 ) );
+		$last  = new WP_Error( 'rw_connector_unreachable', 'The website could not be reached.', array( 'status' => 502 ) );
+		$route = RW_Security_Assessment_Policy::ROUTE;
 		foreach ( RW_WordPress_Client::connector_rest_roots( $site_url ) as $root ) {
-			$result = RW_WordPress_Client::signed_connector_request( $root, RW_Security_Assessment_Policy::ROUTE, 'POST', $body, $site_id, $secret, self::TIMEOUT );
-			if ( ! is_wp_error( $result ) ) {
-				return $result;
+			$url = RW_WordPress_Client::api_url( $root, ltrim( $route, '/' ) );
+			if ( is_wp_error( $url ) ) {
+				$last = $url;
+				continue;
 			}
-			$last = $result;
-			if ( 'rw_wp_request_failed' !== $result->get_error_code() ) {
-				return $result;
+			$ts       = (string) time();
+			$nonce    = bin2hex( random_bytes( 16 ) );
+			$sig      = hash_hmac( 'sha256', 'POST|' . $route . '|' . $ts . '|' . $nonce . '|' . hash( 'sha256', $body ), (string) $secret );
+			$response = wp_remote_request(
+				$url,
+				array(
+					'method'      => 'POST',
+					'timeout'     => self::TIMEOUT,
+					'redirection' => 0,
+					'sslverify'   => true,
+					'headers'     => array(
+						'Accept'         => 'application/json',
+						'Content-Type'   => 'application/json',
+						'X-RW-Site-ID'   => (string) (int) $site_id,
+						'X-RW-Timestamp' => $ts,
+						'X-RW-Nonce'     => $nonce,
+						'X-RW-Signature' => $sig,
+					),
+					'body'        => $body,
+				)
+			);
+			if ( is_wp_error( $response ) ) {
+				$last = new WP_Error( 'rw_wp_request_failed', 'The website could not be reached.', array( 'status' => 502 ) );
+				continue;
 			}
+			$code = (int) wp_remote_retrieve_response_code( $response );
+			$raw  = (string) wp_remote_retrieve_body( $response );
+			if ( $code >= 300 && $code < 400 ) {
+				return new WP_Error( 'rw_wp_redirect_blocked', 'The website redirected an authenticated request.', array( 'status' => 502 ) );
+			}
+			if ( $code < 200 || $code >= 300 ) {
+				$data = json_decode( $raw, true );
+				$err  = is_array( $data ) && ! empty( $data['code'] ) ? sanitize_key( (string) $data['code'] ) : 'rw_connector_rejected';
+				if ( 404 === $code ) {
+					$last = new WP_Error( $err, 'Not found.', array( 'status' => 404 ) );
+					continue;
+				}
+				return new WP_Error( $err, 'The website refused the check.', array( 'status' => $code ) );
+			}
+			$headers = wp_remote_retrieve_headers( $response );
+			$value   = null;
+			if ( is_object( $headers ) && method_exists( $headers, 'offsetGet' ) ) {
+				$value = $headers->offsetGet( RW_Security_Assessment_Policy::SIGNATURE_HEADER );
+			} elseif ( is_array( $headers ) ) {
+				foreach ( $headers as $name => $v ) {
+					if ( RW_Security_Assessment_Policy::SIGNATURE_HEADER === strtolower( (string) $name ) ) {
+						$value = $v;
+					}
+				}
+			}
+
+			return array(
+				'status'    => $code,
+				'body'      => $raw,
+				'signature' => $value,
+			);
 		}
 
 		return $last;

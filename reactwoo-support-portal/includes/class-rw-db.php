@@ -195,6 +195,7 @@ class RW_DB {
 			finished_at DATETIME DEFAULT NULL,
 			observed_at DATETIME DEFAULT NULL,
 			result TEXT DEFAULT NULL,
+			response_sha256 CHAR(64) DEFAULT NULL,
 			error_code VARCHAR(64) NOT NULL DEFAULT '',
 			submission_state VARCHAR(16) NOT NULL DEFAULT 'none',
 			created_at DATETIME NOT NULL,

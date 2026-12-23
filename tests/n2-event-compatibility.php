@@ -29,7 +29,7 @@ rw_test( 'N2 a well-formed event of an unknown type is refused as unsupported, n
 $n2_file = sys_get_temp_dir() . '/rw-n2-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
 $n2_db   = new RW_SQLite_Wpdb( $n2_file );
 $n2_t    = RW_Maint_DB::table( 'event_outbox' );
-$n2_db->pdo->exec( "CREATE TABLE {$n2_t} ( id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key VARCHAR(64) NOT NULL UNIQUE, event_type VARCHAR(32) NOT NULL, portal_site_id INTEGER NOT NULL, payload TEXT NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token VARCHAR(32) DEFAULT NULL, lease_until DATETIME DEFAULT NULL, last_error VARCHAR(191) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
+$n2_db->pdo->exec( "CREATE TABLE {$n2_t} ( id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key VARCHAR(64) NOT NULL UNIQUE, event_type VARCHAR(32) NOT NULL, portal_site_id INTEGER NOT NULL, payload TEXT NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token VARCHAR(32) DEFAULT NULL, lease_until DATETIME DEFAULT NULL, last_error VARCHAR(191) NOT NULL DEFAULT '', dead_reason VARCHAR(20) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
 $n2_saved_wpdb    = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
 $n2_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
 $n2_saved_options = isset( $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'] : array();

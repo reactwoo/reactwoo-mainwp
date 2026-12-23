@@ -3588,8 +3588,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.11',
-	false !== strpos( $bridge_php, 'Version: 0.9.11' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.11' )" )
+	'bridge version is 0.9.12',
+	false !== strpos( $bridge_php, 'Version: 0.9.12' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.12' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4140,6 +4140,7 @@ require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
+require __DIR__ . '/n3-dead-letter-ops.php';
 require __DIR__ . '/security-controls.php';
 require __DIR__ . '/security-coverage.php';
 require __DIR__ . '/maintenance-windows.php';

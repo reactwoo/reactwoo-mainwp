@@ -83,10 +83,10 @@ $eo_a    = new RW_SQLite_Wpdb( $eo_file );
 $eo_b    = new RW_SQLite_Wpdb( $eo_file ); // A second "process".
 $eo_t    = RW_Maint_DB::table( 'event_outbox' );
 // The same columns, keys and defaults as the MySQL table in RW_Maint_DB.
-$eo_a->pdo->exec( "CREATE TABLE {$eo_t} ( id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key VARCHAR(64) NOT NULL UNIQUE, event_type VARCHAR(32) NOT NULL, portal_site_id INTEGER NOT NULL, payload TEXT NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token VARCHAR(32) DEFAULT NULL, lease_until DATETIME DEFAULT NULL, last_error VARCHAR(191) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
+$eo_a->pdo->exec( "CREATE TABLE {$eo_t} ( id INTEGER PRIMARY KEY AUTOINCREMENT, dedupe_key VARCHAR(64) NOT NULL UNIQUE, event_type VARCHAR(32) NOT NULL, portal_site_id INTEGER NOT NULL, payload TEXT NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token VARCHAR(32) DEFAULT NULL, lease_until DATETIME DEFAULT NULL, last_error VARCHAR(191) NOT NULL DEFAULT '', dead_reason VARCHAR(20) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
 $eo_a->pdo->exec( "CREATE INDEX status_next ON {$eo_t} (status, next_attempt_at)" );
 $eo_db = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-db.php' );
-rw_test( 'M5 the outbox is its own table with a unique dedupe key (DB 1.7)', false !== strpos( $eo_db, "const DB_VERSION = '1.7';" ) && false !== strpos( $eo_db, 'UNIQUE KEY dedupe_key (dedupe_key)' ) && false !== strpos( $eo_db, 'dbDelta( $out_sql );' ) && false !== strpos( $eo_db, 'lease_until DATETIME DEFAULT NULL' ) );
+rw_test( 'M5 the outbox is its own table with a unique dedupe key (DB 1.7+)', 1 === preg_match( "/const DB_VERSION = '1\\.([7-9]|[1-9][0-9])';/", $eo_db ) && false !== strpos( $eo_db, 'UNIQUE KEY dedupe_key (dedupe_key)' ) && false !== strpos( $eo_db, 'dbDelta( $out_sql );' ) && false !== strpos( $eo_db, 'lease_until DATETIME DEFAULT NULL' ) );
 
 $eo_saved_wpdb    = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
 $eo_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
@@ -291,15 +291,16 @@ RW_Maint_Events::flush();
 rw_test( 'M5 the resend is idempotent downstream: one incident, reported as a duplicate', 0 === $eo_count() && 1 === count( $eo_flow ) && 2 === count( $eo_answers ) && false === $eo_answers[0]['duplicate'] && true === $eo_answers[1]['duplicate'] && $eo_answers[0]['reference'] === $eo_answers[1]['reference'] );
 RW_Sites::$sites = $eo_sites;
 
-// Bounded retries and dead letters.
+// Bounded retries and dead letters. (N3: an outage, 5xx, no longer uses up
+// the attempts, so this uses a non-outage failure.)
 $eo_reset();
-$eo_reply = new WP_Error( 'x', 'down', array( 'status' => 503 ) );
+$eo_reply = new WP_Error( 'rw_conflict', 'conflict', array( 'status' => 409 ) );
 RW_Maint_Events::send( $eo_ev( 'retry' ) );
 for ( $eo_i = 1; $eo_i < RW_Maint_Events::MAX_ATTEMPTS + 3; $eo_i++ ) {
 	$eo_due();
 	RW_Maint_Events::flush();
 }
-rw_test( 'M5 retries stop at MAX_ATTEMPTS; the event is kept as dead, not dropped', 1 === $eo_count( "status = 'dead' AND attempts = " . RW_Maint_Events::MAX_ATTEMPTS ) && RW_Maint_Events::MAX_ATTEMPTS === count( $eo_posts ) && 1 === $eo_audits( 'event_dead_letter' ) );
+rw_test( 'M5 retries stop at MAX_ATTEMPTS; the event is kept as dead, not dropped', 1 === $eo_count( "status = 'dead' AND dead_reason = 'other' AND attempts = " . RW_Maint_Events::MAX_ATTEMPTS ) && RW_Maint_Events::MAX_ATTEMPTS === count( $eo_posts ) && 1 === $eo_audits( 'event_dead_letter' ) );
 $eo_st = RW_Maint_Events::stats();
 rw_test( 'M5 dead events are listed for a person', 1 === $eo_st['dead'] && 0 === $eo_st['pending'] && $eo_ev( 'retry' )['dedupe_key'] === $eo_st['dead_rows'][0]['dedupe_key'] );
 $eo_reply = array( 'received' => true );

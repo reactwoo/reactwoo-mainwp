@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.7';
+	const DB_VERSION = '1.8';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -204,6 +204,7 @@ class RW_Maint_DB {
 			lease_token VARCHAR(32) DEFAULT NULL,
 			lease_until DATETIME DEFAULT NULL,
 			last_error VARCHAR(191) NOT NULL DEFAULT '',
+			dead_reason VARCHAR(20) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL,
 			PRIMARY KEY  (id),

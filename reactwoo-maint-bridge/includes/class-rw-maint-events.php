@@ -28,7 +28,22 @@
  * the portal does not accept is stored as 'held', never sent and never
  * dead-lettered, and is released automatically once the portal accepts it.
  * A 400 that means "unknown type" also holds the event rather than killing
- * it. Until the table exists (DB 1.7), events
+ * it.
+ *
+ * Outages and dead letters (N3): failures are classed outage (portal
+ * unreachable, 5xx, 408, 429), auth (401, 403), rejected (400, 413, 422) or
+ * other. Outage failures are not counted against MAX_ATTEMPTS: they keep
+ * retrying (6-hourly at most) for OUTAGE_KEEP from when the event was
+ * created, so a long portal outage does not dead-letter anything. Other
+ * failures still stop after MAX_ATTEMPTS. Each dead row records why
+ * (dead_reason: expired, rejected, auth, other, unreadable). A delivery
+ * monitor (rw_maint_event_monitor) tracks the last acknowledgement, the
+ * current outage, and pending, held and dead counts; it puts the hub in
+ * state ok, degraded, outage or attention, writes an audit row and emails
+ * rw_maint_event_alert_email (default: the hub's admin email) when the
+ * state changes, and once a day while it is not ok. Admins see a notice.
+ * Dead rows come back only through a controlled replay (wp rw-maint events
+ * replay), filtered, limited and spread out in time. Until the table exists (DB 1.7), events
  * use the old option outbox, which is now emptied only as each event is
  * acknowledged.
  *
@@ -56,6 +71,14 @@ class RW_Maint_Events {
 	const CAPS_TTL     = 21600;  // Re-ask the portal every 6 hours.
 	const HELD_RECHECK = 900;    // With events held, re-ask at most every 15 minutes.
 	const MIN_PORTAL   = '0.5.43';
+	const OUTAGE_KEEP  = 2592000; // Outage failures retry for 30 days from creation.
+	const MONITOR      = 'rw_maint_event_monitor';
+	const ALERT_EMAIL  = 'rw_maint_event_alert_email';
+	const OUTAGE_AFTER = 1800;    // Failing this long with no acknowledgement is an outage.
+	const DEGRADED_AT  = 7200;    // A pending event older than this is degraded delivery.
+	const REMIND_EVERY = 86400;
+	const REPLAY_LIMIT = 50;
+	const REPLAY_SPREAD = 60;     // Replayed rows are due one per this many seconds.
 	/** What every portal since P3-07 accepts. */
 	const LEGACY_TYPES = array( 'monitor_down', 'backup_failed', 'backup_overdue', 'hub_lost_contact', 'restore_drill_failed', 'vuln_found', 'monitor_still_down' );
 
@@ -70,6 +93,7 @@ class RW_Maint_Events {
 	public static function register() {
 		add_action( 'rw_maint_read_model_changed', array( __CLASS__, 'on_change' ), 10, 3 );
 		add_action( RW_Maint_Read_Model::HOOK, array( __CLASS__, 'run_flush' ), 20 );
+		add_action( 'admin_notices', array( __CLASS__, 'render_notice' ) );
 		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( 'WP_CLI' ) ) {
 			WP_CLI::add_command( 'rw-maint events', array( __CLASS__, 'cli' ) );
 		}
@@ -428,6 +452,7 @@ class RW_Maint_Events {
 			}
 		}
 		self::warn_backlog();
+		self::evaluate();
 
 		return $sent;
 	}
@@ -505,7 +530,7 @@ class RW_Maint_Events {
 		}
 		$event = json_decode( (string) $row->payload, true );
 		if ( ! is_array( $event ) || ! isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) ) {
-			self::fail( $row, $token, 'The stored event could not be read.', true );
+			self::fail( $row, $token, 'The stored event could not be read.', false, 'unreadable' );
 			return false;
 		}
 		do_action( 'rw_maint_event_before_post', $event, $row ); // Tests: simulate a crash here.
@@ -515,6 +540,7 @@ class RW_Maint_Events {
 		if ( $ok ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE id = %d AND lease_token = %s", (int) $row->id, $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			self::audit( 'event_sent', $event, (int) $row->attempts + 1 );
+			self::note_ack();
 			return true;
 		}
 		$code = 0;
@@ -531,9 +557,33 @@ class RW_Maint_Events {
 		} else {
 			$err = 'Not acknowledged by the portal.';
 		}
-		self::fail( $row, $token, $err, in_array( $code, self::PERMANENT, true ) );
+		$class = self::failure_class( $code, is_wp_error( $result ) ? $result->get_error_code() : 'not_acknowledged' );
+		self::fail( $row, $token, $err, in_array( $code, self::PERMANENT, true ), $class );
+		self::note_failure( $class, $err );
 
 		return false;
+	}
+
+	/**
+	 * outage (the portal is not there or not well), auth, rejected or other.
+	 *
+	 * @param int    $code       HTTP status, 0 when none.
+	 * @param string $error_code WP_Error code.
+	 * @return string
+	 */
+	public static function failure_class( $code, $error_code ) {
+		$code = (int) $code;
+		if ( in_array( $code, self::PERMANENT, true ) ) {
+			return 'rejected';
+		}
+		if ( 401 === $code || 403 === $code ) {
+			return 'auth';
+		}
+		if ( 0 === $code ? 'rw_maint_portal_unreachable' === $error_code || '' === $error_code : ( $code >= 500 || 408 === $code || 429 === $code ) ) {
+			return 'outage';
+		}
+
+		return 'other';
 	}
 
 	/**
@@ -546,14 +596,25 @@ class RW_Maint_Events {
 	 * @param bool   $permanent Never retry.
 	 * @return void
 	 */
-	private static function fail( $row, $token, $error, $permanent ) {
+	private static function fail( $row, $token, $error, $permanent, $class = 'other' ) {
 		global $wpdb;
 		$table    = self::table();
 		$attempts = (int) $row->attempts + 1;
-		$dead     = $permanent || $attempts >= self::MAX_ATTEMPTS;
-		$wait     = self::BACKOFF[ min( $attempts, count( self::BACKOFF ) ) - 1 ];
 		$time     = time();
-		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET attempts = %d, status = %s, next_attempt_at = %s, lease_token = NULL, lease_until = NULL, last_error = %s, updated_at = %s WHERE id = %d AND lease_token = %s", $attempts, $dead ? 'dead' : 'pending', self::at( $time + $wait ), substr( (string) $error, 0, 191 ), self::at( $time ), (int) $row->id, (string) $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$created  = isset( $row->created_at ) ? (int) strtotime( (string) $row->created_at . ' UTC' ) : $time;
+		if ( $permanent ) {
+			$dead   = true;
+			$reason = 'rejected';
+		} elseif ( 'outage' === $class ) {
+			// N3: an outage never uses up the attempts; only age ends it.
+			$dead   = $created > 0 && $time - $created >= self::OUTAGE_KEEP;
+			$reason = 'expired';
+		} else {
+			$dead   = $attempts >= self::MAX_ATTEMPTS;
+			$reason = 'unreadable' === $class ? 'unreadable' : $class;
+		}
+		$wait = self::BACKOFF[ min( $attempts, count( self::BACKOFF ) ) - 1 ];
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET attempts = %d, status = %s, next_attempt_at = %s, lease_token = NULL, lease_until = NULL, last_error = %s, dead_reason = %s, updated_at = %s WHERE id = %d AND lease_token = %s", $attempts, $dead ? 'dead' : 'pending', self::at( $time + $wait ), substr( (string) $error, 0, 191 ), $dead ? $reason : '', self::at( $time ), (int) $row->id, (string) $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 		$event = json_decode( (string) $row->payload, true );
 		self::audit( $dead ? 'event_dead_letter' : 'event_queued', is_array( $event ) ? $event : array( 'dedupe_key' => (string) $row->dedupe_key, 'type' => (string) $row->event_type, 'portal_site_id' => (int) $row->portal_site_id ), $attempts, $error );
 	}
@@ -591,7 +652,7 @@ class RW_Maint_Events {
 	/**
 	 * Counts by status, the oldest pending event and the dead rows.
 	 *
-	 * @return array{pending:int,held:int,held_types:array<string,int>,dead:int,oldest_pending:string|null,dead_rows:array<int,array<string,mixed>>,legacy:int}
+	 * @return array{pending:int,held:int,held_types:array<string,int>,dead:int,dead_reasons:array<string,int>,oldest_pending:string|null,dead_rows:array<int,array<string,mixed>>,legacy:int}
 	 */
 	public static function stats() {
 		$legacy = get_option( self::OUTBOX, array() );
@@ -600,6 +661,7 @@ class RW_Maint_Events {
 			'held'           => 0,
 			'held_types'     => array(),
 			'dead'           => 0,
+			'dead_reasons'   => array(),
 			'oldest_pending' => null,
 			'dead_rows'      => array(),
 			'legacy'         => is_array( $legacy ) ? count( $legacy ) : 0,
@@ -623,7 +685,10 @@ class RW_Maint_Events {
 		foreach ( (array) $wpdb->get_results( "SELECT event_type, COUNT(*) AS n FROM {$table} WHERE status = 'held' GROUP BY event_type" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
 			$out['held_types'][ (string) $r->event_type ] = (int) $r->n;
 		}
-		foreach ( (array) $wpdb->get_results( "SELECT dedupe_key, event_type, portal_site_id, attempts, last_error, updated_at FROM {$table} WHERE status = 'dead' ORDER BY id ASC LIMIT 50" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+		foreach ( (array) $wpdb->get_results( "SELECT dead_reason, COUNT(*) AS n FROM {$table} WHERE status = 'dead' GROUP BY dead_reason" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+			$out['dead_reasons'][ '' !== (string) $r->dead_reason ? (string) $r->dead_reason : 'other' ] = (int) $r->n;
+		}
+		foreach ( (array) $wpdb->get_results( "SELECT dedupe_key, event_type, portal_site_id, attempts, last_error, dead_reason, created_at, updated_at FROM {$table} WHERE status = 'dead' ORDER BY id ASC LIMIT 50" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
 			$out['dead_rows'][] = (array) $r;
 		}
 
@@ -637,32 +702,49 @@ class RW_Maint_Events {
 	 * @return int Rows.
 	 */
 	public static function retry_dead( $key = '' ) {
-		if ( ! self::table_ready() ) {
-			return 0;
-		}
-		global $wpdb;
-		$table = self::table();
-		$now   = self::at( time() );
-		if ( '' !== $key ) {
-			return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE status = 'dead' AND dedupe_key = %s", $now, $now, (string) $key ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-		}
+		$r = self::replay(
+			array(
+				'key'    => (string) $key,
+				'limit'  => PHP_INT_MAX,
+				'spread' => 0,
+			)
+		);
 
-		return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE status = 'dead'", $now, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		return (int) $r['replayed'];
 	}
 
+
 	/**
-	 * wp rw-maint events status | flush | capabilities | retry-dead [<dedupe_key>]
+	 * wp rw-maint events status | health | flush | capabilities | retry-dead [<dedupe_key>]
+	 * wp rw-maint events replay [--reason=expired|rejected|auth|other|unreadable] [--type=<event>] [--site=<id>]
+	 *     [--since=<YYYY-MM-DD>] [--limit=<n>] [--spread=<seconds>] [--dry-run]
 	 *
 	 * @param array<int,string>    $args  Positional.
 	 * @param array<string,string> $assoc Named.
 	 * @return void
 	 */
 	public static function cli( $args, $assoc ) {
-		unset( $assoc );
-		$cmd = isset( $args[0] ) ? $args[0] : 'status';
+		$assoc_copy = is_array( $assoc ) ? $assoc : array();
+		$cmd        = isset( $args[0] ) ? $args[0] : 'status';
 		if ( 'flush' === $cmd ) {
 			WP_CLI::log( 'Delivered: ' . self::flush() );
 			$cmd = 'status';
+		}
+		if ( 'replay' === $cmd ) {
+			$r = self::replay( $assoc_copy );
+			WP_CLI::log( sprintf( '%s %d of %d matching dead event(s)%s.', ! empty( $r['dry_run'] ) ? 'Would replay' : 'Replayed', $r['replayed'], $r['matched'], $r['replayed'] > 0 && empty( $r['dry_run'] ) ? sprintf( ', due one every %d s from now', $r['spread'] ) : '' ) );
+			foreach ( $r['rows'] as $row ) {
+				WP_CLI::log( sprintf( '%s %s site %d (%s, created %s)', $row['dedupe_key'], $row['event_type'], (int) $row['portal_site_id'], '' !== $row['dead_reason'] ? $row['dead_reason'] : 'other', $row['created_at'] ) );
+			}
+			return;
+		}
+		if ( 'health' === $cmd ) {
+			$h = self::evaluate( false );
+			WP_CLI::log( self::describe_state( $h ) );
+			if ( 'ok' !== $h['state'] && 'degraded' !== $h['state'] ) {
+				WP_CLI::halt( 1 ); // For external monitors: non-zero when someone must act.
+			}
+			return;
 		}
 		if ( 'capabilities' === $cmd ) {
 			$caps = self::capabilities( true );
@@ -675,17 +757,266 @@ class RW_Maint_Events {
 			return;
 		}
 		if ( 'status' === $cmd ) {
+			WP_CLI::log( self::describe_state( self::evaluate( false ) ) );
 			$s = self::stats();
 			WP_CLI::log( sprintf( 'Outbox: %d pending%s, %d held, %d dead%s.', $s['pending'], null !== $s['oldest_pending'] ? ' (oldest ' . $s['oldest_pending'] . ' UTC)' : '', $s['held'], $s['dead'], self::table_ready() ? '' : ' (old option outbox: the DB 1.7 table is not there yet)' ) );
 			foreach ( $s['held_types'] as $type => $n ) {
 				WP_CLI::warning( sprintf( '%d %s event(s) held: %s', $n, $type, self::held_reason( $type ) ) );
 			}
 			foreach ( $s['dead_rows'] as $r ) {
-				WP_CLI::log( sprintf( 'dead: %s %s site %d, %d attempts, %s (%s)', $r['dedupe_key'], $r['event_type'], (int) $r['portal_site_id'], (int) $r['attempts'], $r['last_error'], $r['updated_at'] ) );
+				WP_CLI::log( sprintf( 'dead (%s): %s %s site %d, %d attempts, %s (%s)', '' !== (string) $r['dead_reason'] ? $r['dead_reason'] : 'other', $r['dedupe_key'], $r['event_type'], (int) $r['portal_site_id'], (int) $r['attempts'], $r['last_error'], $r['updated_at'] ) );
 			}
 			return;
 		}
-		WP_CLI::error( 'Use: status | flush | capabilities | retry-dead [<dedupe_key>]' );
+		WP_CLI::error( 'Use: status | health | flush | capabilities | replay [--reason=] [--type=] [--site=] [--since=] [--limit=] [--spread=] [--dry-run] | retry-dead [<dedupe_key>]' );
+	}
+
+	/**
+	 * Remember an acknowledgement: the current outage, if any, is over.
+	 *
+	 * @return void
+	 */
+	private static function note_ack() {
+		$m                         = self::monitor();
+		$m['last_ack_at']          = time();
+		$m['consecutive_failures'] = 0;
+		$m['outage_since']         = 0;
+		update_option( self::MONITOR, $m, false );
+	}
+
+	/**
+	 * Remember a failed attempt.
+	 *
+	 * @param string $class Failure class.
+	 * @param string $error Error.
+	 * @return void
+	 */
+	private static function note_failure( $class, $error ) {
+		$m = self::monitor();
+		++$m['consecutive_failures'];
+		$m['last_failure_at'] = time();
+		$m['last_failure']    = substr( $class . ': ' . (string) $error, 0, 160 );
+		if ( 'outage' === $class && empty( $m['outage_since'] ) ) {
+			$m['outage_since'] = time();
+		}
+		update_option( self::MONITOR, $m, false );
+	}
+
+	/**
+	 * @return array<string,mixed>
+	 */
+	private static function monitor() {
+		$m = get_option( self::MONITOR, array() );
+
+		return array_merge(
+			array(
+				'state'                => 'ok',
+				'since'                => 0,
+				'last_ack_at'          => 0,
+				'last_failure_at'      => 0,
+				'last_failure'         => '',
+				'consecutive_failures' => 0,
+				'outage_since'         => 0,
+				'alerted_at'           => 0,
+			),
+			is_array( $m ) ? $m : array()
+		);
+	}
+
+	/**
+	 * Work out the delivery state and, when $act, audit and alert on a change
+	 * (and once a day while it is not ok).
+	 *
+	 * ok:        nothing waiting longer than DEGRADED_AT, nothing held or dead.
+	 * degraded:  an event has been waiting longer than DEGRADED_AT.
+	 * outage:    failing with the portal unreachable for OUTAGE_AFTER, with no
+	 *            acknowledgement since.
+	 * attention: dead or held events need a person.
+	 *
+	 * @param bool $act Audit and alert.
+	 * @return array<string,mixed> State, reasons and figures.
+	 */
+	public static function evaluate( $act = true ) {
+		$now     = time();
+		$m       = self::monitor();
+		$s       = self::stats();
+		$oldest  = null !== $s['oldest_pending'] ? (int) strtotime( (string) $s['oldest_pending'] . ' UTC' ) : 0;
+		$reasons = array();
+		$state   = 'ok';
+		if ( ! empty( $m['outage_since'] ) && $now - (int) $m['outage_since'] >= self::OUTAGE_AFTER && (int) $m['last_ack_at'] < (int) $m['outage_since'] ) {
+			$state     = 'outage';
+			$reasons[] = sprintf( 'The portal has not acknowledged an event since %s UTC (%s).', gmdate( 'Y-m-d H:i', (int) $m['outage_since'] ), (string) $m['last_failure'] );
+		}
+		if ( $s['dead'] > 0 || $s['held'] > 0 ) {
+			$state     = 'outage' === $state ? 'outage' : 'attention';
+			$reasons[] = sprintf( '%d dead and %d held event(s) need a person: wp rw-maint events status.', $s['dead'], $s['held'] );
+		}
+		if ( 'ok' === $state && $oldest > 0 && $now - $oldest >= self::DEGRADED_AT ) {
+			$state     = 'degraded';
+			$reasons[] = sprintf( '%d event(s) waiting, the oldest since %s UTC.', $s['pending'], gmdate( 'Y-m-d H:i', $oldest ) );
+		}
+		$out = array(
+			'state'          => $state,
+			'reasons'        => $reasons,
+			'pending'        => (int) $s['pending'],
+			'held'           => (int) $s['held'],
+			'dead'           => (int) $s['dead'],
+			'dead_reasons'   => $s['dead_reasons'],
+			'oldest_pending' => $s['oldest_pending'],
+			'last_ack_at'    => (int) $m['last_ack_at'],
+			'outage_since'   => (int) $m['outage_since'],
+		);
+		if ( ! $act ) {
+			return $out;
+		}
+		$prev        = (string) $m['state'];
+		$changed     = $state !== $prev;
+		$problem     = ! in_array( $state, array( 'ok', 'degraded' ), true );
+		$was_problem = ! in_array( $prev, array( 'ok', 'degraded' ), true );
+		if ( $changed ) {
+			$m['since'] = $now;
+			if ( class_exists( 'RW_Maint_Audit' ) ) {
+				RW_Maint_Audit::log( 'event_delivery_state', array( 'from' => $prev, 'to' => $state, 'pending' => $out['pending'], 'held' => $out['held'], 'dead' => $out['dead'] ) );
+			}
+		}
+		$m['state'] = $state;
+		// Page on entering a problem state, on changing between problem states,
+		// on recovering from one, and once a day while one lasts. "degraded"
+		// alone (a slow queue) is visible but not paged.
+		$page = ( $changed && ( $problem || $was_problem ) ) || ( $problem && $now - (int) $m['alerted_at'] >= self::REMIND_EVERY );
+		if ( $page && self::alert( $out ) ) {
+			$m['alerted_at'] = $problem ? $now : 0;
+		}
+		update_option( self::MONITOR, $m, false );
+
+		return $out;
+	}
+
+	/**
+	 * Email the hub's operator. Not through the portal: it may be the problem.
+	 *
+	 * @param array<string,mixed> $h evaluate().
+	 * @return bool Sent.
+	 */
+	private static function alert( array $h ) {
+		$to = get_option( self::ALERT_EMAIL, null );
+		$to = null === $to ? (string) get_option( 'admin_email', '' ) : (string) $to;
+		$to = (string) apply_filters( self::ALERT_EMAIL, $to, $h );
+		if ( '' === $to || ! is_email( $to ) ) {
+			return false;
+		}
+		$host = (string) wp_parse_url( (string) home_url(), PHP_URL_HOST );
+		$subj = 'ok' === $h['state'] ? sprintf( '[%s] Maintenance events are being delivered again', $host ) : sprintf( '[%s] Maintenance event delivery: %s', $host, $h['state'] );
+
+		return (bool) wp_mail( $to, $subj, self::describe_state( $h ) . "
+
+Commands on the hub:
+  wp rw-maint events status
+  wp rw-maint events replay --dry-run
+  wp rw-maint events capabilities
+" );
+	}
+
+	/**
+	 * @param array<string,mixed> $h evaluate().
+	 * @return string
+	 */
+	public static function describe_state( array $h ) {
+		$lines = array( sprintf( 'Event delivery: %s. %d pending, %d held, %d dead%s.', $h['state'], $h['pending'], $h['held'], $h['dead'], array() !== $h['dead_reasons'] ? ' (' . implode( ', ', array_map( static function ( $k, $v ) { return $v . ' ' . $k; }, array_keys( $h['dead_reasons'] ), $h['dead_reasons'] ) ) . ')' : '' ) );
+		$lines[] = $h['last_ack_at'] > 0 ? 'Last acknowledged by the portal: ' . gmdate( 'Y-m-d H:i', (int) $h['last_ack_at'] ) . ' UTC.' : 'No acknowledgement recorded yet.';
+		foreach ( $h['reasons'] as $r ) {
+			$lines[] = $r;
+		}
+
+		return implode( "\n", $lines );
+	}
+
+	/**
+	 * Admin notice on the hub while delivery is not ok.
+	 *
+	 * @return void
+	 */
+	public static function render_notice() {
+		if ( ! current_user_can( 'manage_options' ) || ! self::table_ready() ) {
+			return;
+		}
+		$m = self::monitor();
+		if ( in_array( $m['state'], array( 'ok', 'degraded' ), true ) ) {
+			return;
+		}
+		$h = self::evaluate( false );
+		if ( in_array( $h['state'], array( 'ok', 'degraded' ), true ) ) {
+			return;
+		}
+		echo '<div class="notice notice-error"><p><strong>ReactWoo maintenance events: ' . esc_html( $h['state'] ) . '</strong></p>';
+		foreach ( $h['reasons'] as $r ) {
+			echo '<p>' . esc_html( (string) $r ) . '</p>';
+		}
+		echo '<p>' . esc_html( 'Use wp rw-maint events status, then wp rw-maint events replay --dry-run to see what would be sent again.' ) . '</p></div>';
+	}
+
+	/**
+	 * Controlled replay of dead events: filtered, limited, and spread out so
+	 * a backlog reaches the portal gradually. Rows become pending with due
+	 * times $spread seconds apart, oldest first.
+	 *
+	 * @param array<string,mixed> $o reason, type, site, since (Y-m-d), limit, spread, dry-run.
+	 * @return array{matched:int,replayed:int,spread:int,dry_run:bool,rows:array<int,array<string,mixed>>}
+	 */
+	public static function replay( array $o ) {
+		$out = array(
+			'matched'  => 0,
+			'replayed' => 0,
+			'spread'   => isset( $o['spread'] ) ? max( 0, (int) $o['spread'] ) : self::REPLAY_SPREAD,
+			'dry_run'  => ! empty( $o['dry-run'] ),
+			'rows'     => array(),
+		);
+		if ( ! self::table_ready() ) {
+			return $out;
+		}
+		global $wpdb;
+		$table = self::table();
+		$where = array( "status = 'dead'" );
+		$vals  = array();
+		if ( ! empty( $o['reason'] ) ) {
+			$where[] = 'dead_reason = %s';
+			$vals[]  = sanitize_key( (string) $o['reason'] );
+		}
+		if ( ! empty( $o['type'] ) ) {
+			$where[] = 'event_type = %s';
+			$vals[]  = sanitize_key( (string) $o['type'] );
+		}
+		if ( ! empty( $o['site'] ) ) {
+			$where[] = 'portal_site_id = %d';
+			$vals[]  = (int) $o['site'];
+		}
+		if ( ! empty( $o['since'] ) && 1 === preg_match( '/^\d{4}-\d{2}-\d{2}$/', (string) $o['since'] ) ) {
+			$where[] = 'created_at >= %s';
+			$vals[]  = (string) $o['since'] . ' 00:00:00';
+		}
+		if ( ! empty( $o['key'] ) ) {
+			$where[] = 'dedupe_key = %s';
+			$vals[]  = (string) $o['key'];
+		}
+		$limit = isset( $o['limit'] ) ? max( 1, (int) $o['limit'] ) : self::REPLAY_LIMIT;
+		$sql   = "SELECT id, dedupe_key, event_type, portal_site_id, dead_reason, created_at FROM {$table} WHERE " . implode( ' AND ', $where ) . ' ORDER BY id ASC';
+		$rows  = (array) $wpdb->get_results( array() === $vals ? $sql : $wpdb->prepare( $sql, $vals ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- own table; values prepared.
+		$out['matched'] = count( $rows );
+		$now            = time();
+		foreach ( array_slice( $rows, 0, $limit ) as $i => $row ) {
+			$out['rows'][] = (array) $row;
+			if ( $out['dry_run'] ) {
+				++$out['replayed'];
+				continue;
+			}
+			$due              = self::at( $now + $i * $out['spread'] );
+			$out['replayed'] += (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, dead_reason = '', next_attempt_at = %s, created_at = %s, updated_at = %s WHERE id = %d AND status = 'dead'", $due, self::at( $now ), self::at( $now ), (int) $row->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		}
+		if ( ! $out['dry_run'] && $out['replayed'] > 0 && class_exists( 'RW_Maint_Audit' ) ) {
+			RW_Maint_Audit::log( 'event_replayed', array( 'events' => $out['replayed'], 'matched' => $out['matched'], 'reason' => isset( $o['reason'] ) ? (string) $o['reason'] : '', 'type' => isset( $o['type'] ) ? (string) $o['type'] : '', 'site' => isset( $o['site'] ) ? (int) $o['site'] : 0 ) );
+		}
+
+		return $out;
 	}
 
 	/**

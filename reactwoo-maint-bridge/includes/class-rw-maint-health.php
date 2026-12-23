@@ -44,9 +44,10 @@ class RW_Maint_Health {
 				'window'         => class_exists( 'RW_Maint_Windows' ) ? RW_Maint_Windows::active( $site_id, $now ) : null,
 				'backup'         => class_exists( 'RW_Maint_Observations' ) ? RW_Maint_Observations::latest_row( $site_id, 'backup' ) : null,
 				'drill'          => class_exists( 'RW_Maint_Observations' ) ? RW_Maint_Observations::latest_row( $site_id, 'restore_drill' ) : null,
-				'vuln_findings'  => $vulns ? RW_Maint_Vulnerabilities::for_site( $site_id ) : null,
-				'vuln_check'     => $vulns ? RW_Maint_Vulnerabilities::last_check() : null,
-				'vuln_inventory' => $vulns ? RW_Maint_Vulnerabilities::site_inventory( $site_id ) : null,
+				'vuln_findings'    => $vulns ? RW_Maint_Vulnerabilities::for_site( $site_id ) : null,
+				'vuln_check'       => $vulns ? RW_Maint_Vulnerabilities::last_check() : null,
+				'vuln_inventory'   => $vulns ? RW_Maint_Vulnerabilities::site_inventory( $site_id ) : null,
+				'vuln_unassessed'  => $vulns ? RW_Maint_Vulnerabilities::site_unassessed( $site_id ) : null,
 			),
 			$now
 		);
@@ -68,7 +69,7 @@ class RW_Maint_Health {
 			'uptime'          => self::uptime( $in, $now ),
 			'backup'          => self::backup( isset( $in['backup'] ) && is_array( $in['backup'] ) ? $in['backup'] : null, $now ),
 			'drill'           => self::drill( isset( $in['drill'] ) && is_array( $in['drill'] ) ? $in['drill'] : null, $now ),
-			'vulnerabilities' => self::vulnerabilities( isset( $in['vuln_findings'] ) ? $in['vuln_findings'] : null, isset( $in['vuln_check'] ) && is_array( $in['vuln_check'] ) ? $in['vuln_check'] : null, isset( $in['vuln_inventory'] ) ? (string) $in['vuln_inventory'] : '' ),
+			'vulnerabilities' => self::vulnerabilities( isset( $in['vuln_findings'] ) ? $in['vuln_findings'] : null, isset( $in['vuln_check'] ) && is_array( $in['vuln_check'] ) ? $in['vuln_check'] : null, isset( $in['vuln_inventory'] ) ? (string) $in['vuln_inventory'] : '', isset( $in['vuln_unassessed'] ) && is_numeric( $in['vuln_unassessed'] ) ? (int) $in['vuln_unassessed'] : null ),
 		);
 	}
 
@@ -178,9 +179,10 @@ class RW_Maint_Health {
 	 * @param string                   $inv      RW_Maint_Vulnerabilities::site_inventory(): any
 	 *                                           state but complete makes the result stale (H1),
 	 *                                           so it is never "clear". '' is not known (older data).
+	 * @param int|null                 $unassessed Must-use plugins not assessed (S1/S1b).
 	 * @return array<string,mixed>
 	 */
-	private static function vulnerabilities( $findings, $check, $inv = '' ) {
+	private static function vulnerabilities( $findings, $check, $inv = '', $unassessed = null ) {
 		$out = array(
 			'state'      => 'unknown',
 			'open'       => null,
@@ -230,6 +232,9 @@ class RW_Maint_Health {
 		$out['items']      = array_slice( $items, 0, self::MAX_VULN_ITEMS );
 		$out['checked_at'] = self::iso( (int) $check['checked_at'] );
 		$out['stale']      = empty( $check['current'] ) || ( '' !== $inv && 'complete' !== $inv );
+		if ( null !== $unassessed ) {
+			$out['unassessed'] = max( 0, (int) $unassessed ); // S1/S1b: must-use plugins that cannot be matched.
+		}
 		if ( $out['open'] > 0 ) {
 			$out['state'] = 'found';
 		} elseif ( ! $out['stale'] ) {

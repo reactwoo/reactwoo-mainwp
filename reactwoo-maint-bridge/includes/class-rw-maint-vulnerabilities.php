@@ -109,6 +109,7 @@ class RW_Maint_Vulnerabilities {
 	const BLOCK_MAX      = 86400;
 	const INVENTORY_STALE_AFTER = 172800; // A MainWP sync older than 48 hours cannot resolve a finding.
 	const INVENTORY_STATE       = 'rw_maint_vuln_inventory_state';
+	const UNASSESSED            = 'rw_maint_vuln_inventory_unassessed';
 	const ALERTS                = 'rw_maint_vuln_alerts';
 	const ALERTS_KEEP           = 34560000; // Closed alert records are kept 400 days.
 	const REVIEW_AFTER          = 86400;    // Unscored this long without a production read: file for review anyway.
@@ -464,14 +465,20 @@ class RW_Maint_Vulnerabilities {
 	 *
 	 * @param mixed  $blob Raw value.
 	 * @param string $type plugin or theme.
-	 * @return array{items:array<int,array{slug:string,version:string}>,read:bool,unknown:array<int,string>,opaque:int}
+	 * mu_count:   must-use plugins that cannot be assessed (no version, or a
+	 *             filename that is not a slug). They do not affect 'read'.
+	 * mu_skipped: the slugs among those, so a finding on one is held.
+	 *
+	 * @return array{items:array<int,array{slug:string,version:string}>,read:bool,unknown:array<int,string>,opaque:int,mu_skipped:array<int,string>,mu_count:int}
 	 */
 	public static function components_report( $blob, $type ) {
 		$report = array(
-			'items'   => array(),
-			'read'    => false,
-			'unknown' => array(),
-			'opaque'  => 0,
+			'items'      => array(),
+			'read'       => false,
+			'unknown'    => array(),
+			'opaque'     => 0,
+			'mu_skipped' => array(),
+			'mu_count'   => 0,
 		);
 		if ( is_string( $blob ) ) {
 			$trim = trim( $blob );
@@ -502,7 +509,21 @@ class RW_Maint_Vulnerabilities {
 			// Plugins are "folder/file.php" (or "file.php"); the feed uses the folder.
 			$slug = 'plugin' === $type ? preg_replace( '/\.php$/', '', strtok( $raw, '/' ) ) : $raw;
 			$slug = strtolower( trim( (string) $slug ) );
-			if ( '' === $slug || 1 !== preg_match( '/^[a-z0-9._-]+$/', $slug ) ) {
+			$ok   = '' !== $slug && 1 === preg_match( '/^[a-z0-9._-]+$/', $slug );
+			// S1/S1b: MainWP Child lists must-use plugins in the same list,
+			// marked "mu". One with no version, or a filename that is not a
+			// plugin slug (e.g. SecuPress "(secupress_cookiehash_...).php"),
+			// cannot be matched: count it as not assessed, without making the
+			// list unreadable. A versioned mu-plugin with a normal slug is
+			// assessed like any plugin.
+			if ( 'plugin' === $type && ! empty( $row['mu'] ) && ( ! $ok || '' === $ver ) ) {
+				++$report['mu_count'];
+				if ( $ok ) {
+					$report['mu_skipped'][] = $slug;
+				}
+				continue;
+			}
+			if ( ! $ok ) {
 				++$report['opaque'];
 				continue;
 			}
@@ -512,8 +533,9 @@ class RW_Maint_Vulnerabilities {
 			}
 			$out[] = array( 'slug' => $slug, 'version' => $ver );
 		}
-		$report['items']   = $out;
-		$report['unknown'] = array_values( array_unique( $report['unknown'] ) );
+		$report['items']      = $out;
+		$report['unknown']    = array_values( array_unique( $report['unknown'] ) );
+		$report['mu_skipped'] = array_values( array_unique( $report['mu_skipped'] ) );
 
 		return $report;
 	}
@@ -1328,9 +1350,15 @@ class RW_Maint_Vulnerabilities {
 			++$counts[ $state ];
 			$states[ (int) $sid ] = $state;
 		}
-		$status['inventory'] = $counts;
-		$status['preserved'] = 0;
+		$unassessed = array();
+		foreach ( $report['sites'] as $sid => $r ) {
+			$unassessed[ (int) $sid ] = is_array( $r ) && isset( $r['unassessed'] ) ? (int) $r['unassessed'] : 0;
+		}
+		$status['inventory']  = $counts;
+		$status['unassessed'] = array_sum( $unassessed );
+		$status['preserved']  = 0;
 		update_option( self::INVENTORY_STATE, $states, false );
+		update_option( self::UNASSESSED, $unassessed, false );
 		$sites     = array();
 		foreach ( $inventory as $installs ) {
 			foreach ( $installs as $install ) {
@@ -1614,7 +1642,13 @@ class RW_Maint_Vulnerabilities {
 	 * state:     complete   plugins, themes and WordPress were all read in
 	 *                       full from a sync less than 48 hours old.
 	 *            incomplete a fresh sync, but at least one list is missing,
-	 *                       empty or has rows that could not be read.
+	 *                       empty or has rows that could not be read, or an
+	 *                       ordinary plugin or theme is listed without a
+	 *                       version.
+	 * unassessed: must-use plugins that cannot be assessed (S1/S1b: no
+	 *            version, or a filename that is not a slug). They do not
+	 *            make the site incomplete; a finding on one is held
+	 *            (version_unknown), never resolved.
 	 *            stale      the last sync is older than 48 hours, or its time
 	 *                       is unknown. Nothing on the site is resolved.
 	 *            missing    MainWP returned nothing for the site.
@@ -1625,7 +1659,7 @@ class RW_Maint_Vulnerabilities {
 	 * @param int                 $site_id Portal site id.
 	 * @param array<string,mixed> $src     RW_Maint_MainWP_Status::collect().
 	 * @param int                 $now     Time.
-	 * @return array{installs:array<string,array<int,array{site:int,version:string}>>,state:string,collected:array<string,bool>,unknown:array<string,array<int,string>>,synced_at:int}
+	 * @return array{installs:array<string,array<int,array{site:int,version:string}>>,state:string,collected:array<string,bool>,unknown:array<string,array<int,string>>,synced_at:int,unassessed?:int,held?:array<string,array<int,string>>}
 	 */
 	public static function site_report( $site_id, array $src, $now = 0 ) {
 		$now     = $now > 0 ? (int) $now : time();
@@ -1635,11 +1669,13 @@ class RW_Maint_Vulnerabilities {
 		$website = isset( $src['website'] ) && is_array( $src['website'] ) ? $src['website'] : array();
 		$sync    = isset( $src['sync'] ) && is_array( $src['sync'] ) ? $src['sync'] : array();
 		$out     = array(
-			'installs'  => array(),
-			'state'     => 'missing',
-			'collected' => array( 'plugin' => false, 'theme' => false, 'core' => false ),
-			'unknown'   => array( 'plugin' => array(), 'theme' => array() ),
-			'synced_at' => isset( $sync['dtsSync'] ) && is_numeric( $sync['dtsSync'] ) ? (int) $sync['dtsSync'] : 0,
+			'installs'   => array(),
+			'state'      => 'missing',
+			'collected'  => array( 'plugin' => false, 'theme' => false, 'core' => false ),
+			'unknown'    => array( 'plugin' => array(), 'theme' => array() ),
+			'synced_at'  => isset( $sync['dtsSync'] ) && is_numeric( $sync['dtsSync'] ) ? (int) $sync['dtsSync'] : 0,
+			'unassessed' => 0,
+			'held'       => array( 'plugin' => array(), 'theme' => array() ),
 		);
 		foreach ( array( 'plugin' => 'plugins', 'theme' => 'themes' ) as $type => $field ) {
 			$from_opt = isset( $opts[ $field ] ) && '' !== $opts[ $field ] && '[]' !== $opts[ $field ] && null !== $opts[ $field ];
@@ -1650,6 +1686,8 @@ class RW_Maint_Vulnerabilities {
 			}
 			$out['collected'][ $type ] = $list['read'] && 0 === $list['opaque'];
 			$out['unknown'][ $type ]   = $list['unknown'];
+			$out['unassessed']        += $list['mu_count'];
+			$out['held'][ $type ]      = $list['mu_skipped'];
 		}
 		$core = self::wordpress_version( $src );
 		if ( '' !== $core ) {
@@ -1870,7 +1908,7 @@ class RW_Maint_Vulnerabilities {
 			return 'inventory_incomplete';
 		}
 		$slug = isset( $f['slug'] ) ? (string) $f['slug'] : '';
-		if ( isset( $r['unknown'][ $type ] ) && in_array( $slug, (array) $r['unknown'][ $type ], true ) ) {
+		if ( ( isset( $r['unknown'][ $type ] ) && in_array( $slug, (array) $r['unknown'][ $type ], true ) ) || ( isset( $r['held'][ $type ] ) && in_array( $slug, (array) $r['held'][ $type ], true ) ) ) {
 			return 'version_unknown';
 		}
 
@@ -1906,6 +1944,19 @@ class RW_Maint_Vulnerabilities {
 		}
 
 		return array( $after, $kept );
+	}
+
+	/**
+	 * Must-use plugins on a site that could not be assessed at the last scan
+	 * (S1/S1b), or null before the first scan.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return int|null
+	 */
+	public static function site_unassessed( $site_id ) {
+		$all = get_option( self::UNASSESSED, array() );
+
+		return is_array( $all ) && isset( $all[ (int) $site_id ] ) ? (int) $all[ (int) $site_id ] : null;
 	}
 
 	/**
@@ -3089,7 +3140,7 @@ class RW_Maint_Vulnerabilities {
 			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored, %d need review (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, isset( $s['needs_review'] ) ? (int) $s['needs_review'] : 0, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
 			if ( isset( $s['inventory'] ) && is_array( $s['inventory'] ) ) {
 				$inv = wp_parse_args( $s['inventory'], array( 'complete' => 0, 'incomplete' => 0, 'stale' => 0, 'missing' => 0 ) );
-				WP_CLI::log( sprintf( 'Inventory: %d complete, %d incomplete, %d stale, %d missing. %d findings kept without fresh, complete evidence.', $inv['complete'], $inv['incomplete'], $inv['stale'], $inv['missing'], isset( $s['preserved'] ) ? (int) $s['preserved'] : 0 ) );
+				WP_CLI::log( sprintf( 'Inventory: %d complete, %d incomplete, %d stale, %d missing. %d must-use plugins not assessed (no version or not a plugin slug). %d findings kept without fresh, complete evidence.', $inv['complete'], $inv['incomplete'], $inv['stale'], $inv['missing'], isset( $s['unassessed'] ) ? (int) $s['unassessed'] : 0, isset( $s['preserved'] ) ? (int) $s['preserved'] : 0 ) );
 			}
 			$lc = self::last_check();
 			WP_CLI::log( ! empty( $s['checked_at'] ) ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', (int) $s['checked_at'] ) . ' UTC.' : 'No complete check yet.' );

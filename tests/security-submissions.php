@@ -40,7 +40,21 @@ $ss_result        = array(
 	'request_id'      => str_repeat( 'a', 32 ),
 	'checks'          => array( array( 'control_id' => 'wp.file_edit_policy', 'state' => 'fail', 'severity' => 'low', 'evidence_code' => 'file_edit_not_disabled' ) ),
 );
-$ss_caps  = array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v1' ), 'source_revisions' => array( 'native-policy.v1.1' ) );
+$ss_mkcaps = static function ( array $over = array(), array $src_over = array(), array $policy_over = array() ) {
+	$src = array_merge( array( 'source' => 'wp_native_metadata', 'result_schema' => 'security.native-policy-result/v1', 'source_revisions' => array( 'native-policy.v1.1' ), 'response_authentication' => 'connector_hmac_v1', 'controls' => array( 'wp.debug_display_policy', 'wp.file_edit_policy', 'wp.admin_https_policy' ) ), $src_over );
+	$sa  = array_merge(
+		array(
+			'enabled'            => true,
+			'submission_schemas' => array( 'security.assessment-submission/v1' ),
+			'response_schema'    => 'security.assessment-response/v1',
+			'sources'            => array( $src ),
+			'policy'             => array_merge( array( 'max_request_duration_seconds' => 60, 'max_clock_skew_seconds' => 5, 'max_submission_age_seconds' => 900, 'evidence_ttl_seconds' => 86400 ), $policy_over ),
+		),
+		$over
+	);
+	return array( 'schema' => 'security.capabilities/v1', 'security_assessments' => $sa );
+};
+$ss_caps   = $ss_mkcaps();
 $ss_gets  = 0;
 $GLOBALS['rw_filters']['rw_security_core_get'] = static function () use ( &$ss_caps, &$ss_gets ) {
 	return static function ( $path ) use ( &$ss_caps, &$ss_gets ) {
@@ -61,14 +75,34 @@ $GLOBALS['rw_filters']['rw_security_core_post'] = static function () use ( &$ss_
 		if ( 'junk' === $ss_reply ) {
 			return array( 'ok' => true );
 		}
-		return array(
-			'schema'     => 'security.assessment-outcome/v1',
-			'run_uid'    => 'other_uid' === $ss_reply ? str_repeat( 'e', 32 ) : $p['run_uid'],
-			'request_id' => $p['request_id'],
-			'outcome'    => in_array( $ss_reply, array( 'held', 'rejected' ), true ) ? $ss_reply : 'accepted',
-			'code'       => 'rejected' === $ss_reply ? 'payload_conflict' : '',
-			'findings'   => array( array( 'finding_id' => 'wp.file_edit_policy', 'revision' => 1, 'decision' => 'open' ) ),
+		$out = array(
+			'schema'          => 'security.assessment-response/v1',
+			'installation_id' => 'other_install' === $ss_reply ? '00000000-0000-4000-8000-000000000000' : $p['installation_id'],
+			'portal_site_id'  => $p['portal_site_id'],
+			'run_uid'         => 'other_uid' === $ss_reply ? str_repeat( 'e', 32 ) : $p['run_uid'],
+			'request_id'      => 'other_request' === $ss_reply ? str_repeat( 'f', 32 ) : $p['request_id'],
+			'outcome'         => in_array( $ss_reply, array( 'held', 'rejected' ), true ) ? $ss_reply : 'accepted',
+			'reason_code'     => 'rejected' === $ss_reply ? 'payload_conflict' : ( 'held' === $ss_reply ? 'revision_unsupported' : null ),
+			'processed_at'    => '2027-01-15T08:00:03Z',
+			'results'         => array(
+				array(
+					'finding'          => array( 'schema' => 'security.finding/v1', 'finding_id' => 'native:13:wp.file_edit_policy', 'control_id' => 'wp.file_edit_policy', 'raw' => 'not kept' ),
+					'projection'       => array( 'accepted' => true, 'decision' => 'open', 'checkpoint' => array( 'state' => 'fail', 'lastObservedAt' => '2027-01-15T08:00:01Z', 'validUntil' => '2027-01-16T08:00:01Z', 'reviewRequired' => false ) ),
+					'finding_revision' => 1,
+					'verification'     => array( 'verified' => false, 'reason_code' => 'trigger_not_verification' ),
+				),
+				array(
+					'finding'          => array( 'schema' => 'security.finding/v1', 'finding_id' => 'native:13:wp.admin_https_policy', 'control_id' => 'wp.admin_https_policy' ),
+					'projection'       => array( 'accepted' => true, 'decision' => 'unassessed', 'checkpoint' => null ),
+					'finding_revision' => null,
+					'verification'     => array( 'verified' => false, 'reason_code' => 'no_checkpoint' ),
+				),
+			),
 		);
+		if ( 'no_results' === $ss_reply ) {
+			unset( $out['results'] );
+		}
+		return $out;
 	};
 };
 $ss_run = static function ( $i = 1, $digest = true ) use ( $ss_db, $ss_now, $ss_uid ) {
@@ -83,14 +117,14 @@ $ss_q     = static function ( $sql ) use ( $ss_db ) {
 $ss_due   = static function () use ( $ss_db ) {
 	$ss_db->pdo->exec( "UPDATE rw_security_outbox SET next_attempt_at = '2000-01-01 00:00:00' WHERE status = 'pending'" );
 };
-$ss_reset = static function () use ( $ss_db, &$ss_posts, &$ss_reply, &$ss_gets, &$ss_caps ) {
+$ss_reset = static function () use ( $ss_db, &$ss_posts, &$ss_reply, &$ss_gets, &$ss_caps, $ss_mkcaps ) {
 	foreach ( array( 'rw_security_runs', 'rw_security_outbox', 'rw_security_sites' ) as $t ) {
 		$ss_db->pdo->exec( "DELETE FROM {$t}" );
 	}
 	$ss_posts = array();
 	$ss_reply = 'accept';
 	$ss_gets  = 0;
-	$ss_caps  = array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v1' ), 'source_revisions' => array( 'native-policy.v1.1' ) );
+	$ss_caps  = $ss_mkcaps();
 	delete_option( RW_Security_Submissions::CAPS );
 	update_option( RW_Security_Submissions::FLAG, '1' );
 	update_option( RW_Security_Submissions::URL_OPTION, 'https://core.example' );
@@ -108,7 +142,7 @@ update_option( RW_Security_Submissions::FLAG, '1' );
 rw_test( 'SS submissions are off unless flagged on with an HTTPS Security Core, a key and an installation id', false === $ss_off_http && false === $ss_off_flag && true === RW_Security_Submissions::enabled() && '3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c' === RW_Security_Submissions::installation_id() );
 $ss_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-security-submissions.php' );
 rw_test( 'SS the installation id comes only from wp-config (a cloned database cannot carry it) and must be a lowercase UUID', false !== strpos( $ss_src, "const INSTALLATION  = 'RW_SECURITY_INSTALLATION_ID';" ) && false === strpos( $ss_src, 'update_option( self::INSTALLATION' ) && false !== strpos( $ss_src, '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' ) );
-rw_test( 'SS portal-to-API signature binds method, route, time, nonce and the exact body digest', hash_hmac( 'sha256', 'POST|/v1/security/assessment-submissions|1800000000|n1|' . hash( 'sha256', '{"a":1}' ), 'key' ) === RW_Security_Submissions::api_signature( 'post', '/v1/security/assessment-submissions', '1800000000', 'n1', '{"a":1}', 'key' ) && RW_Security_Submissions::api_signature( 'POST', '/x', '1', 'n', '{"a":1}', 'key' ) !== RW_Security_Submissions::api_signature( 'POST', '/x', '1', 'n', '{"a":2}', 'key' ) );
+rw_test( 'SS portal-to-API signature binds method, route, time, nonce and the exact body digest', hash_hmac( 'sha256', 'POST|/v1/security/assessments|1800000000|n1|' . hash( 'sha256', '{"a":1}' ), 'key' ) === RW_Security_Submissions::api_signature( 'post', '/v1/security/assessments', '1800000000', 'n1', '{"a":1}', 'key' ) && RW_Security_Submissions::api_signature( 'POST', '/x', '1', 'n', '{"a":1}', 'key' ) !== RW_Security_Submissions::api_signature( 'POST', '/x', '1', 'n', '{"a":2}', 'key' ) );
 
 // Envelope.
 $ss_r = $ss_run();
@@ -130,8 +164,11 @@ RW_Security_Submissions::flush( $ss_now + 10 );
 $ss_reply = 'accept';
 $ss_due();
 RW_Security_Submissions::flush( $ss_now + 20 );
-rw_test( 'SS a lost acknowledgement is retried with the identical payload, then deleted on acceptance', 2 === count( $ss_posts ) && $ss_posts[0]['body'] === $ss_posts[1]['body'] && '/v1/security/assessment-submissions' === $ss_posts[0]['path'] && 0 === (int) $ss_q( 'SELECT COUNT(*) FROM rw_security_outbox' ) );
-rw_test( 'SS the run records acceptance and only the per-finding projections', 'accepted' === $ss_q( 'SELECT submission_state FROM rw_security_runs WHERE id = ' . (int) $ss_r['id'] ) && array( array( 'finding_id' => 'wp.file_edit_policy', 'revision' => 1, 'decision' => 'open' ) ) === json_decode( (string) $ss_q( 'SELECT submission_result FROM rw_security_runs WHERE id = ' . (int) $ss_r['id'] ), true ) );
+rw_test( 'SS a lost acknowledgement is retried with the identical payload, then deleted on acceptance', 2 === count( $ss_posts ) && $ss_posts[0]['body'] === $ss_posts[1]['body'] && '/v1/security/assessments' === $ss_posts[0]['path'] && 0 === (int) $ss_q( 'SELECT COUNT(*) FROM rw_security_outbox' ) );
+rw_test( 'SS the run records acceptance and only the per-finding projections', 'accepted' === $ss_q( 'SELECT submission_state FROM rw_security_runs WHERE id = ' . (int) $ss_r['id'] ) && array(
+	array( 'finding_id' => 'native:13:wp.file_edit_policy', 'control_id' => 'wp.file_edit_policy', 'accepted' => true, 'decision' => 'open', 'state' => 'fail', 'finding_revision' => 1, 'verified' => false ),
+	array( 'finding_id' => 'native:13:wp.admin_https_policy', 'control_id' => 'wp.admin_https_policy', 'accepted' => true, 'decision' => 'unassessed', 'state' => '', 'finding_revision' => null, 'verified' => false ),
+) === json_decode( (string) $ss_q( 'SELECT submission_result FROM rw_security_runs WHERE id = ' . (int) $ss_r['id'] ), true ) && false === strpos( (string) $ss_q( 'SELECT submission_result FROM rw_security_runs WHERE id = ' . (int) $ss_r['id'] ), 'not kept' ) );
 
 // Answers that are not ours, or not usable.
 $ss_reset();
@@ -143,6 +180,17 @@ $ss_reply = 'junk';
 $ss_due();
 RW_Security_Submissions::flush( $ss_now );
 rw_test( 'SS an unreadable answer is retried, not taken as acceptance', 'pending' === $ss_q( 'SELECT status FROM rw_security_outbox' ) && 2 === (int) $ss_q( 'SELECT attempts FROM rw_security_outbox' ) );
+
+foreach ( array( 'other_install', 'other_request' ) as $ss_bad ) {
+	$ss_reply = $ss_bad;
+	$ss_due();
+	RW_Security_Submissions::flush( $ss_now );
+}
+rw_test( 'SS an answer naming another installation or request is never taken as acceptance', 'pending' === $ss_q( 'SELECT status FROM rw_security_outbox' ) && 4 === (int) $ss_q( 'SELECT attempts FROM rw_security_outbox' ) );
+$ss_reply = 'no_results';
+$ss_due();
+RW_Security_Submissions::flush( $ss_now );
+rw_test( 'SS "accepted" without results is unusable and retried', 'pending' === $ss_q( 'SELECT status FROM rw_security_outbox' ) && 5 === (int) $ss_q( 'SELECT attempts FROM rw_security_outbox' ) );
 
 // Held and rejected.
 $ss_reset();
@@ -158,18 +206,45 @@ rw_test( 'SS a rejected submission (e.g. the same identity with a different payl
 
 // Capability negotiation.
 $ss_reset();
-$ss_caps = array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v1' ), 'source_revisions' => array( 'native-policy.v2' ) );
+$ss_caps = $ss_mkcaps( array(), array( 'source_revisions' => array( 'native-policy.v2' ) ) );
 $ss_h1   = RW_Security_Submissions::enqueue( $ss_run(), $ss_result, $ss_now );
 $ss_reset();
-$ss_caps = array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v2' ), 'source_revisions' => array( 'native-policy.v1.1' ) );
+$ss_caps = $ss_mkcaps( array( 'submission_schemas' => array( 'security.assessment-submission/v2' ) ) );
 $ss_h2   = RW_Security_Submissions::enqueue( $ss_run(), $ss_result, $ss_now );
 RW_Security_Submissions::flush( $ss_now );
 rw_test( 'SS a revision or submission schema Security Core does not declare is held and not sent', 'held' === $ss_h1 && 'held' === $ss_h2 && array() === $ss_posts );
-$ss_caps = array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v1' ), 'source_revisions' => array( 'native-policy.v1.1' ) );
+$ss_caps = $ss_mkcaps();
 RW_Security_Submissions::flush( $ss_now + 60 );
 rw_test( 'SS within the cache window Security Core is not asked again', array() === $ss_posts && 'held' === $ss_q( 'SELECT status FROM rw_security_outbox' ) );
 RW_Security_Submissions::flush( $ss_now + RW_Security_Submissions::CAPS_TTL + 1 );
 rw_test( 'SS once declared, held rows are released and delivered once', 1 === count( $ss_posts ) && 0 === (int) $ss_q( 'SELECT COUNT(*) FROM rw_security_outbox' ) );
+$ss_bad_caps = array(
+	'switched off'                => $ss_mkcaps( array( 'enabled' => false ) ),
+	'enabled given as a string'   => $ss_mkcaps( array( 'enabled' => 'true' ) ),
+	'another response schema'     => $ss_mkcaps( array( 'response_schema' => 'security.assessment-response/v2' ) ),
+	'another result schema'       => $ss_mkcaps( array(), array( 'result_schema' => 'security.native-policy-result/v2' ) ),
+	'another response auth'       => $ss_mkcaps( array(), array( 'response_authentication' => 'none' ) ),
+	'another source'              => $ss_mkcaps( array(), array( 'source' => 'wordfence' ) ),
+	'a narrower collection window' => $ss_mkcaps( array(), array(), array( 'max_request_duration_seconds' => 30 ) ),
+	'a narrower clock skew'       => $ss_mkcaps( array(), array(), array( 'max_clock_skew_seconds' => 2 ) ),
+	'no policy'                   => $ss_mkcaps( array( 'policy' => null ) ),
+	'the old draft shape'         => array( 'schema' => 'security.core-capabilities/v1', 'submission_schemas' => array( 'security.assessment-submission/v1' ), 'source_revisions' => array( 'native-policy.v1.1' ) ),
+);
+$ss_bad_hit = array();
+foreach ( $ss_bad_caps as $ss_label => $ss_c ) {
+	if ( array() !== RW_Security_Submissions::accepted_revisions( $ss_c ) ) {
+		$ss_bad_hit[] = $ss_label;
+	}
+}
+rw_test( 'SS an incompatible capabilities declaration accepts nothing' . ( $ss_bad_hit ? ': ' . implode( ', ', $ss_bad_hit ) : '' ), array() === $ss_bad_hit );
+rw_test( 'SS the agreed declaration accepts native-policy.v1.1, and never a revision the portal does not produce', array( 'native-policy.v1.1' ) === RW_Security_Submissions::accepted_revisions( $ss_mkcaps() ) && array( 'native-policy.v1.1' ) === RW_Security_Submissions::accepted_revisions( $ss_mkcaps( array(), array( 'source_revisions' => array( 'native-policy.v1.1', 'native-policy.v9' ) ) ) ) );
+$ss_reset();
+$ss_gets = 0;
+RW_Security_Submissions::accepts( 'native-policy.v1.1', $ss_now );
+RW_Security_Submissions::accepts( 'native-policy.v1.1', $ss_now + 899 );
+RW_Security_Submissions::accepts( 'native-policy.v1.1', $ss_now + 900 );
+rw_test( 'SS capabilities are refreshed every 15 minutes', 2 === $ss_gets );
+
 $ss_reset();
 $ss_caps = array( 'nope' => true );
 rw_test( 'SS when Security Core does not answer capabilities, everything is held', 'held' === RW_Security_Submissions::enqueue( $ss_run(), $ss_result, $ss_now ) );

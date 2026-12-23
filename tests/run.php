@@ -4146,6 +4146,7 @@ require __DIR__ . '/security-coverage.php';
 require __DIR__ . '/maintenance-windows.php';
 require __DIR__ . '/account-health.php';
 require __DIR__ . '/customer-report.php';
+require __DIR__ . '/css-balance.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

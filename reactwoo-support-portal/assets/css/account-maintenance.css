@@ -3185,6 +3185,8 @@
 }
 .rw-maint-monitoring li .rw-maint-site-meta {
 	display: block;
+}
+
 /* Monthly report (P3-08). */
 .rw-maint-report {
 	display: grid;

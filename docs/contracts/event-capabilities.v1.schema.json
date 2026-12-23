@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/event-capabilities/v1",
+  "title": "maint.event-capabilities/v1",
+  "x-status": "stable",
+  "description": "The portal's answer to the hub-signed GET /reactwoo/v1/hub/events/capabilities (N2, portal 0.5.43+): which maint.event/v1 types and optional detail fields it files. The hub holds events of any other type (status 'held', never dead-lettered) and sends them once a portal that lists the type is installed. A portal without this route (404) is treated as accepting only the types filed since P3-07.",
+  "type": "object",
+  "required": ["schema", "event_schema", "portal_version", "types", "details"],
+  "properties": {
+    "schema": { "const": "maint.event-capabilities/v1" },
+    "event_schema": { "const": "maint.event/v1" },
+    "portal_version": { "type": "string", "maxLength": 20 },
+    "types": { "type": "array", "items": { "type": "string", "pattern": "^[a-z_]{1,32}$" }, "uniqueItems": true },
+    "details": { "type": "array", "items": { "type": "string", "pattern": "^[a-z_]{1,32}$" }, "uniqueItems": true }
+  },
+  "additionalProperties": false
+}

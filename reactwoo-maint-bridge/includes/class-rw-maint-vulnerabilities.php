@@ -58,6 +58,10 @@
  *   finding is kept as it was ("preserved") and is not reported as fixed.
  * - High and critical findings raise one Flow incident per site and
  *   vulnerability ('vuln_found'), with the version that fixes it.
+ * - Alerts are recorded in their own ledger (rw_maint_vuln_alerts), not
+ *   only on the finding, so an unchanged finding never alerts twice even if
+ *   its stored copy loses the flag (H2). A finding that comes back after it
+ *   was resolved is a new occurrence: a new incident, linked to the last.
  * - A finding with no numeric score does not raise an incident. If it is
  *   scored high on a later run, it raises one then (once per finding).
  *
@@ -100,6 +104,8 @@ class RW_Maint_Vulnerabilities {
 	const BLOCK_MAX      = 86400;
 	const INVENTORY_STALE_AFTER = 172800; // A MainWP sync older than 48 hours cannot resolve a finding.
 	const INVENTORY_STATE       = 'rw_maint_vuln_inventory_state';
+	const ALERTS                = 'rw_maint_vuln_alerts';
+	const ALERTS_KEEP           = 34560000; // Closed alert records are kept 400 days.
 
 	/**
 	 * @var resource|null
@@ -639,6 +645,96 @@ class RW_Maint_Vulnerabilities {
 		}
 
 		return $after;
+	}
+
+	/**
+	 * Decide which findings alert, and keep the alert ledger (H2). Pure.
+	 *
+	 * Ledger entries are keyed like findings (site|vuln|type:slug), so one
+	 * site's record never affects another's. Each entry holds the current
+	 * occurrence, its dedupe key, and whether it is open.
+	 *
+	 * - A finding alerted before the ledger existed (alerted flag only) is
+	 *   recorded as occurrence 1 under its existing key. No resend.
+	 * - A finding whose entry is open does not alert again, and gets its
+	 *   alerted flag back if the stored copy lost it.
+	 * - A resolved finding closes its entry.
+	 * - A finding that alerts with a closed entry is the next occurrence: a
+	 *   new key, sent with the previous key so the incidents are linked.
+	 * - Closed entries are dropped after ALERTS_KEEP.
+	 *
+	 * @param array<string,array<string,mixed>> $ledger   Stored ledger.
+	 * @param array<string,array<string,mixed>> $before   Stored findings.
+	 * @param array<string,array<string,mixed>> $after    This run (after carry_over and preserve).
+	 * @param array<string,array<string,mixed>> $resolved Resolved this run.
+	 * @param int                               $now      Time.
+	 * @return array{ledger:array<string,array<string,mixed>>,after:array<string,array<string,mixed>>,send:array<int,array{key:string,finding:array<string,mixed>,occurrence:int,previous:string}>}
+	 */
+	public static function plan_alerts( array $ledger, array $before, array $after, array $resolved, $now ) {
+		$now = (int) $now;
+		$key = static function ( array $f, $occurrence ) {
+			return class_exists( 'RW_Maint_Events' ) ? RW_Maint_Events::dedupe_key( 'vuln_found', (int) $f['site'], RW_Maint_Events::vuln_marker( $f, $occurrence ) ) : '';
+		};
+		foreach ( array( $before, $after ) as $set ) {
+			foreach ( $set as $k => $f ) {
+				if ( is_array( $f ) && ! empty( $f['alerted'] ) && ! isset( $ledger[ $k ] ) ) {
+					$ledger[ $k ] = array(
+						'site'        => (int) $f['site'],
+						'occurrence'  => 1,
+						'dedupe_key'  => $key( $f, 1 ),
+						'alerted_at'  => $now,
+						'open'        => true,
+						'resolved_at' => 0,
+					);
+				}
+			}
+		}
+		foreach ( array_keys( $resolved ) as $k ) {
+			if ( isset( $ledger[ $k ] ) && ! empty( $ledger[ $k ]['open'] ) ) {
+				$ledger[ $k ]['open']        = false;
+				$ledger[ $k ]['resolved_at'] = $now;
+			}
+		}
+		$send = array();
+		foreach ( $after as $k => $f ) {
+			$entry = isset( $ledger[ $k ] ) && is_array( $ledger[ $k ] ) ? $ledger[ $k ] : null;
+			if ( null !== $entry && ! empty( $entry['open'] ) ) {
+				$after[ $k ]['alerted'] = true;
+				continue;
+			}
+			unset( $after[ $k ]['alerted'] );
+			if ( ! self::alerts( $f ) ) {
+				continue;
+			}
+			$occurrence   = null === $entry ? 1 : max( 1, (int) $entry['occurrence'] ) + 1;
+			$previous     = null === $entry ? '' : (string) $entry['dedupe_key'];
+			$ledger[ $k ] = array(
+				'site'        => (int) $f['site'],
+				'occurrence'  => $occurrence,
+				'dedupe_key'  => $key( $f, $occurrence ),
+				'alerted_at'  => $now,
+				'open'        => true,
+				'resolved_at' => 0,
+			);
+			$after[ $k ]['alerted'] = true;
+			$send[]                 = array(
+				'key'        => (string) $k,
+				'finding'    => $f,
+				'occurrence' => $occurrence,
+				'previous'   => $previous,
+			);
+		}
+		foreach ( $ledger as $k => $entry ) {
+			if ( ! is_array( $entry ) || ( empty( $entry['open'] ) && (int) $entry['resolved_at'] < $now - self::ALERTS_KEEP ) ) {
+				unset( $ledger[ $k ] );
+			}
+		}
+
+		return array(
+			'ledger' => $ledger,
+			'after'  => $after,
+			'send'   => $send,
+		);
 	}
 
 	/**
@@ -1249,10 +1345,15 @@ class RW_Maint_Vulnerabilities {
 			RW_Maint_Observations::record( (int) $f['site'], 'vuln', 'found', 'wordfence_intelligence', null, $now, substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'] . ': ' . $f['title'], 0, 191 ), $f['score'] );
 		}
 		$status['alerted'] = 0;
-		foreach ( $after as $k => $f ) {
-			if ( empty( $f['alerted'] ) && self::alerts( $f ) && class_exists( 'RW_Maint_Events' ) ) {
-				RW_Maint_Events::vuln_found( $f ); // Kept in the outbox if the portal is down.
-				$after[ $k ]['alerted'] = true;
+		if ( class_exists( 'RW_Maint_Events' ) ) {
+			// H2: the ledger decides, so an unchanged finding never alerts twice
+			// and a returning one is a new, linked occurrence.
+			$ledger = get_option( self::ALERTS, array() );
+			$plan   = self::plan_alerts( is_array( $ledger ) ? $ledger : array(), $before, $after, $change['resolved'], $now );
+			$after  = $plan['after'];
+			update_option( self::ALERTS, $plan['ledger'], false );
+			foreach ( $plan['send'] as $item ) {
+				RW_Maint_Events::vuln_found( $item['finding'], $item['occurrence'], $item['previous'] ); // Kept in the outbox if the portal is down.
 				++$status['alerted'];
 			}
 		}

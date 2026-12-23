@@ -78,11 +78,13 @@ class RW_Hub_Events {
 		if ( 'vuln_found' === $type ) {
 			$meta = self::vuln_meta( $meta, $event, $host );
 		}
+		$previous = self::previous_item( $type, $event );
+		$recur    = self::recurrence_note( $event, $previous );
 		$item = call_user_func(
 			$create,
 			array(
 				'title'            => false !== strpos( $meta[0], '%s' ) ? sprintf( $meta[0], $host ) : $meta[0],
-				'description'      => self::describe( $type, $event, (string) $site->site_url ),
+				'description'      => $recur . self::describe( $type, $event, (string) $site->site_url ),
 				'source'           => 'system_event',
 				'item_type'        => $meta[2],
 				'product'          => 'managed_maintenance',
@@ -109,16 +111,63 @@ class RW_Hub_Events {
 					'event'           => $type,
 					'flow_item_id'    => (int) $item['item_id'],
 					'duplicate'       => empty( $item['created'] ),
+					'previous_item'   => $previous,
 				)
 			);
 		}
 
-		return array(
+		$out = array(
 			'received'  => true,
 			'filed'     => true,
 			'reference' => 'RW-' . (int) $item['item_id'],
 			'duplicate' => empty( $item['created'] ),
 		);
+		if ( $previous > 0 ) {
+			$out['previous_reference'] = 'RW-' . $previous;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * The Flow item of the previous occurrence of a returning vulnerability
+	 * (H2). Only a key for the same event type and the same portal site is
+	 * looked up, so an event can never link to another site's incident.
+	 *
+	 * @param string              $type  Event type.
+	 * @param array<string,mixed> $event Event.
+	 * @return int Item id, or 0.
+	 */
+	public static function previous_item( $type, array $event ) {
+		$d    = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
+		$prev = isset( $d['previous_dedupe_key'] ) && is_string( $d['previous_dedupe_key'] ) ? $d['previous_dedupe_key'] : '';
+		$site = isset( $event['portal_site_id'] ) ? (int) $event['portal_site_id'] : 0;
+		if ( 'vuln_found' !== $type || '' === $prev || $site <= 0 || 1 !== preg_match( '/^hub:vuln_found:' . $site . ':[0-9a-f]{16}$/', $prev ) || ( isset( $event['dedupe_key'] ) && $prev === $event['dedupe_key'] ) ) {
+			return 0;
+		}
+		$find = apply_filters( 'rw_portal_support_find_item', 'RWF_Intake::find_by_dedupe_key' );
+		if ( ! is_callable( $find ) ) {
+			return 0;
+		}
+
+		return max( 0, (int) call_user_func( $find, $prev ) );
+	}
+
+	/**
+	 * First lines of the description for a returning vulnerability.
+	 *
+	 * @param array<string,mixed> $event    Event.
+	 * @param int                 $previous Previous item id, or 0.
+	 * @return string
+	 */
+	private static function recurrence_note( array $event, $previous ) {
+		$d          = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
+		$occurrence = isset( $d['occurrence'] ) && is_numeric( $d['occurrence'] ) ? (int) $d['occurrence'] : 1;
+		if ( $occurrence < 2 ) {
+			return '';
+		}
+
+		return 'This vulnerability came back after it had been resolved (occurrence ' . $occurrence . ').' . ( $previous > 0 ? ' Previous incident: RW-' . (int) $previous . '.' : '' ) . "\n\n";
 	}
 
 	/**

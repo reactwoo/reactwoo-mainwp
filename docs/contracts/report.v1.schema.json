@@ -1,0 +1,458 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/report/v1",
+  "title": "maint.report/v1",
+  "x-status": "draft",
+  "description": "Monthly customer report for one site (P3-08, ADR-012). Built on the portal from the hub's stored figures (maint.report-data/v1 from /reactwoo-maint/v1/report) plus completed support tickets, next steps and agency branding. Every section carries its source and when it was measured. Missing data is unknown, not_measured or none, never filled in; there is no overall health score.",
+  "type": "object",
+  "required": [
+    "schema",
+    "site",
+    "period",
+    "generated_at",
+    "brand",
+    "history",
+    "uptime",
+    "backups",
+    "drill",
+    "vulnerabilities",
+    "updates",
+    "performance",
+    "tickets",
+    "next_steps"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "maint.report/v1"
+    },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "host"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "host": {
+          "type": "string",
+          "maxLength": 253
+        }
+      }
+    },
+    "period": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "month",
+        "label",
+        "from",
+        "to",
+        "timezone"
+      ],
+      "properties": {
+        "month": {
+          "type": "string",
+          "pattern": "^\\d{4}-(0[1-9]|1[0-2])$"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "from": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "to": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "timezone": {
+          "type": "string",
+          "maxLength": 64
+        }
+      }
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "brand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "support_name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "support_name": {
+          "type": "string",
+          "maxLength": 120
+        }
+      }
+    },
+    "history": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "partial",
+        "note"
+      ],
+      "properties": {
+        "partial": {
+          "type": "boolean",
+          "description": "The period starts more than 35 days back, so raw history (backups, outages, vulnerabilities) may be incomplete."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        }
+      }
+    },
+    "uptime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "uptime_pct",
+        "coverage_pct",
+        "down_minutes",
+        "unknown_minutes",
+        "outages",
+        "source",
+        "measured_at"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "measured",
+            "unknown"
+          ]
+        },
+        "uptime_pct": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Over the monitored time only; coverage_pct says how much of the period that was."
+        },
+        "coverage_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "down_minutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown_minutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "outages": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "started_at",
+              "ended_at",
+              "minutes"
+            ],
+            "properties": {
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "ended_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "minutes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "backups": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "successful",
+        "failed",
+        "last_success_at",
+        "source",
+        "measured_at"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "measured",
+            "partial",
+            "unknown"
+          ]
+        },
+        "successful": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "failed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "last_success_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "drill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "at",
+        "source",
+        "measured_at"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "pass",
+            "fail",
+            "skipped",
+            "none"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "vulnerabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "found",
+        "resolved",
+        "open_now",
+        "source",
+        "measured_at"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "measured",
+            "partial"
+          ]
+        },
+        "found": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/vuln"
+          }
+        },
+        "resolved": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/vuln"
+          }
+        },
+        "open_now": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "Only when the period ends at the time of building."
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "updates": {
+      "$ref": "#/$defs/not_measured"
+    },
+    "performance": {
+      "$ref": "#/$defs/not_measured"
+    },
+    "tickets": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "completed",
+        "items",
+        "source",
+        "measured_at"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "measured",
+            "unknown"
+          ]
+        },
+        "completed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "items": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "completed_at"
+            ],
+            "properties": {
+              "title": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "completed_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "measured_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "next_steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "string",
+        "maxLength": 200
+      }
+    }
+  },
+  "$defs": {
+    "vuln": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "cvss",
+        "at"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "maxLength": 191
+        },
+        "cvss": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 10
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "not_measured": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "note"
+      ],
+      "properties": {
+        "state": {
+          "const": "not_measured"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    }
+  }
+}

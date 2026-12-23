@@ -103,6 +103,13 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 	}
 	?>
 
+	<?php if ( ! empty( $rw_view['report'] ) && is_array( $rw_view['report'] ) ) : ?>
+		<?php
+		$rw_report = $rw_view['report'];
+		include RW_PORTAL_DIR . 'templates/partials/monthly-report.php';
+		?>
+	<?php endif; ?>
+
 	<?php if ( ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['maintenance'] ) ) : ?>
 		<?php
 		$maintenance = $rw_view['maintenance'];
@@ -112,6 +119,19 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 
 	<section class="rw-maint-reports-band" id="rw-maint-reports" aria-labelledby="rw-maint-reports-title">
 		<h2 id="rw-maint-reports-title">Reports and support</h2>
+		<?php if ( ! empty( $rw_view['monthly_reports'] ) ) : ?>
+			<article class="rw-maint-panel rw-maint-panel--paper" data-status-card="monthly-reports">
+				<h3>Monthly reports</h3>
+				<ul class="rw-maint-report-list">
+					<?php foreach ( $rw_view['monthly_reports'] as $rw_link ) : ?>
+						<li>
+							<a href="<?php echo esc_url( $rw_link['view'] . '#rw-maint-report' ); ?>"><?php echo esc_html( $rw_link['month'] ); ?></a>
+							<a class="rw-maint-site-meta" href="<?php echo esc_url( $rw_link['print'] ); ?>" target="_blank" rel="noopener">Print or save as PDF</a>
+						</li>
+					<?php endforeach; ?>
+				</ul>
+			</article>
+		<?php endif; ?>
 		<div class="rw-maint-row rw-maint-row-2">
 			<article class="rw-maint-panel rw-maint-panel--paper">
 				<h3>Report preferences</h3>

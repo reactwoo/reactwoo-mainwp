@@ -226,6 +226,19 @@ class RW_Maint_Events {
 	 * @return bool Delivered.
 	 */
 	public static function vuln_found( array $f, $occurrence = 1, $previous = '' ) {
+		return self::send( self::build_vuln_found( $f, $occurrence, $previous ) );
+	}
+
+	/**
+	 * The vuln_found event, built but not sent (N1: queued before the alert
+	 * ledger is saved).
+	 *
+	 * @param array<string,mixed> $f          Finding.
+	 * @param int                 $occurrence 1 for the first time.
+	 * @param string              $previous   Dedupe key of the previous occurrence.
+	 * @return array<string,mixed>
+	 */
+	public static function build_vuln_found( array $f, $occurrence = 1, $previous = '' ) {
 		$details = array(
 			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
 			'title'     => substr( (string) $f['title'], 0, 160 ),
@@ -235,7 +248,7 @@ class RW_Maint_Events {
 			'cve'       => substr( (string) $f['cve'], 0, 24 ),
 		);
 
-		return self::send( self::vuln_event( 'vuln_found', $f, $details, $occurrence, $previous ) );
+		return self::vuln_event( 'vuln_found', $f, $details, $occurrence, $previous );
 	}
 
 	/**
@@ -250,6 +263,18 @@ class RW_Maint_Events {
 	 * @return bool Delivered.
 	 */
 	public static function vuln_needs_review( array $f, $occurrence = 1, $previous = '' ) {
+		return self::send( self::build_vuln_needs_review( $f, $occurrence, $previous ) );
+	}
+
+	/**
+	 * The vuln_needs_review event, built but not sent.
+	 *
+	 * @param array<string,mixed> $f          Finding.
+	 * @param int                 $occurrence 1 for the first time.
+	 * @param string              $previous   Dedupe key of the previous occurrence.
+	 * @return array<string,mixed>
+	 */
+	public static function build_vuln_needs_review( array $f, $occurrence = 1, $previous = '' ) {
 		$details = array(
 			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
 			'title'     => substr( (string) $f['title'], 0, 160 ),
@@ -258,7 +283,7 @@ class RW_Maint_Events {
 			'cve'       => substr( (string) $f['cve'], 0, 24 ),
 		);
 
-		return self::send( self::vuln_event( 'vuln_needs_review', $f, $details, $occurrence, $previous ) );
+		return self::vuln_event( 'vuln_needs_review', $f, $details, $occurrence, $previous );
 	}
 
 	/**
@@ -298,6 +323,63 @@ class RW_Maint_Events {
 		}
 
 		return self::deliver( $row );
+	}
+
+	/**
+	 * Store an event durably without sending it (N1). Safe to repeat: the
+	 * same dedupe key is stored once.
+	 *
+	 * @param array<string,mixed> $event Event.
+	 * @return bool Stored.
+	 */
+	public static function queue( array $event ) {
+		if ( ! isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) || '' === (string) $event['dedupe_key'] ) {
+			return false;
+		}
+		if ( false === apply_filters( 'rw_maint_event_queue_allowed', true, $event ) ) {
+			return false; // Tests: a storage failure.
+		}
+		if ( self::table_ready() ) {
+			return null !== self::enqueue( $event );
+		}
+		$box                         = get_option( self::OUTBOX, array() );
+		$box                         = is_array( $box ) ? $box : array();
+		$box[ $event['dedupe_key'] ] = $event;
+
+		return (bool) update_option( self::OUTBOX, $box, false ) || isset( $box[ $event['dedupe_key'] ] );
+	}
+
+	/**
+	 * Try to deliver events already stored with queue(). Undelivered ones stay
+	 * stored for the next flush.
+	 *
+	 * @param array<int,array<string,mixed>> $events Events.
+	 * @return int Delivered.
+	 */
+	public static function deliver_queued( array $events ) {
+		$sent = 0;
+		foreach ( $events as $event ) {
+			if ( self::table_ready() ) {
+				$row = self::row( (string) $event['dedupe_key'] );
+				if ( null !== $row && self::deliver( $row ) ) {
+					++$sent;
+				}
+				continue;
+			}
+			$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
+			if ( ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] ) ) {
+				$box = get_option( self::OUTBOX, array() );
+				$box = is_array( $box ) ? $box : array();
+				unset( $box[ $event['dedupe_key'] ] );
+				update_option( self::OUTBOX, $box, false );
+				self::audit( 'event_sent', $event );
+				++$sent;
+			} else {
+				self::audit( 'event_queued', $event );
+			}
+		}
+
+		return $sent;
 	}
 
 	/**

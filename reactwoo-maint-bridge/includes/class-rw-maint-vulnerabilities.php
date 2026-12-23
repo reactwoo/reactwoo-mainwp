@@ -1446,20 +1446,43 @@ class RW_Maint_Vulnerabilities {
 			// H2: the ledger decides, so an unchanged finding never alerts twice
 			// and a returning one is a new, linked occurrence.
 			$ledger = get_option( self::ALERTS, array() );
-			$plan   = self::plan_alerts( is_array( $ledger ) ? $ledger : array(), $before, $after, $change['resolved'], $now );
+			$ledger = is_array( $ledger ) ? $ledger : array();
+			$plan   = self::plan_alerts( $ledger, $before, $after, $change['resolved'], $now );
 			$after  = $plan['after'];
-			update_option( self::ALERTS, $plan['ledger'], false );
+			// N1: each event is stored in the outbox before the ledger says it
+			// was sent. An event that cannot be stored keeps its old ledger entry,
+			// so the next scan plans it again with the same key. A crash between
+			// the two writes leaves a stored event and an unsaved ledger: the next
+			// scan plans the same key, which the outbox already holds once.
+			$queued                 = array();
 			$status['review_filed'] = 0;
+			$status['queue_failed'] = 0;
 			foreach ( $plan['send'] as $item ) {
-				// Kept in the outbox if the portal is down.
-				if ( 'vuln_needs_review' === $item['type'] ) {
-					RW_Maint_Events::vuln_needs_review( $item['finding'], $item['occurrence'], $item['previous'] );
-					++$status['review_filed'];
+				$event = 'vuln_needs_review' === $item['type']
+					? RW_Maint_Events::build_vuln_needs_review( $item['finding'], $item['occurrence'], $item['previous'] )
+					: RW_Maint_Events::build_vuln_found( $item['finding'], $item['occurrence'], $item['previous'] );
+				if ( RW_Maint_Events::queue( $event ) ) {
+					$queued[] = $event;
+					if ( 'vuln_needs_review' === $item['type'] ) {
+						++$status['review_filed'];
+					} else {
+						++$status['alerted'];
+					}
 					continue;
 				}
-				RW_Maint_Events::vuln_found( $item['finding'], $item['occurrence'], $item['previous'] );
-				++$status['alerted'];
+				++$status['queue_failed'];
+				if ( isset( $ledger[ $item['key'] ] ) ) {
+					$plan['ledger'][ $item['key'] ] = $ledger[ $item['key'] ];
+				} else {
+					unset( $plan['ledger'][ $item['key'] ] );
+				}
+				if ( 'vuln_found' === $item['type'] ) {
+					unset( $after[ $item['key'] ]['alerted'] );
+				}
 			}
+			do_action( 'rw_maint_vuln_alerts_queued', $queued ); // Tests: simulate a crash before the ledger is saved.
+			update_option( self::ALERTS, $plan['ledger'], false );
+			RW_Maint_Events::deliver_queued( $queued );
 		}
 		foreach ( $change['resolved'] as $f ) {
 			RW_Maint_Observations::record( (int) $f['site'], 'vuln', 'resolved', 'wordfence_intelligence', null, $now, substr( $f['type'] . ' ' . $f['slug'] . ': ' . $f['title'], 0, 191 ), isset( $f['score'] ) ? $f['score'] : null );

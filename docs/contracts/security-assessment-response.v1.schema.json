@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/security-assessment-response/v1",
+  "title": "security.assessment-response/v1",
+  "x-status": "draft",
+  "x-owner": "API (reactwoo-api #48). This is the portal's consumer view of the shape agreed in reactwoo-mainwp #89 comment 8003299729; the API's schema is authoritative.",
+  "description": "Security Core's answer to POST /v1/security/assessments. Durable commit before acknowledgement; an identical accepted retry returns the original outcome; held may be re-evaluated; expired evidence is kept as history only. The portal deletes its outbox row only when installation_id, portal_site_id, run_uid and request_id all match what it sent.",
+  "type": "object",
+  "required": [
+    "schema",
+    "installation_id",
+    "portal_site_id",
+    "run_uid",
+    "request_id",
+    "outcome",
+    "reason_code",
+    "processed_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "security.assessment-response/v1"
+    },
+    "installation_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "portal_site_id": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "run_uid": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "outcome": {
+      "enum": [
+        "accepted",
+        "held",
+        "rejected"
+      ]
+    },
+    "reason_code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "processed_at": {
+      "type": "string"
+    },
+    "results": {
+      "type": "array",
+      "description": "Required when accepted; a complete native response has three.",
+      "items": {
+        "type": "object",
+        "required": [
+          "finding",
+          "projection",
+          "finding_revision",
+          "verification"
+        ],
+        "properties": {
+          "finding": {
+            "type": "object",
+            "description": "security.finding/v1 (API-owned)."
+          },
+          "projection": {
+            "type": "object",
+            "required": [
+              "accepted",
+              "decision",
+              "checkpoint"
+            ],
+            "properties": {
+              "accepted": {
+                "type": "boolean"
+              },
+              "decision": {
+                "type": "string"
+              },
+              "checkpoint": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "lastObservedAt": {
+                    "type": "string"
+                  },
+                  "validUntil": {
+                    "type": "string"
+                  },
+                  "reviewRequired": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          },
+          "finding_revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "Positive and monotonic; null when there is no checkpoint."
+          },
+          "verification": {
+            "type": "object",
+            "required": [
+              "verified",
+              "reason_code"
+            ],
+            "properties": {
+              "verified": {
+                "type": "boolean"
+              },
+              "reason_code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

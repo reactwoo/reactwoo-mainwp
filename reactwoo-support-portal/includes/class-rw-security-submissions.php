@@ -27,9 +27,17 @@
  *   in the database, so a cloned database cannot act as this installation;
  * - every attempt uses a fresh transport nonce; a retried submission with
  *   the same run_uid, request_id and payload returns the original outcome;
- * - Security Core answers security.assessment-outcome/v1 with the
- *   submission identity, an outcome (accepted, held, rejected), a fixed
- *   reason code and per-finding projections.
+ * - POST /v1/security/assessments; Security Core answers
+ *   security.assessment-response/v1 echoing installation_id,
+ *   portal_site_id, run_uid and request_id, with an outcome (accepted,
+ *   held, rejected), a nullable reason_code, processed_at and per-finding
+ *   results (finding, projection, finding_revision, verification);
+ * - GET /v1/security/capabilities (security.capabilities/v1), refreshed
+ *   every 15 minutes; anything unavailable or incompatible is held.
+ *
+ * Final contract direction: reactwoo-mainwp #89 comment 8003299729. The API
+ * owner owns the endpoints, persistence, finding revisions, verification
+ * policy and Flow.
  *
  * Off unless rw_security_submissions_enabled is '1' and the URL, key and
  * installation id are all configured.
@@ -46,14 +54,16 @@ final class RW_Security_Submissions {
 	const URL_OPTION    = 'rw_security_core_url';
 	const KEY_CONSTANT  = 'RW_SECURITY_CORE_KEY';
 	const INSTALLATION  = 'RW_SECURITY_INSTALLATION_ID';
-	const OUTCOME       = 'security.assessment-outcome/v1';
+	const RESPONSE      = 'security.assessment-response/v1';
+	const CAPS_SCHEMA   = 'security.capabilities/v1';
+	const SOURCE        = 'wp_native_metadata';
+	const RESULT_SCHEMA = 'security.native-policy-result/v1';
 	const AUTH          = 'connector_hmac_v1';
 	const CAPS          = 'rw_security_core_caps';
 	const SCHEMA        = 'security.assessment-submission/v1';
-	const SUBMIT_PATH   = '/v1/security/assessment-submissions';
+	const SUBMIT_PATH   = '/v1/security/assessments';
 	const CAPS_PATH     = '/v1/security/capabilities';
-	const CAPS_TTL      = 21600;
-	const CAPS_RECHECK  = 900;
+	const CAPS_TTL      = 900;
 	const LEASE_FOR     = 300;
 	const BATCH         = 25;
 	const MAX_ATTEMPTS  = 20;
@@ -184,7 +194,7 @@ final class RW_Security_Submissions {
 		}
 		$post   = apply_filters( 'rw_security_core_post', array( __CLASS__, 'post' ) );
 		$answer = call_user_func( $post, self::SUBMIT_PATH, (string) $row['payload'] );
-		$state  = self::outcome( $answer, (string) $row['run_uid'] );
+		$state  = self::outcome( $answer, (array) json_decode( (string) $row['payload'], true ) );
 		if ( ! is_wp_error( $answer ) && 'accepted' === $state ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE id = %d AND lease_token = %s", (int) $row['id'], $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			self::run_state( (int) $row['run_id'], 'accepted', $answer );
@@ -257,8 +267,14 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * Accepted revisions from Security Core, cached. A Security Core that
-	 * does not answer accepts nothing yet: everything is held.
+	 * Whether Security Core currently accepts this source revision, from
+	 * its security.capabilities/v1 declaration (refreshed every 15 minutes).
+	 * Everything is held while Security Core is unavailable, switched off,
+	 * or declares anything this portal does not produce: this submission
+	 * schema, security.assessment-response/v1, the native source with its
+	 * result schema and connector_hmac_v1, and timing limits at least as
+	 * wide as the portal's own (60 s collection, 5 s skew). A capability
+	 * declaration is not authorisation; Security Core still decides.
 	 *
 	 * @param string $revision source_revision.
 	 * @param int    $now      Time.
@@ -271,22 +287,51 @@ final class RW_Security_Submissions {
 		if ( $force || null === $caps || (int) $now - (int) $caps['checked_at'] >= self::CAPS_TTL ) {
 			$get    = apply_filters( 'rw_security_core_get', array( __CLASS__, 'get' ) );
 			$answer = call_user_func( $get, self::CAPS_PATH );
-			if ( is_array( $answer ) && isset( $answer['schema'], $answer['source_revisions'], $answer['submission_schemas'] ) && 'security.core-capabilities/v1' === $answer['schema'] && is_array( $answer['source_revisions'] ) && is_array( $answer['submission_schemas'] ) ) {
-				// Both must be declared: this submission schema and the revision.
-				$caps = array(
-					'revisions'  => in_array( self::SCHEMA, $answer['submission_schemas'], true ) ? array_values( array_filter( $answer['source_revisions'], 'is_string' ) ) : array(),
-					'checked_at' => (int) $now,
-				);
-			} elseif ( null === $caps ) {
-				// Unknown: assume nothing is accepted; ask again in CAPS_RECHECK.
-				$caps = array( 'revisions' => array(), 'checked_at' => (int) $now - self::CAPS_TTL + self::CAPS_RECHECK );
-			} else {
-				$caps['checked_at'] = (int) $now - self::CAPS_TTL + self::CAPS_RECHECK;
-			}
+			// Unavailable or unreadable: accept nothing until the next refresh.
+			$caps = array(
+				'revisions'  => is_array( $answer ) ? self::accepted_revisions( $answer ) : array(),
+				'checked_at' => (int) $now,
+			);
 			update_option( self::CAPS, $caps, false );
 		}
 
 		return in_array( (string) $revision, $caps['revisions'], true );
+	}
+
+	/**
+	 * Source revisions a security.capabilities/v1 declaration lets this
+	 * portal submit; none when anything is incompatible.
+	 *
+	 * @param array<string,mixed> $caps Declaration.
+	 * @return array<int,string>
+	 */
+	public static function accepted_revisions( array $caps ) {
+		$sa = isset( $caps['security_assessments'] ) && is_array( $caps['security_assessments'] ) ? $caps['security_assessments'] : null;
+		if ( self::CAPS_SCHEMA !== ( isset( $caps['schema'] ) ? $caps['schema'] : '' ) || null === $sa || true !== ( isset( $sa['enabled'] ) ? $sa['enabled'] : null ) ) {
+			return array();
+		}
+		if ( ! isset( $sa['submission_schemas'] ) || ! is_array( $sa['submission_schemas'] ) || ! in_array( self::SCHEMA, $sa['submission_schemas'], true ) || self::RESPONSE !== ( isset( $sa['response_schema'] ) ? $sa['response_schema'] : '' ) ) {
+			return array();
+		}
+		$policy = isset( $sa['policy'] ) && is_array( $sa['policy'] ) ? $sa['policy'] : array();
+		$window = isset( $policy['max_request_duration_seconds'] ) ? $policy['max_request_duration_seconds'] : null;
+		$skew   = isset( $policy['max_clock_skew_seconds'] ) ? $policy['max_clock_skew_seconds'] : null;
+		if ( ! is_int( $window ) || ! is_int( $skew ) || $window < RW_Security_Assessment_Policy::MAX_COLLECTION || $skew < RW_Security_Assessment_Policy::SKEW ) {
+			return array();
+		}
+		$out = array();
+		foreach ( isset( $sa['sources'] ) && is_array( $sa['sources'] ) ? $sa['sources'] : array() as $src ) {
+			if ( ! is_array( $src ) || self::SOURCE !== ( isset( $src['source'] ) ? $src['source'] : '' ) || self::RESULT_SCHEMA !== ( isset( $src['result_schema'] ) ? $src['result_schema'] : '' ) || self::AUTH !== ( isset( $src['response_authentication'] ) ? $src['response_authentication'] : '' ) || ! isset( $src['source_revisions'] ) || ! is_array( $src['source_revisions'] ) ) {
+				continue;
+			}
+			foreach ( $src['source_revisions'] as $rev ) {
+				if ( is_string( $rev ) && in_array( $rev, RW_Security_Assessment_Policy::REVISIONS, true ) ) {
+					$out[] = $rev;
+				}
+			}
+		}
+
+		return array_values( array_unique( $out ) );
 	}
 
 	/**
@@ -392,22 +437,60 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * Read Security Core's answer: accepted, held, rejected, mismatch (an
-	 * answer for another submission) or '' (unusable).
+	 * Read Security Core's security.assessment-response/v1: accepted, held,
+	 * rejected, mismatch (an answer naming a different installation, site,
+	 * run or request) or '' (unusable, so retried).
 	 *
-	 * @param mixed  $answer  Decoded answer or WP_Error.
-	 * @param string $run_uid This submission.
+	 * @param mixed               $answer Decoded answer or WP_Error.
+	 * @param array<string,mixed> $sent   The submission that was sent.
 	 * @return string
 	 */
-	public static function outcome( $answer, $run_uid ) {
-		if ( ! is_array( $answer ) || self::OUTCOME !== ( isset( $answer['schema'] ) ? $answer['schema'] : '' ) || ! isset( $answer['outcome'] ) || ! is_string( $answer['outcome'] ) ) {
+	public static function outcome( $answer, array $sent ) {
+		if ( ! is_array( $answer ) || self::RESPONSE !== ( isset( $answer['schema'] ) ? $answer['schema'] : '' ) || ! isset( $answer['outcome'] ) || ! is_string( $answer['outcome'] ) ) {
 			return '';
 		}
-		if ( ! isset( $answer['run_uid'] ) || ! is_string( $answer['run_uid'] ) || ! hash_equals( (string) $run_uid, $answer['run_uid'] ) ) {
-			return 'mismatch';
+		foreach ( array( 'installation_id', 'portal_site_id', 'run_uid', 'request_id' ) as $field ) {
+			if ( ! isset( $answer[ $field ], $sent[ $field ] ) || ! is_scalar( $answer[ $field ] ) || ! hash_equals( (string) $sent[ $field ], (string) $answer[ $field ] ) ) {
+				return 'mismatch';
+			}
+		}
+		if ( 'accepted' === $answer['outcome'] && ( ! isset( $answer['results'] ) || ! is_array( $answer['results'] ) ) ) {
+			return '';
 		}
 
 		return in_array( $answer['outcome'], array( 'accepted', 'held', 'rejected' ), true ) ? $answer['outcome'] : '';
+	}
+
+	/**
+	 * The parts of Security Core's per-finding results the portal keeps on
+	 * the run: identity, decision, checkpoint state, revision and whether it
+	 * counted as verification. Never the raw answer.
+	 *
+	 * @param array<int,mixed> $results results[] from the response.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function projections( array $results ) {
+		$out = array();
+		foreach ( array_slice( $results, 0, 32 ) as $r ) {
+			if ( ! is_array( $r ) ) {
+				continue;
+			}
+			$finding    = isset( $r['finding'] ) && is_array( $r['finding'] ) ? $r['finding'] : array();
+			$projection = isset( $r['projection'] ) && is_array( $r['projection'] ) ? $r['projection'] : array();
+			$checkpoint = isset( $projection['checkpoint'] ) && is_array( $projection['checkpoint'] ) ? $projection['checkpoint'] : null;
+			$verify     = isset( $r['verification'] ) && is_array( $r['verification'] ) ? $r['verification'] : array();
+			$out[]      = array(
+				'finding_id'       => isset( $finding['finding_id'] ) && is_string( $finding['finding_id'] ) ? substr( $finding['finding_id'], 0, 191 ) : '',
+				'control_id'       => isset( $finding['control_id'] ) && is_string( $finding['control_id'] ) ? substr( $finding['control_id'], 0, 128 ) : '',
+				'accepted'         => isset( $projection['accepted'] ) && true === $projection['accepted'],
+				'decision'         => isset( $projection['decision'] ) && is_string( $projection['decision'] ) ? sanitize_key( $projection['decision'] ) : '',
+				'state'            => null !== $checkpoint && isset( $checkpoint['state'] ) && is_string( $checkpoint['state'] ) ? sanitize_key( $checkpoint['state'] ) : '',
+				'finding_revision' => isset( $r['finding_revision'] ) && is_int( $r['finding_revision'] ) && $r['finding_revision'] > 0 ? $r['finding_revision'] : null,
+				'verified'         => isset( $verify['verified'] ) && true === $verify['verified'],
+			);
+		}
+
+		return $out;
 	}
 
 	// ----- Internals --------------------------------------------------
@@ -463,10 +546,8 @@ final class RW_Security_Submissions {
 	private static function run_state( $run_id, $state, $answer = null ) {
 		global $wpdb;
 		$fields = array( 'submission_state' => $state );
-		if ( is_array( $answer ) && isset( $answer['findings'] ) && is_array( $answer['findings'] ) ) {
-			// Keep only the per-finding projections (bounded), for the
-			// customer panel; never the raw answer.
-			$fields['submission_result'] = (string) wp_json_encode( array_slice( $answer['findings'], 0, 32 ) );
+		if ( is_array( $answer ) && isset( $answer['results'] ) && is_array( $answer['results'] ) ) {
+			$fields['submission_result'] = (string) wp_json_encode( self::projections( $answer['results'] ) );
 		}
 		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
 	}
@@ -476,7 +557,7 @@ final class RW_Security_Submissions {
 	 * @return string
 	 */
 	private static function code( $answer ) {
-		return is_array( $answer ) && isset( $answer['code'] ) && is_string( $answer['code'] ) ? substr( sanitize_key( $answer['code'] ), 0, 64 ) : 'no_code';
+		return is_array( $answer ) && isset( $answer['reason_code'] ) && is_string( $answer['reason_code'] ) ? substr( sanitize_key( $answer['reason_code'] ), 0, 64 ) : 'no_reason_code';
 	}
 
 	/**

@@ -22,7 +22,8 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `event.v1` | maintenance event | stable | hub → portal → Flow incident (P2-10) |
 | `event-capabilities.v1` | event types the portal files | stable | portal → hub, GET `/hub/events/capabilities`; the hub holds other types (N2) |
 | `security-assessment-submission.v1` | native assessment result to Security Core | draft | portal → API (agreed on react-cloud #11) |
-| `security-assessment-outcome.v1` | Security Core's answer | draft | API → portal; finding projection fields owned by the API |
+| `security-assessment-response.v1` | Security Core's answer to POST /v1/security/assessments | draft | API → portal; API-owned, portal consumer view |
+| `security-capabilities.v1` | GET /v1/security/capabilities | draft | API → portal; API-owned, portal consumer view |
 | `health.v1` | monitoring health | draft | hub → portal, as `monitoring` in the signed site status (P3-09) |
 | `report.v1` | monthly customer report | draft | hub figures (`/report`) + portal → My Account, print page and email (P3-08) |
 

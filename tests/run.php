@@ -4140,6 +4140,7 @@ require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
 require __DIR__ . '/security-assessment-orchestration.php';
+require __DIR__ . '/security-submissions.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
 require __DIR__ . '/n3-dead-letter-ops.php';

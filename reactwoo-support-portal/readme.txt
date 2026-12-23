@@ -9,6 +9,11 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.47 =
+* Security assessments: durable outbox that submits validated native results to Security Core (security.assessment-submission/v1), signed with a dedicated portal-API credential. Off by default (rw_security_submissions_enabled) and inert until RW_SECURITY_CORE_KEY and RW_SECURITY_INSTALLATION_ID are set in wp-config and an HTTPS Security Core URL is configured.
+* Held until Security Core declares the schema and source revision; acknowledged delivery only for the same run_uid; outage-aware retries (30 days), other failures stop after 20 attempts, rejected submissions are dead-lettered and audited; paced replay.
+* New table rw_security_outbox and runs.submission_result (DB 1.10, still unreleased).
+
 = 0.5.46 =
 * Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.
 * Security checks (QA M1): a check whose worker stopped part-way is taken back once its 5-minute lease runs out. It is retried with the usual back-off, or failed as lease_expired on its last attempt, so My Account no longer shows "A check is in progress" for ever. The attempt is counted when the check is claimed.

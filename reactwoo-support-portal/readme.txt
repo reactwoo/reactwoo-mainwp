@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.41
+Stable tag: 0.5.42
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.42 =
+* Vulnerabilities with no CVSS score (security review H3): the hub sends them as vuln_needs_review, and the portal files them in ReactWoo Flow as a medium-priority item that says the severity is not known yet and names the fixed version. They are never filed as critical, and they are no longer left without any work item. Install this portal before bridge 0.9.8: an older portal refuses the new event type.
 = 0.5.41 =
 * Returning vulnerabilities (security review H2): when a vulnerability comes back on a site after it was resolved, the hub sends it as a new occurrence with its own key, so ReactWoo Flow files new work instead of returning the closed incident. The new incident says it is a recurrence and names the previous incident, which is looked up only for the same site. Needs bridge 0.9.7; with an older hub nothing changes.
 = 0.5.40 =

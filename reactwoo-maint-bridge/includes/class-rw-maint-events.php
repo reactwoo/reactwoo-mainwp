@@ -207,14 +207,50 @@ class RW_Maint_Events {
 			'cve'       => substr( (string) $f['cve'], 0, 24 ),
 		);
 
+		return self::send( self::vuln_event( 'vuln_found', $f, $details, $occurrence, $previous ) );
+	}
+
+	/**
+	 * A vulnerability with no CVSS score (H3). Its severity is unknown, so it
+	 * is neither ignored nor treated as critical: it files one medium-priority
+	 * item for a person to review. One per site, vulnerability and component,
+	 * and per occurrence, like vuln_found but with its own key.
+	 *
+	 * @param array<string,mixed> $f          Finding.
+	 * @param int                 $occurrence 1 for the first time.
+	 * @param string              $previous   Dedupe key of the previous occurrence.
+	 * @return bool Delivered.
+	 */
+	public static function vuln_needs_review( array $f, $occurrence = 1, $previous = '' ) {
+		$details = array(
+			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
+			'title'     => substr( (string) $f['title'], 0, 160 ),
+			'cvss'      => null,
+			'fixed_in'  => (string) $f['fixed_in'],
+			'cve'       => substr( (string) $f['cve'], 0, 24 ),
+		);
+
+		return self::send( self::vuln_event( 'vuln_needs_review', $f, $details, $occurrence, $previous ) );
+	}
+
+	/**
+	 * @param string              $type       vuln_found or vuln_needs_review.
+	 * @param array<string,mixed> $f          Finding.
+	 * @param array<string,mixed> $details    Details.
+	 * @param int                 $occurrence Occurrence.
+	 * @param string              $previous   Previous key (same type and site only).
+	 * @return array<string,mixed>
+	 */
+	private static function vuln_event( $type, array $f, array $details, $occurrence, $previous ) {
 		if ( (int) $occurrence > 1 ) {
 			$details['occurrence'] = (int) $occurrence;
-			if ( 1 === preg_match( '/^hub:vuln_found:' . (int) $f['site'] . ':[0-9a-f]{16}$/', (string) $previous ) ) {
+			if ( 1 === preg_match( '/^hub:' . $type . ':' . (int) $f['site'] . ':[0-9a-f]{16}$/', (string) $previous ) ) {
 				$details['previous_dedupe_key'] = (string) $previous;
 			}
 		}
+		$marker = self::vuln_marker( $f, $occurrence );
 
-		return self::send( self::event( 'vuln_found', (int) $f['site'], gmdate( 'c' ), self::vuln_marker( $f, $occurrence ), $details ) );
+		return self::event( $type, (int) $f['site'], gmdate( 'c' ), 'vuln_needs_review' === $type ? 'review|' . $marker : $marker, $details );
 	}
 
 	/**

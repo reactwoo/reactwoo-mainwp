@@ -33,6 +33,7 @@ class RW_Hub_Events {
 		'hub_lost_contact' => array( 'Maintenance hub lost contact: %s', 'high', 'bug_report' ),
 		'restore_drill_failed' => array( 'Restore test failed: %s', 'high', 'bug_report' ),
 		'vuln_found'           => array( 'Security vulnerability: %s', 'high', 'bug_report' ),
+		'vuln_needs_review'    => array( 'Vulnerability needs review: %s', 'medium', 'bug_report' ),
 	);
 
 	/**
@@ -75,8 +76,8 @@ class RW_Hub_Events {
 
 		$host = (string) wp_parse_url( (string) $site->site_url, PHP_URL_HOST );
 		$meta = self::TYPES[ $type ];
-		if ( 'vuln_found' === $type ) {
-			$meta = self::vuln_meta( $meta, $event, $host );
+		if ( 'vuln_found' === $type || 'vuln_needs_review' === $type ) {
+			$meta = self::vuln_meta( $meta, $event, $host, $type );
 		}
 		$previous = self::previous_item( $type, $event );
 		$recur    = self::recurrence_note( $event, $previous );
@@ -131,7 +132,7 @@ class RW_Hub_Events {
 
 	/**
 	 * The Flow item of the previous occurrence of a returning vulnerability
-	 * (H2). Only a key for the same event type and the same portal site is
+	 * (H2, H3). Only a key for the same event type and the same portal site is
 	 * looked up, so an event can never link to another site's incident.
 	 *
 	 * @param string              $type  Event type.
@@ -142,7 +143,7 @@ class RW_Hub_Events {
 		$d    = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
 		$prev = isset( $d['previous_dedupe_key'] ) && is_string( $d['previous_dedupe_key'] ) ? $d['previous_dedupe_key'] : '';
 		$site = isset( $event['portal_site_id'] ) ? (int) $event['portal_site_id'] : 0;
-		if ( 'vuln_found' !== $type || '' === $prev || $site <= 0 || 1 !== preg_match( '/^hub:vuln_found:' . $site . ':[0-9a-f]{16}$/', $prev ) || ( isset( $event['dedupe_key'] ) && $prev === $event['dedupe_key'] ) ) {
+		if ( ! in_array( $type, array( 'vuln_found', 'vuln_needs_review' ), true ) || '' === $prev || $site <= 0 || 1 !== preg_match( '/^hub:' . $type . ':' . $site . ':[0-9a-f]{16}$/', $prev ) || ( isset( $event['dedupe_key'] ) && $prev === $event['dedupe_key'] ) ) {
 			return 0;
 		}
 		$find = apply_filters( 'rw_portal_support_find_item', 'RWF_Intake::find_by_dedupe_key' );
@@ -177,17 +178,20 @@ class RW_Hub_Events {
 	 * @param array{0:string,1:string,2:string} $meta  Title format, priority, item type.
 	 * @param array<string,mixed>               $event Event.
 	 * @param string                            $host  Site host.
+	 * @param string                            $type  vuln_found or vuln_needs_review.
 	 * @return array{0:string,1:string,2:string}
 	 */
-	public static function vuln_meta( array $meta, array $event, $host ) {
+	public static function vuln_meta( array $meta, array $event, $host, $type = 'vuln_found' ) {
 		$d         = isset( $event['details'] ) && is_array( $event['details'] ) ? $event['details'] : array();
 		$component = isset( $d['component'] ) && is_scalar( $d['component'] ) ? self::visible_text( (string) $d['component'] ) : '';
+		$lead      = 'vuln_needs_review' === $type ? 'Vulnerability needs review in ' : 'Security vulnerability in ';
 		if ( '' !== $component ) {
-			$meta[0] = substr( 'Security vulnerability in ' . $component . ': ' . $host, 0, 200 );
+			$meta[0] = substr( $lead . $component . ': ' . $host, 0, 200 );
 		} else {
 			$meta[0] = sprintf( $meta[0], $host );
 		}
-		if ( isset( $d['cvss'] ) && is_numeric( $d['cvss'] ) && (float) $d['cvss'] >= 9.0 ) {
+		// H3: an unscored finding is never raised to critical on a guess.
+		if ( 'vuln_found' === $type && isset( $d['cvss'] ) && is_numeric( $d['cvss'] ) && (float) $d['cvss'] >= 9.0 ) {
 			$meta[1] = 'critical';
 		}
 
@@ -289,6 +293,13 @@ class RW_Hub_Events {
 					. ( 'unknown' !== $fix && '' !== $fix ? 'Update to ' . $fix . ' or later.' : 'No fixed version yet: consider disabling or replacing it.' )
 					. "
 Vulnerability data: Wordfence Intelligence.";
+				break;
+			case 'vuln_needs_review':
+				$fix  = $val( 'fixed_in' );
+				$text = 'A known vulnerability affects ' . $val( 'component' ) . ': ' . str_replace( '<=', '≤', $val( 'title' ) ) . ( 'unknown' !== $val( 'cve' ) && '' !== $val( 'cve' ) ? ' (' . $val( 'cve' ) . ')' : '' ) . '. '
+					. 'It has no CVSS score yet, so its severity is not known. Review it and decide how urgent it is; it has not been treated as critical or as safe. '
+					. ( 'unknown' !== $fix && '' !== $fix ? 'Update to ' . $fix . ' or later.' : 'No fixed version yet: consider disabling or replacing it.' )
+					. "\nVulnerability data: Wordfence Intelligence.";
 				break;
 			case 'hub_lost_contact':
 			default:

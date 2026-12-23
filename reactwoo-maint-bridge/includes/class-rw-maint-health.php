@@ -211,10 +211,18 @@ class RW_Maint_Health {
 				'cve'       => isset( $f['cve'] ) ? substr( (string) $f['cve'], 0, 24 ) : '',
 			);
 		}
+		// High and critical first, then those not scored yet (H3: severity
+		// unknown, so they are not pushed below known low scores and cut off),
+		// then the rest by score.
+		$rank = static function ( $i ) {
+			return null === $i['cvss'] ? 1 : ( $i['cvss'] >= 7.0 ? 2 : 0 );
+		};
 		usort(
 			$items,
-			static function ( $a, $b ) {
-				return ( null === $b['cvss'] ? -1 : $b['cvss'] ) <=> ( null === $a['cvss'] ? -1 : $a['cvss'] );
+			static function ( $a, $b ) use ( $rank ) {
+				$by_rank = $rank( $b ) <=> $rank( $a );
+
+				return 0 !== $by_rank ? $by_rank : ( null === $b['cvss'] ? -1 : $b['cvss'] ) <=> ( null === $a['cvss'] ? -1 : $a['cvss'] );
 			}
 		);
 		$out['open']       = count( $items );

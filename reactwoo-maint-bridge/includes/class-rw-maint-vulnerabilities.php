@@ -62,8 +62,13 @@
  *   only on the finding, so an unchanged finding never alerts twice even if
  *   its stored copy loses the flag (H2). A finding that comes back after it
  *   was resolved is a new occurrence: a new incident, linked to the last.
- * - A finding with no numeric score does not raise an incident. If it is
- *   scored high on a later run, it raises one then (once per finding).
+ * - Each finding is classified (H3): 'alert' (CVSS 7.0 or more), 'monitor'
+ *   (a lower score) or 'needs_review' (no CVSS score). A finding with no
+ *   score is not treated as critical, and is not ignored either: once the
+ *   production feed has been read and still has no score for it, or after it
+ *   has gone unscored for 24 hours, it files one medium-priority Flow item
+ *   ('vuln_needs_review') for a person to judge. If it is scored high
+ *   later, it raises 'vuln_found' then as well.
  *
  * Vulnerability data: Wordfence Intelligence, used under its terms
  * (https://www.wordfence.com/wordfence-intelligence-terms-and-conditions/).
@@ -106,6 +111,7 @@ class RW_Maint_Vulnerabilities {
 	const INVENTORY_STATE       = 'rw_maint_vuln_inventory_state';
 	const ALERTS                = 'rw_maint_vuln_alerts';
 	const ALERTS_KEEP           = 34560000; // Closed alert records are kept 400 days.
+	const REVIEW_AFTER          = 86400;    // Unscored this long without a production read: file for review anyway.
 
 	/**
 	 * @var resource|null
@@ -335,6 +341,37 @@ class RW_Maint_Vulnerabilities {
 	 */
 	public static function alerts( array $f ) {
 		return isset( $f['score'] ) && is_numeric( $f['score'] ) && (float) $f['score'] >= self::ALERT_SCORE;
+	}
+
+	/**
+	 * How a finding is handled (H3): alert (CVSS 7.0 or more), monitor (a
+	 * lower score) or needs_review (no CVSS score, so its severity is unknown).
+	 *
+	 * @param array<string,mixed> $f Finding.
+	 * @return string
+	 */
+	public static function classify( array $f ) {
+		if ( ! isset( $f['score'] ) || ! is_numeric( $f['score'] ) ) {
+			return 'needs_review';
+		}
+
+		return self::alerts( $f ) ? 'alert' : 'monitor';
+	}
+
+	/**
+	 * An unscored finding is ready to file for review when the production
+	 * feed was read and still has no score for it, or after REVIEW_AFTER.
+	 *
+	 * @param array<string,mixed> $f   Finding.
+	 * @param int                 $now Time.
+	 * @return bool
+	 */
+	public static function review_due( array $f, $now ) {
+		if ( 'needs_review' !== self::classify( $f ) ) {
+			return false;
+		}
+
+		return ! empty( $f['unscored_confirmed'] ) || ( ! empty( $f['unscored_since'] ) && (int) $now - (int) $f['unscored_since'] >= self::REVIEW_AFTER );
 	}
 
 	/**
@@ -638,9 +675,19 @@ class RW_Maint_Vulnerabilities {
 						$after[ $k ][ $field ] = $old[ $field ];
 					}
 				}
+				unset( $after[ $k ]['unscored_since'], $after[ $k ]['unscored_confirmed'] );
 			}
 			if ( ! empty( $old['alerted'] ) ) {
 				$after[ $k ]['alerted'] = true;
+			}
+			// H3: how long it has gone without a score, while it still has none.
+			if ( ! isset( $after[ $k ]['score'] ) || ! is_numeric( $after[ $k ]['score'] ) ) {
+				if ( ! empty( $old['unscored_since'] ) && ( empty( $after[ $k ]['unscored_since'] ) || (int) $old['unscored_since'] < (int) $after[ $k ]['unscored_since'] ) ) {
+					$after[ $k ]['unscored_since'] = (int) $old['unscored_since'];
+				}
+				if ( ! empty( $old['unscored_confirmed'] ) ) {
+					$after[ $k ]['unscored_confirmed'] = true;
+				}
 			}
 		}
 
@@ -668,12 +715,17 @@ class RW_Maint_Vulnerabilities {
 	 * @param array<string,array<string,mixed>> $after    This run (after carry_over and preserve).
 	 * @param array<string,array<string,mixed>> $resolved Resolved this run.
 	 * @param int                               $now      Time.
-	 * @return array{ledger:array<string,array<string,mixed>>,after:array<string,array<string,mixed>>,send:array<int,array{key:string,finding:array<string,mixed>,occurrence:int,previous:string}>}
+	 * @return array{ledger:array<string,array<string,mixed>>,after:array<string,array<string,mixed>>,send:array<int,array{type:string,key:string,finding:array<string,mixed>,occurrence:int,previous:string}>}
 	 */
 	public static function plan_alerts( array $ledger, array $before, array $after, array $resolved, $now ) {
 		$now = (int) $now;
-		$key = static function ( array $f, $occurrence ) {
-			return class_exists( 'RW_Maint_Events' ) ? RW_Maint_Events::dedupe_key( 'vuln_found', (int) $f['site'], RW_Maint_Events::vuln_marker( $f, $occurrence ) ) : '';
+		$key = static function ( array $f, $occurrence, $type = 'vuln_found' ) {
+			if ( ! class_exists( 'RW_Maint_Events' ) ) {
+				return '';
+			}
+			$marker = RW_Maint_Events::vuln_marker( $f, $occurrence );
+
+			return RW_Maint_Events::dedupe_key( $type, (int) $f['site'], 'vuln_needs_review' === $type ? 'review|' . $marker : $marker );
 		};
 		foreach ( array( $before, $after ) as $set ) {
 			foreach ( $set as $k => $f ) {
@@ -690,9 +742,11 @@ class RW_Maint_Vulnerabilities {
 			}
 		}
 		foreach ( array_keys( $resolved ) as $k ) {
-			if ( isset( $ledger[ $k ] ) && ! empty( $ledger[ $k ]['open'] ) ) {
-				$ledger[ $k ]['open']        = false;
-				$ledger[ $k ]['resolved_at'] = $now;
+			foreach ( array( $k, 'review|' . $k ) as $lk ) {
+				if ( isset( $ledger[ $lk ] ) && ! empty( $ledger[ $lk ]['open'] ) ) {
+					$ledger[ $lk ]['open']        = false;
+					$ledger[ $lk ]['resolved_at'] = $now;
+				}
 			}
 		}
 		$send = array();
@@ -718,7 +772,34 @@ class RW_Maint_Vulnerabilities {
 			);
 			$after[ $k ]['alerted'] = true;
 			$send[]                 = array(
+				'type'       => 'vuln_found',
 				'key'        => (string) $k,
+				'finding'    => $f,
+				'occurrence' => $occurrence,
+				'previous'   => $previous,
+			);
+		}
+		// H3: unscored findings file one review item each, under their own
+		// ledger entry ("review|" + key), with the same occurrence rules.
+		foreach ( $after as $k => $f ) {
+			$lk    = 'review|' . $k;
+			$entry = isset( $ledger[ $lk ] ) && is_array( $ledger[ $lk ] ) ? $ledger[ $lk ] : null;
+			if ( ( null !== $entry && ! empty( $entry['open'] ) ) || ! self::review_due( $f, $now ) ) {
+				continue;
+			}
+			$occurrence    = null === $entry ? 1 : max( 1, (int) $entry['occurrence'] ) + 1;
+			$previous      = null === $entry ? '' : (string) $entry['dedupe_key'];
+			$ledger[ $lk ] = array(
+				'site'        => (int) $f['site'],
+				'occurrence'  => $occurrence,
+				'dedupe_key'  => $key( $f, $occurrence, 'vuln_needs_review' ),
+				'alerted_at'  => $now,
+				'open'        => true,
+				'resolved_at' => 0,
+			);
+			$send[]        = array(
+				'type'       => 'vuln_needs_review',
+				'key'        => $lk,
 				'finding'    => $f,
 				'occurrence' => $occurrence,
 				'previous'   => $previous,
@@ -1290,6 +1371,7 @@ class RW_Maint_Vulnerabilities {
 			$status['error'] = $feed['error'];
 		}
 
+		$prod_read                   = false;
 		$prod                        = self::local_feed( 'production' );
 		$status['production_source'] = $prod['source'];
 		if ( array() !== $after ) {
@@ -1318,11 +1400,22 @@ class RW_Maint_Vulnerabilities {
 				$status['production_copy_at'] = self::copy_time( $got_p['file'] );
 				$status['production_bytes']   = (int) filesize( $got_p['file'] );
 				$after                        = self::apply_intel( $after, $intel );
+				$prod_read                    = true;
 			}
 		} else {
 			$status['production_copy_at'] = isset( $prod['files'][0] ) ? self::copy_time( $prod['files'][0] ) : 0;
 			if ( '' !== $prod['error'] && '' === $status['error'] ) {
 				$status['error'] = $prod['error'];
+			}
+		}
+		// H3: a finding the production feed was read for, and still has no
+		// score, is confirmed unscored.
+		foreach ( $after as $k => $f ) {
+			if ( ! isset( $f['score'] ) || ! is_numeric( $f['score'] ) ) {
+				$after[ $k ]['unscored_since'] = (int) $status['at'];
+				if ( $prod_read ) {
+					$after[ $k ]['unscored_confirmed'] = true;
+				}
 			}
 		}
 		$before = get_option( self::FINDINGS, array() );
@@ -1332,9 +1425,13 @@ class RW_Maint_Vulnerabilities {
 		$feed_current        = self::is_current( $status['scanner_source'], (int) $status['scanner_copy_at'], (int) $status['at'] );
 		list( $after, $kept ) = self::preserve( $before, $after, $report['sites'], $feed_current, time() );
 		$status['preserved'] = $kept;
-		foreach ( $after as $f ) {
+		$status['needs_review'] = 0;
+		foreach ( $after as $k => $f ) {
+			$after[ $k ]['classification'] = self::classify( $f );
 			if ( isset( $f['score'] ) && is_numeric( $f['score'] ) ) {
 				++$status['scored'];
+			} else {
+				++$status['needs_review'];
 			}
 		}
 		$status['findings'] = count( $after );
@@ -1352,8 +1449,15 @@ class RW_Maint_Vulnerabilities {
 			$plan   = self::plan_alerts( is_array( $ledger ) ? $ledger : array(), $before, $after, $change['resolved'], $now );
 			$after  = $plan['after'];
 			update_option( self::ALERTS, $plan['ledger'], false );
+			$status['review_filed'] = 0;
 			foreach ( $plan['send'] as $item ) {
-				RW_Maint_Events::vuln_found( $item['finding'], $item['occurrence'], $item['previous'] ); // Kept in the outbox if the portal is down.
+				// Kept in the outbox if the portal is down.
+				if ( 'vuln_needs_review' === $item['type'] ) {
+					RW_Maint_Events::vuln_needs_review( $item['finding'], $item['occurrence'], $item['previous'] );
+					++$status['review_filed'];
+					continue;
+				}
+				RW_Maint_Events::vuln_found( $item['finding'], $item['occurrence'], $item['previous'] );
 				++$status['alerted'];
 			}
 		}
@@ -2959,7 +3063,7 @@ class RW_Maint_Vulnerabilities {
 			$intel  = isset( $s['intel_records'] ) ? (int) $s['intel_records'] : 0;
 			$mb     = isset( $s['production_bytes'] ) ? (int) round( (int) $s['production_bytes'] / 1048576 ) : 0;
 			$scored = isset( $s['scored'] ) ? (int) $s['scored'] : 0;
-			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
+			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored, %d need review (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, isset( $s['needs_review'] ) ? (int) $s['needs_review'] : 0, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
 			if ( isset( $s['inventory'] ) && is_array( $s['inventory'] ) ) {
 				$inv = wp_parse_args( $s['inventory'], array( 'complete' => 0, 'incomplete' => 0, 'stale' => 0, 'missing' => 0 ) );
 				WP_CLI::log( sprintf( 'Inventory: %d complete, %d incomplete, %d stale, %d missing. %d findings kept without fresh, complete evidence.', $inv['complete'], $inv['incomplete'], $inv['stale'], $inv['missing'], isset( $s['preserved'] ) ? (int) $s['preserved'] : 0 ) );
@@ -2978,6 +3082,7 @@ class RW_Maint_Vulnerabilities {
 				$cve    = isset( $f['cve'] ) && is_string( $f['cve'] ) && '' !== $f['cve'] ? ', ' . $f['cve'] : '';
 				$fix    = isset( $f['fixed_in'] ) && '' !== $f['fixed_in'] ? ', fixed in ' . $f['fixed_in'] : ', no fix yet';
 				$when   = ! empty( $f['scored_at'] ) ? ', score read ' . gmdate( 'Y-m-d', (int) $f['scored_at'] ) : '';
+				$score  = 'needs_review' === self::classify( $f ) ? 'not scored, needs review' : $score;
 				$kept   = ! empty( $f['preserved_since'] ) ? ' [kept since ' . gmdate( 'Y-m-d H:i', (int) $f['preserved_since'] ) . ': ' . ( isset( $f['preserve_reason'] ) ? (string) $f['preserve_reason'] : 'no fresh evidence' ) . ']' : '';
 				WP_CLI::log( sprintf( '%s %s %s: %s (CVSS %s%s%s%s%s)%s', $f['type'], $f['slug'], $f['version'], $f['title'], $score, $rating, $cve, $fix, $when, $kept ) );
 			}

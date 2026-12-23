@@ -3,7 +3,7 @@
   "$id": "https://reactwoo.com/schemas/connect/event/v1",
   "title": "maint.event/v1",
   "x-status": "stable",
-  "description": "A maintenance event from the hub, POSTed to the portal's hub-signed /reactwoo/v1/hub/events (P2-10) and filed as a ReactWoo Flow incident. monitor_still_down (P3-04) files no incident: it may send the customer a \"we're on it\" notice, off by default. dedupe_key makes resends safe. The portal answers {received, filed, reference?, duplicate?}; 503 means keep it and retry.",
+  "description": "A maintenance event from the hub, POSTed to the portal's hub-signed /reactwoo/v1/hub/events (P2-10) and filed as a ReactWoo Flow incident. monitor_still_down (P3-04) files no incident: it may send the customer a \"we're on it\" notice, off by default. dedupe_key makes resends safe. The portal answers {received, filed, reference?, duplicate?, previous_reference?}; 503 means keep it and retry.",
   "type": "object",
   "required": ["schema", "type", "portal_site_id", "occurred_at", "dedupe_key", "details"],
   "properties": {
@@ -27,7 +27,9 @@
         "rating": { "type": "string", "maxLength": 16 },
         "fixed_in": { "type": "string", "maxLength": 40 },
         "cve": { "type": "string", "maxLength": 24 },
-        "down_minutes": { "type": "integer", "minimum": 0 }
+        "down_minutes": { "type": "integer", "minimum": 0 },
+        "occurrence": { "type": "integer", "minimum": 2, "description": "vuln_found only (H2): set when a finding returns after it was resolved. Each occurrence has its own dedupe key." },
+        "previous_dedupe_key": { "type": "string", "pattern": "^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$", "description": "vuln_found only (H2): the previous occurrence's key, always for the same event type and portal site. The portal links the new incident to it." }
       },
       "additionalProperties": false
     }

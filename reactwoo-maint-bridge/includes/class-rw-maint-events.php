@@ -111,9 +111,37 @@ class RW_Maint_Events {
 			'type'           => $type,
 			'portal_site_id' => $site,
 			'occurred_at'    => $at,
-			'dedupe_key'     => 'hub:' . $type . ':' . $site . ':' . substr( hash( 'sha256', $marker ), 0, 16 ),
+			'dedupe_key'     => self::dedupe_key( $type, $site, $marker ),
 			'details'        => $details,
 		);
+	}
+
+	/**
+	 * The dedupe key for an event type, site and marker.
+	 *
+	 * @param string $type   Event type.
+	 * @param int    $site   Portal site.
+	 * @param string $marker What makes this occurrence unique.
+	 * @return string
+	 */
+	public static function dedupe_key( $type, $site, $marker ) {
+		return 'hub:' . $type . ':' . (int) $site . ':' . substr( hash( 'sha256', (string) $marker ), 0, 16 );
+	}
+
+	/**
+	 * Marker for a vulnerability alert. The first occurrence keeps the marker
+	 * used since P3-07, so existing incidents keep their keys. A finding that
+	 * comes back after it was resolved is a new occurrence with its own key,
+	 * so Flow files new work instead of returning the closed incident (H2).
+	 *
+	 * @param array<string,mixed> $f          Finding.
+	 * @param int                 $occurrence 1 for the first time.
+	 * @return string
+	 */
+	public static function vuln_marker( array $f, $occurrence = 1 ) {
+		$marker = (string) $f['vuln_id'] . '|' . $f['type'] . ':' . $f['slug'];
+
+		return (int) $occurrence > 1 ? $marker . '|occurrence:' . (int) $occurrence : $marker;
 	}
 
 	/**
@@ -160,12 +188,16 @@ class RW_Maint_Events {
 
 	/**
 	 * A high or critical vulnerability on a site (P3-07). One incident per
-	 * site, vulnerability and component.
+	 * site, vulnerability and component, and per occurrence (H2): a finding
+	 * that returns after it was resolved carries the occurrence number and
+	 * the previous occurrence's key, so the portal can link the two.
 	 *
-	 * @param array<string,mixed> $f Finding.
+	 * @param array<string,mixed> $f          Finding.
+	 * @param int                 $occurrence 1 for the first time.
+	 * @param string              $previous   Dedupe key of the previous occurrence.
 	 * @return bool Delivered.
 	 */
-	public static function vuln_found( array $f ) {
+	public static function vuln_found( array $f, $occurrence = 1, $previous = '' ) {
 		$details = array(
 			'component' => substr( $f['type'] . ' ' . $f['slug'] . ' ' . $f['version'], 0, 120 ),
 			'title'     => substr( (string) $f['title'], 0, 160 ),
@@ -175,7 +207,14 @@ class RW_Maint_Events {
 			'cve'       => substr( (string) $f['cve'], 0, 24 ),
 		);
 
-		return self::send( self::event( 'vuln_found', (int) $f['site'], gmdate( 'c' ), (string) $f['vuln_id'] . '|' . $f['type'] . ':' . $f['slug'], $details ) );
+		if ( (int) $occurrence > 1 ) {
+			$details['occurrence'] = (int) $occurrence;
+			if ( 1 === preg_match( '/^hub:vuln_found:' . (int) $f['site'] . ':[0-9a-f]{16}$/', (string) $previous ) ) {
+				$details['previous_dedupe_key'] = (string) $previous;
+			}
+		}
+
+		return self::send( self::event( 'vuln_found', (int) $f['site'], gmdate( 'c' ), self::vuln_marker( $f, $occurrence ), $details ) );
 	}
 
 	/**

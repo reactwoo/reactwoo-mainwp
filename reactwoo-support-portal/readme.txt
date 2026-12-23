@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.40
+Stable tag: 0.5.41
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.41 =
+* Returning vulnerabilities (security review H2): when a vulnerability comes back on a site after it was resolved, the hub sends it as a new occurrence with its own key, so ReactWoo Flow files new work instead of returning the closed incident. The new incident says it is a recurrence and names the previous incident, which is looked up only for the same site. Needs bridge 0.9.7; with an older hub nothing changes.
 = 0.5.40 =
 * Monthly customer report (ReactWoo Connect P3-08, report.v1): built on days 1 to 5 of each month for the month before, from the hub's stored figures (uptime with coverage and outages, backups, the restore test, vulnerabilities found and resolved) plus completed support tickets and next steps. Shown in My Account with a print page that saves as PDF; every figure shows its source and when it was measured, and anything not measured is shown as unknown or not measured. Agency branding is used where it is on. The monthly email (summary and link, no attachment) is off until Pro Reports is retired for customers: set rw_portal_reports_email to 1. Needs bridge 0.9.5 (/report).
 = 0.5.39 =

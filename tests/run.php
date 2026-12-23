@@ -433,6 +433,14 @@ function add_action( $hook = null, $callback = null, $priority = 10, $accepted_a
 		'priority' => (int) $priority,
 	);
 }
+if ( ! function_exists( 'do_action' ) ) {
+	/** Runs callables in $GLOBALS['rw_test_hooks'][ $hook ]. */
+	function do_action( $hook, ...$args ) {
+		foreach ( isset( $GLOBALS['rw_test_hooks'][ $hook ] ) ? (array) $GLOBALS['rw_test_hooks'][ $hook ] : array() as $cb ) {
+			call_user_func_array( $cb, $args );
+		}
+	}
+}
 function get_transient( $key ) {
 	return isset( $GLOBALS['rw_transients'][ $key ] ) ? $GLOBALS['rw_transients'][ $key ] : false;
 }
@@ -3580,8 +3588,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.9',
-	false !== strpos( $bridge_php, 'Version: 0.9.9' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.9' )" )
+	'bridge version is 0.9.10',
+	false !== strpos( $bridge_php, 'Version: 0.9.10' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.10' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -4130,6 +4138,7 @@ require __DIR__ . '/vuln-inventory-completeness.php';
 require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
+require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/security-controls.php';
 require __DIR__ . '/security-coverage.php';
 require __DIR__ . '/maintenance-windows.php';

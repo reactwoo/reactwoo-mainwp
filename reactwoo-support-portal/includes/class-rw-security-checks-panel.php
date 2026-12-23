@@ -214,7 +214,7 @@ class RW_Security_Checks_Panel {
 			return;
 		}
 		$m   = self::view_model( $site );
-		$sid = (int) $m['site_id'];
+		$sid = (string) (int) $m['site_id'];
 
 		echo '<article class="rw-maint-panel rw-maint-panel--paper rw-maint-security-checks" id="rw-maint-security-checks" aria-labelledby="rw-security-checks-title-' . esc_attr( $sid ) . '">';
 		echo '<h3 id="rw-security-checks-title-' . esc_attr( $sid ) . '">Security checks</h3>';

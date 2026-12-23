@@ -1,0 +1,7 @@
+{
+  "schema": "maint.event-capabilities/v1",
+  "event_schema": "maint.event/v1",
+  "portal_version": "0.5.43",
+  "types": ["monitor_down", "backup_failed", "backup_overdue", "hub_lost_contact", "restore_drill_failed", "vuln_found", "vuln_needs_review", "monitor_still_down"],
+  "details": ["occurrence", "previous_dedupe_key"]
+}

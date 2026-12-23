@@ -16,7 +16,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class RW_Hub_Events {
 
-	const SCHEMA = 'maint.event/v1';
+	const SCHEMA      = 'maint.event/v1';
+	const CAPS_SCHEMA = 'maint.event-capabilities/v1';
 
 	/** P3-04: still down after 15 minutes. No incident; maybe a customer notice. */
 	const STILL_DOWN    = 'monitor_still_down';
@@ -47,14 +48,48 @@ class RW_Hub_Events {
 	}
 
 	/**
+	 * GET /reactwoo/v1/hub/events/capabilities (hub-signed). Which event types
+	 * and detail fields this portal files (N2), so the hub holds events this
+	 * portal would refuse instead of sending them.
+	 *
+	 * @return array<string,mixed>
+	 */
+	public static function capabilities() {
+		return array(
+			'schema'         => self::CAPS_SCHEMA,
+			'event_schema'   => self::SCHEMA,
+			'portal_version' => defined( 'RW_PORTAL_VERSION' ) ? (string) RW_PORTAL_VERSION : '',
+			'types'          => array_merge( array_keys( self::TYPES ), array( self::STILL_DOWN ) ),
+			'details'        => array( 'occurrence', 'previous_dedupe_key' ),
+		);
+	}
+
+	/**
+	 * REST callback for capabilities().
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return array<string,mixed>
+	 */
+	public static function receive_capabilities( WP_REST_Request $request ) {
+		unset( $request );
+
+		return self::capabilities();
+	}
+
+	/**
 	 * @param array<string,mixed> $event maint.event/v1.
 	 * @return array<string,mixed>|WP_Error
 	 */
 	public static function file( array $event ) {
 		$type = isset( $event['type'] ) && is_string( $event['type'] ) ? $event['type'] : '';
 		$key  = isset( $event['dedupe_key'] ) && is_string( $event['dedupe_key'] ) ? $event['dedupe_key'] : '';
-		if ( ! isset( $event['schema'] ) || self::SCHEMA !== $event['schema'] || ( ! isset( self::TYPES[ $type ] ) && self::STILL_DOWN !== $type ) || 1 !== preg_match( '/^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$/', $key ) ) {
+		if ( ! isset( $event['schema'] ) || self::SCHEMA !== $event['schema'] || 1 !== preg_match( '/^hub:[a-z_]+:[0-9]+:[0-9a-f]{16}$/', $key ) || 1 !== preg_match( '/^[a-z_]{1,32}$/', $type ) ) {
 			return new WP_Error( 'rw_event_invalid', 'Not a maint.event/v1 event.', array( 'status' => 400 ) );
+		}
+		if ( ! isset( self::TYPES[ $type ] ) && self::STILL_DOWN !== $type ) {
+			// N2: a well-formed event of a type this portal does not file. The
+			// hub holds it (it is not dead) until a portal that files it is installed.
+			return new WP_Error( 'rw_event_type_unsupported', 'This portal does not file this event type.', array( 'status' => 400, 'supported_types' => self::capabilities()['types'] ) );
 		}
 
 		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( isset( $event['portal_site_id'] ) ? (int) $event['portal_site_id'] : 0 ) : null;

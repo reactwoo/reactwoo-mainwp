@@ -96,6 +96,16 @@ class RW_Rest_Controller {
 
 		register_rest_route(
 			'reactwoo/v1',
+			'/hub/events/capabilities',
+			array(
+				'methods'             => 'GET',
+				'callback'            => array( 'RW_Hub_Events', 'receive_capabilities' ),
+				'permission_callback' => array( 'RW_Security', 'verify_hub_request' ),
+			)
+		);
+
+		register_rest_route(
+			'reactwoo/v1',
 			'/hub/events',
 			array(
 				'methods'             => WP_REST_Server::CREATABLE,

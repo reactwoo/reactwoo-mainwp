@@ -32,4 +32,18 @@ class WP_CLI {
 	public static function error( $message ) {
 		exit( 1 );
 	}
+
+	/**
+	 * @param string $message Message.
+	 * @return void
+	 */
+	public static function warning( $message ) {}
+
+	/**
+	 * @param int $code Exit code.
+	 * @return never
+	 */
+	public static function halt( $code ) {
+		exit( (int) $code );
+	}
 }

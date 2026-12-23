@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.42
+Stable tag: 0.5.43
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.43 =
+* Event compatibility (QA N2): the maintenance hub can ask which event types this portal files (hub-signed GET /reactwoo/v1/hub/events/capabilities, maint.event-capabilities/v1). A well-formed event of a type the portal does not file is refused as rw_event_type_unsupported instead of rw_event_invalid, so a hub on bridge 0.9.11 or later holds it until a portal that files it is installed, rather than dead-lettering it. The install order no longer loses events.
 = 0.5.42 =
 * Vulnerabilities with no CVSS score (security review H3): the hub sends them as vuln_needs_review, and the portal files them in ReactWoo Flow as a medium-priority item that says the severity is not known yet and names the fixed version. They are never filed as critical, and they are no longer left without any work item. Install this portal before bridge 0.9.8: an older portal refuses the new event type.
 = 0.5.41 =

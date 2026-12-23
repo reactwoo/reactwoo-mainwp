@@ -20,7 +20,15 @@
  * portal can never accept (400, 413, 422), the row is marked dead and kept
  * for a person (wp rw-maint events). Nothing is dropped for size. A resend
  * after a crash is safe: the portal and Flow return the incident already
- * filed for the same dedupe key. Until the table exists (DB 1.7), events
+ * filed for the same dedupe key.
+ *
+ * Compatibility (N2): the hub asks the portal which event types it accepts
+ * (GET /reactwoo/v1/hub/events/capabilities, portal 0.5.43+). A portal too
+ * old to answer is assumed to accept only LEGACY_TYPES. An event of a type
+ * the portal does not accept is stored as 'held', never sent and never
+ * dead-lettered, and is released automatically once the portal accepts it.
+ * A 400 that means "unknown type" also holds the event rather than killing
+ * it. Until the table exists (DB 1.7), events
  * use the old option outbox, which is now emptied only as each event is
  * acknowledged.
  *
@@ -43,6 +51,13 @@ class RW_Maint_Events {
 	const BACKOFF      = array( 60, 300, 900, 3600, 10800, 21600 );
 	const PERMANENT    = array( 400, 413, 422 );
 	const BACKLOG_WARN = 1000;
+	const CAPS         = 'rw_maint_portal_event_caps';
+	const CAPS_ROUTE   = '/reactwoo/v1/hub/events/capabilities';
+	const CAPS_TTL     = 21600;  // Re-ask the portal every 6 hours.
+	const HELD_RECHECK = 900;    // With events held, re-ask at most every 15 minutes.
+	const MIN_PORTAL   = '0.5.43';
+	/** What every portal since P3-07 accepts. */
+	const LEGACY_TYPES = array( 'monitor_down', 'backup_failed', 'backup_overdue', 'hub_lost_contact', 'restore_drill_failed', 'vuln_found', 'monitor_still_down' );
 
 	/**
 	 * Per-request answer to "does the outbox table exist?".
@@ -401,6 +416,7 @@ class RW_Maint_Events {
 			return self::flush_legacy();
 		}
 		self::migrate_legacy();
+		self::release_held();
 		global $wpdb;
 		$table = self::table();
 		$now   = self::at( time() );
@@ -442,10 +458,10 @@ class RW_Maint_Events {
 					'event_type'      => substr( (string) $event['type'], 0, 32 ),
 					'portal_site_id'  => (int) $event['portal_site_id'],
 					'payload'         => (string) wp_json_encode( $event ),
-					'status'          => 'pending',
+					'status'          => self::supports( (string) $event['type'] ) ? 'pending' : 'held',
 					'attempts'        => 0,
 					'next_attempt_at' => $now,
-					'last_error'      => '',
+					'last_error'      => self::supports( (string) $event['type'] ) ? '' : self::held_reason( (string) $event['type'] ),
 					'created_at'      => $now,
 					'updated_at'      => $now,
 				),
@@ -459,6 +475,12 @@ class RW_Maint_Events {
 		if ( null !== $row && 'dead' === $row->status ) {
 			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE id = %d AND status = 'dead'", $now, $now, (int) $row->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			$row = self::row( $key );
+		}
+		if ( null !== $row && 'held' === $row->status && 1 === self::release_row( $row ) ) {
+			$row = self::row( $key );
+		}
+		if ( null !== $row && 'held' === $row->status ) {
+			self::audit( 'event_held', array( 'dedupe_key' => $key, 'type' => (string) $row->event_type, 'portal_site_id' => (int) $row->portal_site_id ), (int) $row->attempts, (string) $row->last_error );
 		}
 
 		return $row;
@@ -500,6 +522,12 @@ class RW_Maint_Events {
 			$data = $result->get_error_data();
 			$code = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
 			$err  = $result->get_error_code() . ( $code ? ' (HTTP ' . $code . ')' : '' );
+			// N2: "unknown type" from the portal holds the event; it is not dead.
+			if ( 400 === $code && ( 'rw_event_type_unsupported' === $result->get_error_code() || ( 'rw_event_invalid' === $result->get_error_code() && ! in_array( (string) $event['type'], self::LEGACY_TYPES, true ) ) ) ) {
+				delete_option( self::CAPS );
+				self::hold( $row, $token, self::held_reason( (string) $event['type'] ) . ' (the portal refused it: ' . $err . ')' );
+				return false;
+			}
 		} else {
 			$err = 'Not acknowledged by the portal.';
 		}
@@ -563,12 +591,14 @@ class RW_Maint_Events {
 	/**
 	 * Counts by status, the oldest pending event and the dead rows.
 	 *
-	 * @return array{pending:int,dead:int,oldest_pending:string|null,dead_rows:array<int,array<string,mixed>>,legacy:int}
+	 * @return array{pending:int,held:int,held_types:array<string,int>,dead:int,oldest_pending:string|null,dead_rows:array<int,array<string,mixed>>,legacy:int}
 	 */
 	public static function stats() {
 		$legacy = get_option( self::OUTBOX, array() );
 		$out    = array(
 			'pending'        => 0,
+			'held'           => 0,
+			'held_types'     => array(),
 			'dead'           => 0,
 			'oldest_pending' => null,
 			'dead_rows'      => array(),
@@ -586,7 +616,12 @@ class RW_Maint_Events {
 				$out['oldest_pending'] = (string) $r->oldest;
 			} elseif ( 'dead' === $r->status ) {
 				$out['dead'] = (int) $r->n;
+			} elseif ( 'held' === $r->status ) {
+				$out['held'] = (int) $r->n;
 			}
+		}
+		foreach ( (array) $wpdb->get_results( "SELECT event_type, COUNT(*) AS n FROM {$table} WHERE status = 'held' GROUP BY event_type" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+			$out['held_types'][ (string) $r->event_type ] = (int) $r->n;
 		}
 		foreach ( (array) $wpdb->get_results( "SELECT dedupe_key, event_type, portal_site_id, attempts, last_error, updated_at FROM {$table} WHERE status = 'dead' ORDER BY id ASC LIMIT 50" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
 			$out['dead_rows'][] = (array) $r;
@@ -616,7 +651,7 @@ class RW_Maint_Events {
 	}
 
 	/**
-	 * wp rw-maint events status | flush | retry-dead [<dedupe_key>]
+	 * wp rw-maint events status | flush | capabilities | retry-dead [<dedupe_key>]
 	 *
 	 * @param array<int,string>    $args  Positional.
 	 * @param array<string,string> $assoc Named.
@@ -629,19 +664,173 @@ class RW_Maint_Events {
 			WP_CLI::log( 'Delivered: ' . self::flush() );
 			$cmd = 'status';
 		}
+		if ( 'capabilities' === $cmd ) {
+			$caps = self::capabilities( true );
+			WP_CLI::log( $caps['known'] ? 'Portal ' . ( '' !== $caps['portal_version'] ? $caps['portal_version'] . ' ' : '' ) . 'accepts: ' . implode( ', ', $caps['types'] ) . '.' : 'The portal did not say which event types it accepts (older than ' . self::MIN_PORTAL . ', or not reachable). Assuming: ' . implode( ', ', $caps['types'] ) . '.' );
+			WP_CLI::log( 'Released from hold: ' . self::release_held( true ) );
+			return;
+		}
 		if ( 'retry-dead' === $cmd ) {
 			WP_CLI::log( 'Made pending again: ' . self::retry_dead( isset( $args[1] ) ? (string) $args[1] : '' ) );
 			return;
 		}
 		if ( 'status' === $cmd ) {
 			$s = self::stats();
-			WP_CLI::log( sprintf( 'Outbox: %d pending%s, %d dead%s.', $s['pending'], null !== $s['oldest_pending'] ? ' (oldest ' . $s['oldest_pending'] . ' UTC)' : '', $s['dead'], self::table_ready() ? '' : ' (old option outbox: the DB 1.7 table is not there yet)' ) );
+			WP_CLI::log( sprintf( 'Outbox: %d pending%s, %d held, %d dead%s.', $s['pending'], null !== $s['oldest_pending'] ? ' (oldest ' . $s['oldest_pending'] . ' UTC)' : '', $s['held'], $s['dead'], self::table_ready() ? '' : ' (old option outbox: the DB 1.7 table is not there yet)' ) );
+			foreach ( $s['held_types'] as $type => $n ) {
+				WP_CLI::warning( sprintf( '%d %s event(s) held: %s', $n, $type, self::held_reason( $type ) ) );
+			}
 			foreach ( $s['dead_rows'] as $r ) {
 				WP_CLI::log( sprintf( 'dead: %s %s site %d, %d attempts, %s (%s)', $r['dedupe_key'], $r['event_type'], (int) $r['portal_site_id'], (int) $r['attempts'], $r['last_error'], $r['updated_at'] ) );
 			}
 			return;
 		}
-		WP_CLI::error( 'Use: status | flush | retry-dead [<dedupe_key>]' );
+		WP_CLI::error( 'Use: status | flush | capabilities | retry-dead [<dedupe_key>]' );
+	}
+
+	/**
+	 * What the portal accepts (N2). Cached CAPS_TTL. A portal that does not
+	 * answer the capabilities route (404: older than MIN_PORTAL) is assumed
+	 * to accept LEGACY_TYPES. A transient failure keeps the last answer.
+	 *
+	 * @param bool $force Ask the portal now.
+	 * @return array{known:bool,types:array<int,string>,portal_version:string,checked_at:int,asked_at?:int}
+	 */
+	public static function capabilities( $force = false ) {
+		$cached = get_option( self::CAPS, array() );
+		$cached = is_array( $cached ) && isset( $cached['types'], $cached['checked_at'] ) && is_array( $cached['types'] ) ? $cached : null;
+		if ( ! $force && null !== $cached && time() - (int) $cached['checked_at'] < self::CAPS_TTL ) {
+			return $cached;
+		}
+		$result = call_user_func( apply_filters( 'rw_maint_events_get', array( 'RW_Maint_Portal_Client', 'signed_get' ) ), self::CAPS_ROUTE );
+		$caps   = null;
+		if ( is_array( $result ) && isset( $result['schema'], $result['types'] ) && 'maint.event-capabilities/v1' === $result['schema'] && is_array( $result['types'] ) ) {
+			$types = array();
+			foreach ( $result['types'] as $t ) {
+				if ( is_string( $t ) && 1 === preg_match( '/^[a-z_]{1,32}$/', $t ) ) {
+					$types[] = $t;
+				}
+			}
+			$caps = array(
+				'known'          => true,
+				'types'          => array_values( array_unique( $types ) ),
+				'portal_version' => isset( $result['portal_version'] ) && is_string( $result['portal_version'] ) ? substr( $result['portal_version'], 0, 20 ) : '',
+				'checked_at'     => time(),
+			);
+		} elseif ( is_wp_error( $result ) ) {
+			$data = $result->get_error_data();
+			$code = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
+			if ( 404 === $code || 'rest_no_route' === $result->get_error_code() ) {
+				$caps = array(
+					'known'          => false,
+					'types'          => self::LEGACY_TYPES,
+					'portal_version' => '',
+					'checked_at'     => time(),
+				);
+			}
+		}
+		if ( null === $caps ) {
+			// Not reachable or not understood: keep the last answer, or assume the
+			// oldest portal, and ask again in HELD_RECHECK rather than on every event.
+			$caps               = null !== $cached ? $cached : array(
+				'known'          => false,
+				'types'          => self::LEGACY_TYPES,
+				'portal_version' => '',
+			);
+			$caps['checked_at'] = time() - self::CAPS_TTL + self::HELD_RECHECK;
+		}
+		$caps['asked_at'] = time();
+		update_option( self::CAPS, $caps, false );
+
+		return $caps;
+	}
+
+	/**
+	 * Whether the portal accepts an event type.
+	 *
+	 * @param string $type Event type.
+	 * @return bool
+	 */
+	public static function supports( $type ) {
+		$caps = self::capabilities();
+
+		return in_array( (string) $type, $caps['types'], true );
+	}
+
+	/**
+	 * @param string $type Event type.
+	 * @return string Why an event of this type is held.
+	 */
+	public static function held_reason( $type ) {
+		return sprintf( 'The portal does not accept %s events yet. Install portal %s or later; held events are sent then.', (string) $type, self::MIN_PORTAL );
+	}
+
+	/**
+	 * Make held rows pending once the portal accepts their type. With rows
+	 * held, the portal is asked again at most every HELD_RECHECK.
+	 *
+	 * @param bool $force Ask the portal now.
+	 * @return int Released.
+	 */
+	public static function release_held( $force = false ) {
+		if ( ! self::table_ready() ) {
+			return 0;
+		}
+		global $wpdb;
+		$table = self::table();
+		$types = $wpdb->get_results( "SELECT event_type, COUNT(*) AS n FROM {$table} WHERE status = 'held' GROUP BY event_type" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+		if ( empty( $types ) ) {
+			return 0;
+		}
+		$cached = get_option( self::CAPS, array() );
+		$age    = is_array( $cached ) && isset( $cached['asked_at'] ) ? time() - (int) $cached['asked_at'] : PHP_INT_MAX;
+		self::capabilities( $force || $age >= self::HELD_RECHECK );
+		$now      = self::at( time() );
+		$released = 0;
+		foreach ( (array) $types as $t ) {
+			if ( self::supports( (string) $t->event_type ) ) {
+				$released += (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', next_attempt_at = %s, last_error = '', updated_at = %s WHERE status = 'held' AND event_type = %s", $now, $now, (string) $t->event_type ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			}
+		}
+		if ( $released > 0 && class_exists( 'RW_Maint_Audit' ) ) {
+			RW_Maint_Audit::log( 'event_released', array( 'events' => $released ) );
+		}
+
+		return $released;
+	}
+
+	/**
+	 * One held row back to pending if its type is accepted now.
+	 *
+	 * @param object $row Row.
+	 * @return int 1 when released.
+	 */
+	private static function release_row( $row ) {
+		if ( ! self::supports( (string) $row->event_type ) ) {
+			return 0;
+		}
+		global $wpdb;
+		$table = self::table();
+		$now   = self::at( time() );
+
+		return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', next_attempt_at = %s, last_error = '', updated_at = %s WHERE id = %d AND status = 'held'", $now, $now, (int) $row->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * Hold a claimed row (the portal refused its type).
+	 *
+	 * @param object $row    Row.
+	 * @param string $token  Lease held.
+	 * @param string $reason Why.
+	 * @return void
+	 */
+	private static function hold( $row, $token, $reason ) {
+		global $wpdb;
+		$table = self::table();
+		$now   = self::at( time() );
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'held', attempts = attempts + 1, lease_token = NULL, lease_until = NULL, last_error = %s, updated_at = %s WHERE id = %d AND lease_token = %s", substr( (string) $reason, 0, 191 ), $now, (int) $row->id, (string) $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$event = json_decode( (string) $row->payload, true );
+		self::audit( 'event_held', is_array( $event ) ? $event : array( 'dedupe_key' => (string) $row->dedupe_key ), (int) $row->attempts + 1, $reason );
 	}
 
 	/**

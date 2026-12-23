@@ -200,6 +200,11 @@
           "type": "boolean",
           "description": "The last check used feed data that is a fallback, failed or more than 24 hours old, or this site's MainWP inventory was not complete and fresh (H1)."
         },
+        "unassessed": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Must-use plugins that could not be assessed at the last check (S1/S1b): listed with no version, or with a filename that is not a plugin slug. They cannot be matched against vulnerability data, so they are not checked; they do not stop the result being clear."
+        },
         "items": {
           "type": "array",
           "maxItems": 10,

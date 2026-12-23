@@ -808,6 +808,8 @@ class RW_Portal_Maintenance_Status {
 		$checked = self::format_when( isset( $v['checked_at'] ) ? $v['checked_at'] : null );
 		$open    = isset( $v['open'] ) && is_numeric( $v['open'] ) ? (int) $v['open'] : 0;
 		$late    = ! empty( $v['stale'] ) ? ' The vulnerability data used was out of date, so there may be more.' : '';
+		$skipped = isset( $v['unassessed'] ) && is_numeric( $v['unassessed'] ) && (int) $v['unassessed'] > 0 ? (int) $v['unassessed'] : 0;
+		$skip    = $skipped > 0 ? ' ' . $skipped . ' must-use ' . ( 1 === $skipped ? 'plugin does' : 'plugins do' ) . ' not report a version, so ' . ( 1 === $skipped ? 'it was' : 'they were' ) . ' not checked.' : '';
 		$row     = array(
 			'id'       => 'vulnerabilities',
 			'kicker'   => 'Known vulnerabilities',
@@ -819,11 +821,11 @@ class RW_Portal_Maintenance_Status {
 		if ( 'found' === $state && $open > 0 ) {
 			$row['state']    = 'attention';
 			$row['headline'] = $open . ' known ' . ( 1 === $open ? 'vulnerability' : 'vulnerabilities' );
-			$row['detail']   = 'Found at the last check' . ( '' !== $checked ? ', ' . $checked : '' ) . '. Updating the affected items usually fixes this.' . $late;
+			$row['detail']   = 'Found at the last check' . ( '' !== $checked ? ', ' . $checked : '' ) . '. Updating the affected items usually fixes this.' . $late . $skip;
 		} elseif ( 'clear' === $state ) {
 			$row['state']    = 'good';
 			$row['headline'] = 'None known';
-			$row['detail']   = 'No known vulnerabilities in WordPress, plugins or themes at the last check, ' . $checked . '.';
+			$row['detail']   = 'No known vulnerabilities in WordPress, plugins or themes at the last check, ' . $checked . '.' . $skip;
 		} elseif ( '' !== $checked ) {
 			$row['headline'] = 'Out of date';
 			$row['detail']   = 'The last check, ' . $checked . ', used vulnerability data that was out of date, so it cannot confirm the website is clear.';

@@ -9,8 +9,20 @@
  *
  * Events: monitor_down, backup_failed, backup_overdue, hub_lost_contact.
  * The first read of a site only sets the baseline (no events), so turning
- * this on does not flood Flow with old problems. If the portal cannot be
- * reached, events wait in a small outbox and are retried on the next poll.
+ * this on does not flood Flow with old problems.
+ *
+ * Delivery (M5): every event is written to the outbox table before it is
+ * sent, and its row is deleted only when the portal acknowledges it
+ * ({received: true}). A sender claims a row with a short lease, so two
+ * runs never send the same row at once, and a run that dies mid-send
+ * leaves a lease that expires and is picked up again. Failures are retried
+ * with backoff, up to MAX_ATTEMPTS; then, or at once for a request the
+ * portal can never accept (400, 413, 422), the row is marked dead and kept
+ * for a person (wp rw-maint events). Nothing is dropped for size. A resend
+ * after a crash is safe: the portal and Flow return the incident already
+ * filed for the same dedupe key. Until the table exists (DB 1.7), events
+ * use the old option outbox, which is now emptied only as each event is
+ * acknowledged.
  *
  * @package ReactWoo_Maint_Bridge
  */
@@ -24,12 +36,28 @@ class RW_Maint_Events {
 	const SCHEMA     = 'maint.event/v1';
 	const ROUTE      = '/reactwoo/v1/hub/events';
 	const OUTBOX     = 'rw_maint_event_outbox';
-	const OUTBOX_MAX = 200;
+	const OUTBOX_MAX = 200;      // Legacy option outbox: above this, warn. Never drop.
+	const LEASE_FOR    = 300;
+	const BATCH        = 50;
+	const MAX_ATTEMPTS = 20;     // About four days with the backoff below.
+	const BACKOFF      = array( 60, 300, 900, 3600, 10800, 21600 );
+	const PERMANENT    = array( 400, 413, 422 );
+	const BACKLOG_WARN = 1000;
+
+	/**
+	 * Per-request answer to "does the outbox table exist?".
+	 *
+	 * @var bool|null
+	 */
+	private static $table_ready = null;
 	const FAILED     = array( 'failed', 'failure', 'error', 'errored' );
 
 	public static function register() {
 		add_action( 'rw_maint_read_model_changed', array( __CLASS__, 'on_change' ), 10, 3 );
 		add_action( RW_Maint_Read_Model::HOOK, array( __CLASS__, 'run_flush' ), 20 );
+		if ( defined( 'WP_CLI' ) && WP_CLI && class_exists( 'WP_CLI' ) ) {
+			WP_CLI::add_command( 'rw-maint events', array( __CLASS__, 'cli' ) );
+		}
 	}
 
 	/**
@@ -254,46 +282,26 @@ class RW_Maint_Events {
 	}
 
 	/**
-	 * Send now; keep it in the outbox if the portal is not reachable.
+	 * Queue durably, then try to deliver now.
 	 *
 	 * @param array<string,mixed> $event Event.
-	 * @return bool Delivered.
+	 * @return bool Delivered (acknowledged by the portal).
 	 */
 	public static function send( array $event ) {
-		$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
-		$ok     = ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] );
-
-		if ( ! $ok ) {
-			$box                          = get_option( self::OUTBOX, array() );
-			$box                          = is_array( $box ) ? $box : array();
-			$box[ $event['dedupe_key'] ] = $event;
-			if ( count( $box ) > self::OUTBOX_MAX ) {
-				$box = array_slice( $box, -self::OUTBOX_MAX, null, true );
-			}
-			update_option( self::OUTBOX, $box, false );
+		if ( ! self::table_ready() ) {
+			return self::send_legacy( $event );
+		}
+		$row = self::enqueue( $event );
+		if ( null === $row ) {
+			// The table refused the row: do not lose the event.
+			return self::send_legacy( $event );
 		}
 
-		if ( class_exists( 'RW_Maint_Audit' ) ) {
-			RW_Maint_Audit::log(
-				$ok ? 'event_sent' : 'event_queued',
-				array(
-					'portal_site_id' => (int) $event['portal_site_id'],
-					'event'          => (string) $event['type'],
-					'dedupe_key'     => (string) $event['dedupe_key'],
-				)
-			);
-		}
-
-		return $ok;
+		return self::deliver( $row );
 	}
 
 	/**
-	 * Retry queued events (after each poll).
-	 *
-	 * @return int Delivered.
-	 */
-	/**
-	 * Cron entry point (actions return nothing).
+	 * Retry what is due (after each poll).
 	 *
 	 * @return void
 	 */
@@ -301,18 +309,400 @@ class RW_Maint_Events {
 		self::flush();
 	}
 
+	/**
+	 * Deliver due rows, oldest first, at most BATCH per run.
+	 *
+	 * @return int Delivered.
+	 */
 	public static function flush() {
+		if ( ! self::table_ready() ) {
+			return self::flush_legacy();
+		}
+		self::migrate_legacy();
+		global $wpdb;
+		$table = self::table();
+		$now   = self::at( time() );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE status = 'pending' AND next_attempt_at <= %s AND ( lease_until IS NULL OR lease_until < %s ) ORDER BY id ASC LIMIT %d", $now, $now, self::BATCH ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		$sent  = 0;
+		foreach ( (array) $rows as $row ) {
+			if ( self::deliver( $row ) ) {
+				++$sent;
+			}
+		}
+		self::warn_backlog();
+
+		return $sent;
+	}
+
+	/**
+	 * Insert the event, or return the row already queued for its key. A dead
+	 * row for the same key is made pending again: the hub has just seen the
+	 * problem again.
+	 *
+	 * @param array<string,mixed> $event Event.
+	 * @return object|null Row.
+	 */
+	public static function enqueue( array $event ) {
+		global $wpdb;
+		$key = isset( $event['dedupe_key'] ) ? (string) $event['dedupe_key'] : '';
+		if ( '' === $key || strlen( $key ) > 64 ) {
+			return null;
+		}
+		$table = self::table();
+		$now   = self::at( time() );
+		$row   = self::row( $key );
+		if ( null === $row ) {
+			$quiet = method_exists( $wpdb, 'suppress_errors' ) ? $wpdb->suppress_errors( true ) : null;
+			$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+				$table,
+				array(
+					'dedupe_key'      => $key,
+					'event_type'      => substr( (string) $event['type'], 0, 32 ),
+					'portal_site_id'  => (int) $event['portal_site_id'],
+					'payload'         => (string) wp_json_encode( $event ),
+					'status'          => 'pending',
+					'attempts'        => 0,
+					'next_attempt_at' => $now,
+					'last_error'      => '',
+					'created_at'      => $now,
+					'updated_at'      => $now,
+				),
+				array( '%s', '%s', '%d', '%s', '%s', '%d', '%s', '%s', '%s', '%s' )
+			); // Another sender may insert the same key first: the unique key refuses ours and theirs is used.
+			if ( null !== $quiet ) {
+				$wpdb->suppress_errors( $quiet );
+			}
+			$row = self::row( $key );
+		}
+		if ( null !== $row && 'dead' === $row->status ) {
+			$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE id = %d AND status = 'dead'", $now, $now, (int) $row->id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$row = self::row( $key );
+		}
+
+		return $row;
+	}
+
+	/**
+	 * Claim one row with a lease, post it, and delete it only on an
+	 * acknowledgement. Another sender holding the lease wins.
+	 *
+	 * @param object $row Outbox row.
+	 * @return bool Delivered.
+	 */
+	public static function deliver( $row ) {
+		global $wpdb;
+		$table = self::table();
+		$time  = time();
+		$now   = self::at( $time );
+		$token = bin2hex( random_bytes( 16 ) );
+		$won   = $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET lease_token = %s, lease_until = %s, updated_at = %s WHERE id = %d AND status = 'pending' AND ( lease_until IS NULL OR lease_until < %s )", $token, self::at( $time + self::LEASE_FOR ), $now, (int) $row->id, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( 1 !== (int) $won ) {
+			return false;
+		}
+		$event = json_decode( (string) $row->payload, true );
+		if ( ! is_array( $event ) || ! isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) ) {
+			self::fail( $row, $token, 'The stored event could not be read.', true );
+			return false;
+		}
+		do_action( 'rw_maint_event_before_post', $event, $row ); // Tests: simulate a crash here.
+		$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
+		do_action( 'rw_maint_event_after_post', $event, $row ); // Tests: simulate a crash before the ack.
+		$ok = ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] );
+		if ( $ok ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE id = %d AND lease_token = %s", (int) $row->id, $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			self::audit( 'event_sent', $event, (int) $row->attempts + 1 );
+			return true;
+		}
+		$code = 0;
+		if ( is_wp_error( $result ) ) {
+			$data = $result->get_error_data();
+			$code = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
+			$err  = $result->get_error_code() . ( $code ? ' (HTTP ' . $code . ')' : '' );
+		} else {
+			$err = 'Not acknowledged by the portal.';
+		}
+		self::fail( $row, $token, $err, in_array( $code, self::PERMANENT, true ) );
+
+		return false;
+	}
+
+	/**
+	 * A failed attempt: back off, or mark dead after MAX_ATTEMPTS or a
+	 * request the portal can never accept.
+	 *
+	 * @param object $row       Row.
+	 * @param string $token     Lease held.
+	 * @param string $error     Reason.
+	 * @param bool   $permanent Never retry.
+	 * @return void
+	 */
+	private static function fail( $row, $token, $error, $permanent ) {
+		global $wpdb;
+		$table    = self::table();
+		$attempts = (int) $row->attempts + 1;
+		$dead     = $permanent || $attempts >= self::MAX_ATTEMPTS;
+		$wait     = self::BACKOFF[ min( $attempts, count( self::BACKOFF ) ) - 1 ];
+		$time     = time();
+		$wpdb->query( $wpdb->prepare( "UPDATE {$table} SET attempts = %d, status = %s, next_attempt_at = %s, lease_token = NULL, lease_until = NULL, last_error = %s, updated_at = %s WHERE id = %d AND lease_token = %s", $attempts, $dead ? 'dead' : 'pending', self::at( $time + $wait ), substr( (string) $error, 0, 191 ), self::at( $time ), (int) $row->id, (string) $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$event = json_decode( (string) $row->payload, true );
+		self::audit( $dead ? 'event_dead_letter' : 'event_queued', is_array( $event ) ? $event : array( 'dedupe_key' => (string) $row->dedupe_key, 'type' => (string) $row->event_type, 'portal_site_id' => (int) $row->portal_site_id ), $attempts, $error );
+	}
+
+	/**
+	 * Move events from the old option outbox into the table. Each one leaves
+	 * the option only once its row exists, so a crash here loses nothing.
+	 *
+	 * @return int Moved.
+	 */
+	public static function migrate_legacy() {
 		$box = get_option( self::OUTBOX, array() );
 		if ( ! is_array( $box ) || array() === $box ) {
 			return 0;
 		}
-		update_option( self::OUTBOX, array(), false );
+		$moved = 0;
+		foreach ( $box as $key => $event ) {
+			if ( ! is_array( $event ) || ! isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) ) {
+				continue; // Kept: not ours to delete.
+			}
+			if ( null !== self::enqueue( $event ) ) {
+				unset( $box[ $key ] );
+				++$moved;
+			}
+		}
+		if ( array() === $box ) {
+			delete_option( self::OUTBOX );
+		} else {
+			update_option( self::OUTBOX, $box, false );
+		}
+
+		return $moved;
+	}
+
+	/**
+	 * Counts by status, the oldest pending event and the dead rows.
+	 *
+	 * @return array{pending:int,dead:int,oldest_pending:string|null,dead_rows:array<int,array<string,mixed>>,legacy:int}
+	 */
+	public static function stats() {
+		$legacy = get_option( self::OUTBOX, array() );
+		$out    = array(
+			'pending'        => 0,
+			'dead'           => 0,
+			'oldest_pending' => null,
+			'dead_rows'      => array(),
+			'legacy'         => is_array( $legacy ) ? count( $legacy ) : 0,
+		);
+		if ( ! self::table_ready() ) {
+			$out['pending'] = $out['legacy'];
+			return $out;
+		}
+		global $wpdb;
+		$table = self::table();
+		foreach ( (array) $wpdb->get_results( "SELECT status, COUNT(*) AS n, MIN(created_at) AS oldest FROM {$table} GROUP BY status" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+			if ( 'pending' === $r->status ) {
+				$out['pending']        = (int) $r->n;
+				$out['oldest_pending'] = (string) $r->oldest;
+			} elseif ( 'dead' === $r->status ) {
+				$out['dead'] = (int) $r->n;
+			}
+		}
+		foreach ( (array) $wpdb->get_results( "SELECT dedupe_key, event_type, portal_site_id, attempts, last_error, updated_at FROM {$table} WHERE status = 'dead' ORDER BY id ASC LIMIT 50" ) as $r ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+			$out['dead_rows'][] = (array) $r;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Make dead rows pending again (all, or one key).
+	 *
+	 * @param string $key Dedupe key, or '' for all.
+	 * @return int Rows.
+	 */
+	public static function retry_dead( $key = '' ) {
+		if ( ! self::table_ready() ) {
+			return 0;
+		}
+		global $wpdb;
+		$table = self::table();
+		$now   = self::at( time() );
+		if ( '' !== $key ) {
+			return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE status = 'dead' AND dedupe_key = %s", $now, $now, (string) $key ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		}
+
+		return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$table} SET status = 'pending', attempts = 0, next_attempt_at = %s, updated_at = %s WHERE status = 'dead'", $now, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * wp rw-maint events status | flush | retry-dead [<dedupe_key>]
+	 *
+	 * @param array<int,string>    $args  Positional.
+	 * @param array<string,string> $assoc Named.
+	 * @return void
+	 */
+	public static function cli( $args, $assoc ) {
+		unset( $assoc );
+		$cmd = isset( $args[0] ) ? $args[0] : 'status';
+		if ( 'flush' === $cmd ) {
+			WP_CLI::log( 'Delivered: ' . self::flush() );
+			$cmd = 'status';
+		}
+		if ( 'retry-dead' === $cmd ) {
+			WP_CLI::log( 'Made pending again: ' . self::retry_dead( isset( $args[1] ) ? (string) $args[1] : '' ) );
+			return;
+		}
+		if ( 'status' === $cmd ) {
+			$s = self::stats();
+			WP_CLI::log( sprintf( 'Outbox: %d pending%s, %d dead%s.', $s['pending'], null !== $s['oldest_pending'] ? ' (oldest ' . $s['oldest_pending'] . ' UTC)' : '', $s['dead'], self::table_ready() ? '' : ' (old option outbox: the DB 1.7 table is not there yet)' ) );
+			foreach ( $s['dead_rows'] as $r ) {
+				WP_CLI::log( sprintf( 'dead: %s %s site %d, %d attempts, %s (%s)', $r['dedupe_key'], $r['event_type'], (int) $r['portal_site_id'], (int) $r['attempts'], $r['last_error'], $r['updated_at'] ) );
+			}
+			return;
+		}
+		WP_CLI::error( 'Use: status | flush | retry-dead [<dedupe_key>]' );
+	}
+
+	/**
+	 * @return string
+	 */
+	private static function table() {
+		return RW_Maint_DB::table( 'event_outbox' );
+	}
+
+	/**
+	 * @return bool
+	 */
+	public static function table_ready() {
+		$forced = apply_filters( 'rw_maint_event_outbox_ready', null );
+		if ( is_bool( $forced ) ) {
+			return $forced;
+		}
+		if ( null === self::$table_ready ) {
+			self::$table_ready = class_exists( 'RW_Maint_DB' ) && RW_Maint_DB::table_exists( self::table() );
+		}
+
+		return self::$table_ready;
+	}
+
+	/**
+	 * @param string $key Dedupe key.
+	 * @return object|null
+	 */
+	private static function row( $key ) {
+		global $wpdb;
+		$table = self::table();
+		$row   = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$table} WHERE dedupe_key = %s", (string) $key ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+
+		return is_object( $row ) ? $row : null;
+	}
+
+	/**
+	 * Audit a large backlog, at most once an hour. Nothing is dropped.
+	 *
+	 * @return void
+	 */
+	private static function warn_backlog() {
+		global $wpdb;
+		$table   = self::table();
+		$pending = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table} WHERE status = 'pending'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+		if ( $pending > self::BACKLOG_WARN && ! get_transient( 'rw_maint_event_backlog_warned' ) ) {
+			set_transient( 'rw_maint_event_backlog_warned', 1, 3600 );
+			if ( class_exists( 'RW_Maint_Audit' ) ) {
+				RW_Maint_Audit::log( 'event_backlog', array( 'pending' => $pending ) );
+			}
+		}
+	}
+
+	/**
+	 * @param int $t Unix time.
+	 * @return string
+	 */
+	private static function at( $t ) {
+		return gmdate( 'Y-m-d H:i:s', (int) $t );
+	}
+
+	/**
+	 * @param string              $what     Audit action.
+	 * @param array<string,mixed> $event    Event.
+	 * @param int                 $attempts Attempts so far.
+	 * @param string              $error    Error.
+	 * @return void
+	 */
+	private static function audit( $what, array $event, $attempts = 1, $error = '' ) {
+		if ( ! class_exists( 'RW_Maint_Audit' ) ) {
+			return;
+		}
+		$ctx = array(
+			'portal_site_id' => isset( $event['portal_site_id'] ) ? (int) $event['portal_site_id'] : 0,
+			'event'          => isset( $event['type'] ) ? (string) $event['type'] : '',
+			'dedupe_key'     => isset( $event['dedupe_key'] ) ? (string) $event['dedupe_key'] : '',
+			'attempts'       => (int) $attempts,
+		);
+		if ( '' !== $error ) {
+			$ctx['error'] = substr( (string) $error, 0, 120 );
+		}
+		RW_Maint_Audit::log( $what, $ctx );
+	}
+
+	/**
+	 * Before DB 1.7: send now, and on failure keep the event in the option
+	 * outbox. It is never dropped for size; a large outbox is audited.
+	 *
+	 * @param array<string,mixed> $event Event.
+	 * @return bool Delivered.
+	 */
+	private static function send_legacy( array $event ) {
+		$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
+		$ok     = ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] );
+
+		if ( ! $ok ) {
+			$box                         = get_option( self::OUTBOX, array() );
+			$box                         = is_array( $box ) ? $box : array();
+			$box[ $event['dedupe_key'] ] = $event;
+			update_option( self::OUTBOX, $box, false );
+			if ( count( $box ) > self::OUTBOX_MAX && class_exists( 'RW_Maint_Audit' ) ) {
+				RW_Maint_Audit::log( 'event_backlog', array( 'pending' => count( $box ) ) );
+			}
+		}
+		self::audit( $ok ? 'event_sent' : 'event_queued', $event );
+
+		return $ok;
+	}
+
+	/**
+	 * Before DB 1.7: retry the option outbox under a lock. Each event leaves
+	 * the outbox only once the portal acknowledges it.
+	 *
+	 * @return int Delivered.
+	 */
+	private static function flush_legacy() {
+		$box = get_option( self::OUTBOX, array() );
+		if ( ! is_array( $box ) || array() === $box ) {
+			return 0;
+		}
+		if ( ! add_option( 'rw_maint_event_outbox_lock', time(), '', false ) ) {
+			$held = (int) get_option( 'rw_maint_event_outbox_lock', 0 );
+			if ( $held > time() - self::LEASE_FOR ) {
+				return 0;
+			}
+			update_option( 'rw_maint_event_outbox_lock', time(), false );
+		}
 		$sent = 0;
-		foreach ( $box as $event ) {
-			if ( is_array( $event ) && isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) && self::send( $event ) ) {
+		foreach ( $box as $key => $event ) {
+			if ( ! is_array( $event ) || ! isset( $event['dedupe_key'], $event['type'], $event['portal_site_id'] ) ) {
+				continue;
+			}
+			$result = call_user_func( apply_filters( 'rw_maint_events_post', array( 'RW_Maint_Portal_Client', 'signed_post' ) ), self::ROUTE, $event );
+			if ( ! is_wp_error( $result ) && is_array( $result ) && ! empty( $result['received'] ) ) {
+				$now = get_option( self::OUTBOX, array() );
+				$now = is_array( $now ) ? $now : array();
+				unset( $now[ $key ] );
+				update_option( self::OUTBOX, $now, false );
+				self::audit( 'event_sent', $event );
 				++$sent;
 			}
 		}
+		delete_option( 'rw_maint_event_outbox_lock' );
 
 		return $sent;
 	}

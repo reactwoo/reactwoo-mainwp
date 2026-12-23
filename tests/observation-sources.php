@@ -29,4 +29,4 @@ rw_test( 'P3-02b certificate checks read expiry even of an invalid certificate, 
 $os_ob = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-observations.php' );
 rw_test( "P3-02b MainWP's hourly stats are preferred over our samples", array( 'up' => 10, 'down' => 0, 'unknown' => 3590, 'unmonitored' => 0 ) === RW_Maint_Observations::preferred_hour( array( 'uptime' => array( 'up' => 3600, 'down' => 0, 'unknown' => 0, 'unmonitored' => 0 ), 'uptime_mainwp' => array( 'up' => 10, 'down' => 0, 'unknown' => 3590, 'unmonitored' => 0 ) ) ) );
 $os_db = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-db.php' );
-rw_test( 'P3-02b observations carry a number (DB 1.6)', false !== strpos( $os_db, "const DB_VERSION = '1.6';" ) && false !== strpos( $os_db, 'value_num DECIMAL(10,2) DEFAULT NULL' ) );
+rw_test( 'P3-02b observations carry a number (DB 1.6+)', 1 === preg_match( "/const DB_VERSION = '1\\.([6-9]|[1-9][0-9])';/", $os_db ) && false !== strpos( $os_db, 'value_num DECIMAL(10,2) DEFAULT NULL' ) );

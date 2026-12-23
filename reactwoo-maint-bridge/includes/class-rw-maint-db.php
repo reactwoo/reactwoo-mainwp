@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_Maint_DB {
-	const DB_VERSION = '1.6';
+	const DB_VERSION = '1.7';
 
 	/**
 	 * True once this request knows the audit table is present.
@@ -71,6 +71,7 @@ class RW_Maint_DB {
 		$model_table = self::table( 'read_model' );
 		$obs_table   = self::table( 'observations' );
 		$roll_table  = self::table( 'rollups' );
+		$out_table   = self::table( 'event_outbox' );
 
 		$sites_sql = "CREATE TABLE {$sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -189,6 +190,27 @@ class RW_Maint_DB {
 			KEY hour_start (hour_start)
 		) {$charset_collate};";
 
+		// M5: durable event outbox. A row is deleted only when the portal
+		// acknowledges the event; dead rows are kept for a person to look at.
+		$out_sql = "CREATE TABLE {$out_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			dedupe_key VARCHAR(64) NOT NULL,
+			event_type VARCHAR(32) NOT NULL,
+			portal_site_id BIGINT(20) UNSIGNED NOT NULL,
+			payload LONGTEXT NOT NULL,
+			status VARCHAR(12) NOT NULL DEFAULT 'pending',
+			attempts INT UNSIGNED NOT NULL DEFAULT 0,
+			next_attempt_at DATETIME NOT NULL,
+			lease_token VARCHAR(32) DEFAULT NULL,
+			lease_until DATETIME DEFAULT NULL,
+			last_error VARCHAR(191) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY dedupe_key (dedupe_key),
+			KEY status_next (status, next_attempt_at)
+		) {$charset_collate};";
+
 		dbDelta( $sites_sql );
 		dbDelta( $audit_sql );
 		dbDelta( $idem_sql );
@@ -196,6 +218,7 @@ class RW_Maint_DB {
 		dbDelta( $model_sql );
 		dbDelta( $obs_sql );
 		dbDelta( $roll_sql );
+		dbDelta( $out_sql );
 
 		update_option( 'rw_maint_db_version', self::DB_VERSION );
 	}

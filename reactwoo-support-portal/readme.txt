@@ -9,6 +9,9 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.49 =
+* Support-minute reservations for approved remediation quotes (not wired to any screen or hook yet). Minutes are held per website under a per-customer lock so two approvals cannot take the same minutes; settlement spends through the existing usage path, capped at the approved minutes, tagged with the reservation and safe to retry; release and expiry free the minutes. New table rw_support_reservations and a nullable reservation_id column on rw_support_ledger (DB 1.12; 1.11 is the Security Core outbox). Existing balances are unchanged.
+
 = 0.5.48 =
 * My Account → Maintenance: "Security checks" panel. Shows the last check in plain language, lets the customer opt in and choose how often (capped by the plan), offers "Run check now" on Standard and Business, and explains why checks are not running. It says plainly that this is a configuration check, not a malware scan. Customer wording names no hub, vendor or brand. Hidden while rw_security_assessments_enabled is off.
 * Security checks panel (QA M1): a check that was left running is released once its lease is recovered, so "Run check now" is no longer disabled for ever; a cadence the form does not offer is refused with a plain message.

@@ -74,6 +74,14 @@ rw_upgrade_test( 'upgrading from 1.10 creates the Security Core outbox', false !
 rw_upgrade_test( 'upgrading from 1.10 adds submission_result and received_at to the runs table', 1 === preg_match( '/CREATE TABLE wp_rw_security_runs \([^;]*submission_result TEXT DEFAULT NULL/s', $sql ) && 1 === preg_match( '/CREATE TABLE wp_rw_security_runs \([^;]*received_at DATETIME DEFAULT NULL/s', $sql ) );
 rw_upgrade_test( 'the new version is recorded', RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
 
+// A site on 1.11 (#90) still gets the later tables when the version moves on.
+if ( version_compare( RW_DB::DB_VERSION, '1.11', '>' ) ) {
+	$GLOBALS['rw_delta_sql']                       = array();
+	$GLOBALS['rw_options']['rw_portal_db_version'] = '1.11';
+	RW_DB::maybe_upgrade();
+	rw_upgrade_test( 'upgrading from 1.11 creates the support reservations table and ledger column', false !== strpos( $delta(), 'CREATE TABLE wp_rw_support_reservations' ) && 1 === preg_match( '/CREATE TABLE wp_rw_support_ledger \([^;]*reservation_id/s', $delta() ) && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
+}
+
 // Once upgraded, nothing runs again.
 $GLOBALS['rw_delta_sql'] = array();
 RW_DB::maybe_upgrade();

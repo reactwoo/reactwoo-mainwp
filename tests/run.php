@@ -119,8 +119,8 @@ class RW_DB {
 		return 'rw_' . $name;
 	}
 	public static function table_exists( $table ) {
-		unset( $table );
-		return false;
+		// Off by default; a test that backs tables with SQLite lists them here.
+		return in_array( $table, isset( $GLOBALS['rw_tables_exist'] ) ? (array) $GLOBALS['rw_tables_exist'] : array(), true );
 	}
 }
 
@@ -4150,6 +4150,7 @@ require __DIR__ . '/security-assessment-orchestration.php';
 require __DIR__ . '/security-submissions.php';
 require __DIR__ . '/security-checks-panel.php';
 require __DIR__ . '/css-balance.php';
+require __DIR__ . '/support-reservations.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
 require __DIR__ . '/n3-dead-letter-ops.php';

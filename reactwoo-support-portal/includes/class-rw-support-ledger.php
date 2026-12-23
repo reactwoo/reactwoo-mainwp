@@ -85,8 +85,9 @@ class RW_Support_Ledger {
 				'expires_at'      => isset( $row['expires_at'] ) ? (string) $row['expires_at'] : null,
 				'created_at'      => $now,
 				'created_by'      => (int) $created_by,
+				'reservation_id'  => isset( $row['reservation_id'] ) ? (int) $row['reservation_id'] : null,
 			),
-			array( '%d', '%d', '%d', '%d', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%d' )
+			array( '%d', '%d', '%d', '%d', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%d', '%d' )
 		);
 
 		return (int) $wpdb->insert_id;

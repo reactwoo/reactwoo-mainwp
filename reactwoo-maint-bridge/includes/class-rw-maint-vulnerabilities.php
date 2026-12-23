@@ -50,7 +50,12 @@
  * half-applied.
  *
  * - New findings become observations ('vuln', state 'found', value = CVSS).
- * - Findings that have gone (updated or removed) become 'resolved'.
+ * - A finding is 'resolved' only on fresh, complete and authoritative
+ *   evidence: a current scanner feed, and a MainWP sync of that site less
+ *   than 48 hours old whose list for that component type (plugins, themes
+ *   or WordPress) was read in full. Each site's inventory is complete,
+ *   incomplete, stale or missing. When the evidence is not good enough the
+ *   finding is kept as it was ("preserved") and is not reported as fixed.
  * - High and critical findings raise one Flow incident per site and
  *   vulnerability ('vuln_found'), with the version that fixes it.
  * - A finding with no numeric score does not raise an incident. If it is
@@ -93,6 +98,8 @@ class RW_Maint_Vulnerabilities {
 	const MAX_TOTAL_WAIT = 180;
 	const BLOCK_FIRST    = 21600;   // After a 429 with no Retry-After: no request for 6 h, then 12 h, then 24 h.
 	const BLOCK_MAX      = 86400;
+	const INVENTORY_STALE_AFTER = 172800; // A MainWP sync older than 48 hours cannot resolve a finding.
+	const INVENTORY_STATE       = 'rw_maint_vuln_inventory_state';
 
 	/**
 	 * @var resource|null
@@ -396,6 +403,33 @@ class RW_Maint_Vulnerabilities {
 	 * @return array<int,array{slug:string,version:string}>
 	 */
 	public static function components( $blob, $type ) {
+		$report = self::components_report( $blob, $type );
+
+		return $report['items'];
+	}
+
+	/**
+	 * components(), plus whether the list was read in full (H1).
+	 *
+	 * read:    the value decoded to a non-empty list. MainWP Child is itself a
+	 *          plugin and every site has a theme, so an empty list is never a
+	 *          complete answer.
+	 * unknown: slugs listed without a usable version. Their findings cannot
+	 *          be confirmed or resolved from this list.
+	 * opaque:  rows with no slug at all. While there are any, nothing of this
+	 *          type can be resolved.
+	 *
+	 * @param mixed  $blob Raw value.
+	 * @param string $type plugin or theme.
+	 * @return array{items:array<int,array{slug:string,version:string}>,read:bool,unknown:array<int,string>,opaque:int}
+	 */
+	public static function components_report( $blob, $type ) {
+		$report = array(
+			'items'   => array(),
+			'read'    => false,
+			'unknown' => array(),
+			'opaque'  => 0,
+		);
 		if ( is_string( $blob ) ) {
 			$trim = trim( $blob );
 			if ( '' !== $trim && ( '[' === $trim[0] || '{' === $trim[0] ) ) {
@@ -404,12 +438,14 @@ class RW_Maint_Vulnerabilities {
 				$blob = unserialize( $trim, array( 'allowed_classes' => false ) ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- MainWP stores serialized arrays; no objects allowed.
 			}
 		}
-		if ( ! is_array( $blob ) ) {
-			return array();
+		if ( ! is_array( $blob ) || array() === $blob ) {
+			return $report;
 		}
-		$out = array();
+		$report['read'] = true;
+		$out            = array();
 		foreach ( $blob as $index => $row ) {
 			if ( ! is_array( $row ) ) {
+				++$report['opaque'];
 				continue;
 			}
 			$raw = isset( $row['slug'] ) && is_scalar( $row['slug'] ) ? (string) $row['slug'] : ( is_string( $index ) ? $index : '' );
@@ -423,12 +459,20 @@ class RW_Maint_Vulnerabilities {
 			// Plugins are "folder/file.php" (or "file.php"); the feed uses the folder.
 			$slug = 'plugin' === $type ? preg_replace( '/\.php$/', '', strtok( $raw, '/' ) ) : $raw;
 			$slug = strtolower( trim( (string) $slug ) );
-			if ( '' !== $slug && '' !== $ver && 1 === preg_match( '/^[a-z0-9._-]+$/', $slug ) ) {
-				$out[] = array( 'slug' => $slug, 'version' => $ver );
+			if ( '' === $slug || 1 !== preg_match( '/^[a-z0-9._-]+$/', $slug ) ) {
+				++$report['opaque'];
+				continue;
 			}
+			if ( '' === $ver ) {
+				$report['unknown'][] = $slug;
+				continue;
+			}
+			$out[] = array( 'slug' => $slug, 'version' => $ver );
 		}
+		$report['items']   = $out;
+		$report['unknown'] = array_values( array_unique( $report['unknown'] ) );
 
-		return $out;
+		return $report;
 	}
 
 	/**
@@ -1098,7 +1142,18 @@ class RW_Maint_Vulnerabilities {
 		);
 		// A failed run keeps the time of the last complete one.
 		$status    = array_merge( $status, self::last_check() );
-		$inventory = self::inventory();
+		$report    = self::inventory_report( (int) $status['at'] );
+		$inventory = $report['installs'];
+		$counts    = array( 'complete' => 0, 'incomplete' => 0, 'stale' => 0, 'missing' => 0 );
+		$states    = array();
+		foreach ( $report['sites'] as $sid => $r ) {
+			$state = is_array( $r ) && isset( $r['state'], $counts[ $r['state'] ] ) ? (string) $r['state'] : 'missing';
+			++$counts[ $state ];
+			$states[ (int) $sid ] = $state;
+		}
+		$status['inventory'] = $counts;
+		$status['preserved'] = 0;
+		update_option( self::INVENTORY_STATE, $states, false );
 		$sites     = array();
 		foreach ( $inventory as $installs ) {
 			foreach ( $installs as $install ) {
@@ -1177,6 +1232,10 @@ class RW_Maint_Vulnerabilities {
 		$before = get_option( self::FINDINGS, array() );
 		$before = is_array( $before ) ? $before : array();
 		$after  = self::carry_over( $before, $after );
+		// H1: only fresh, complete evidence resolves a finding.
+		$feed_current        = self::is_current( $status['scanner_source'], (int) $status['scanner_copy_at'], (int) $status['at'] );
+		list( $after, $kept ) = self::preserve( $before, $after, $report['sites'], $feed_current, time() );
+		$status['preserved'] = $kept;
 		foreach ( $after as $f ) {
 			if ( isset( $f['score'] ) && is_numeric( $f['score'] ) ) {
 				++$status['scored'];
@@ -1316,23 +1375,73 @@ class RW_Maint_Vulnerabilities {
 	 * @return array<string,array<int,array{site:int,version:string}>>
 	 */
 	public static function site_installs( $site_id, array $src ) {
+		$report = self::site_report( $site_id, $src );
+
+		return $report['installs'];
+	}
+
+	/**
+	 * One site's inventory and how far it can be trusted (H1).
+	 *
+	 * state:     complete   plugins, themes and WordPress were all read in
+	 *                       full from a sync less than 48 hours old.
+	 *            incomplete a fresh sync, but at least one list is missing,
+	 *                       empty or has rows that could not be read.
+	 *            stale      the last sync is older than 48 hours, or its time
+	 *                       is unknown. Nothing on the site is resolved.
+	 *            missing    MainWP returned nothing for the site.
+	 * collected: per type (plugin, theme, core), whether that list can
+	 *            resolve findings.
+	 * unknown:   per type, slugs whose version could not be read.
+	 *
+	 * @param int                 $site_id Portal site id.
+	 * @param array<string,mixed> $src     RW_Maint_MainWP_Status::collect().
+	 * @param int                 $now     Time.
+	 * @return array{installs:array<string,array<int,array{site:int,version:string}>>,state:string,collected:array<string,bool>,unknown:array<string,array<int,string>>,synced_at:int}
+	 */
+	public static function site_report( $site_id, array $src, $now = 0 ) {
+		$now     = $now > 0 ? (int) $now : time();
 		$inv     = array();
 		$id      = (int) $site_id;
 		$opts    = self::named_options( isset( $src['options'] ) ? $src['options'] : array() );
 		$website = isset( $src['website'] ) && is_array( $src['website'] ) ? $src['website'] : array();
+		$sync    = isset( $src['sync'] ) && is_array( $src['sync'] ) ? $src['sync'] : array();
+		$out     = array(
+			'installs'  => array(),
+			'state'     => 'missing',
+			'collected' => array( 'plugin' => false, 'theme' => false, 'core' => false ),
+			'unknown'   => array( 'plugin' => array(), 'theme' => array() ),
+			'synced_at' => isset( $sync['dtsSync'] ) && is_numeric( $sync['dtsSync'] ) ? (int) $sync['dtsSync'] : 0,
+		);
 		foreach ( array( 'plugin' => 'plugins', 'theme' => 'themes' ) as $type => $field ) {
 			$from_opt = isset( $opts[ $field ] ) && '' !== $opts[ $field ] && '[]' !== $opts[ $field ] && null !== $opts[ $field ];
 			$blob     = $from_opt ? $opts[ $field ] : ( isset( $website[ $field ] ) ? $website[ $field ] : null );
-			foreach ( self::components( $blob, $type ) as $c ) {
+			$list     = self::components_report( $blob, $type );
+			foreach ( $list['items'] as $c ) {
 				$inv[ $type . ':' . $c['slug'] ][] = array( 'site' => $id, 'version' => $c['version'] );
 			}
+			$out['collected'][ $type ] = $list['read'] && 0 === $list['opaque'];
+			$out['unknown'][ $type ]   = $list['unknown'];
 		}
 		$core = self::wordpress_version( $src );
 		if ( '' !== $core ) {
-			$inv['core:wordpress'][] = array( 'site' => $id, 'version' => $core );
+			$inv['core:wordpress'][]   = array( 'site' => $id, 'version' => $core );
+			$out['collected']['core'] = true;
+		}
+		$out['installs'] = $inv;
+
+		$any = $out['collected']['plugin'] || $out['collected']['theme'] || $out['collected']['core'] || array() !== $inv;
+		if ( ! $any && 0 === $out['synced_at'] ) {
+			$out['state'] = 'missing';
+		} elseif ( 0 === $out['synced_at'] || $now - $out['synced_at'] > self::INVENTORY_STALE_AFTER ) {
+			$out['state'] = 'stale';
+		} elseif ( ! $out['collected']['plugin'] || ! $out['collected']['theme'] || ! $out['collected']['core'] || array() !== $out['unknown']['plugin'] || array() !== $out['unknown']['theme'] ) {
+			$out['state'] = 'incomplete';
+		} else {
+			$out['state'] = 'complete';
 		}
 
-		return $inv;
+		return $out;
 	}
 
 	/**
@@ -1447,27 +1556,141 @@ class RW_Maint_Vulnerabilities {
 	 * @return array<string,array<int,array{site:int,version:string}>>
 	 */
 	public static function inventory() {
-		$injected = apply_filters( 'rw_maint_vuln_inventory', null );
-		if ( is_array( $injected ) ) {
+		$report = self::inventory_report();
+
+		return $report['installs'];
+	}
+
+	/**
+	 * Installs across active sites, and each site's site_report() without
+	 * its installs (H1).
+	 *
+	 * The filter rw_maint_vuln_inventory_report returns the whole report.
+	 * The older rw_maint_vuln_inventory returns installs only; its sites are
+	 * then treated as complete and fresh.
+	 *
+	 * @param int $now Time.
+	 * @return array{installs:array<string,array<int,array{site:int,version:string}>>,sites:array<int,array<string,mixed>>}
+	 */
+	public static function inventory_report( $now = 0 ) {
+		$now      = $now > 0 ? (int) $now : time();
+		$injected = apply_filters( 'rw_maint_vuln_inventory_report', null, $now );
+		if ( is_array( $injected ) && isset( $injected['installs'], $injected['sites'] ) && is_array( $injected['installs'] ) && is_array( $injected['sites'] ) ) {
 			return $injected;
 		}
+		$injected = apply_filters( 'rw_maint_vuln_inventory', null );
+		if ( is_array( $injected ) ) {
+			$sites = array();
+			foreach ( $injected as $installs ) {
+				foreach ( (array) $installs as $install ) {
+					$sites[ (int) $install['site'] ] = array(
+						'state'     => 'complete',
+						'collected' => array( 'plugin' => true, 'theme' => true, 'core' => true ),
+						'unknown'   => array( 'plugin' => array(), 'theme' => array() ),
+						'synced_at' => $now,
+					);
+				}
+			}
+
+			return array( 'installs' => $injected, 'sites' => $sites );
+		}
+		$out = array( 'installs' => array(), 'sites' => array() );
 		global $wpdb;
 		$table = RW_Maint_DB::table( 'sites' );
 		if ( ! RW_Maint_DB::table_exists( $table ) || ! class_exists( 'RW_Maint_MainWP_Status' ) ) {
-			return array();
+			return $out;
 		}
 		$rows = $wpdb->get_results( "SELECT * FROM {$table} WHERE status = 'active'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table(); no input.
-		$inv  = array();
 		foreach ( (array) $rows as $site ) {
-			$src = RW_Maint_MainWP_Status::collect( $site );
-			foreach ( self::site_installs( (int) $site->portal_site_id, is_array( $src ) ? $src : array() ) as $key => $rows_for ) {
+			$src    = RW_Maint_MainWP_Status::collect( $site );
+			$report = self::site_report( (int) $site->portal_site_id, is_array( $src ) ? $src : array(), $now );
+			foreach ( $report['installs'] as $key => $rows_for ) {
 				foreach ( $rows_for as $row ) {
-					$inv[ $key ][] = $row;
+					$out['installs'][ $key ][] = $row;
 				}
 			}
+			unset( $report['installs'] );
+			$out['sites'][ (int) $site->portal_site_id ] = $report;
 		}
 
-		return $inv;
+		return $out;
+	}
+
+	/**
+	 * Why a finding that this run did not match must be kept (H1).
+	 *
+	 * @param array<string,mixed>             $f            Stored finding.
+	 * @param array<int,array<string,mixed>>  $sites        inventory_report()['sites'].
+	 * @param bool                            $feed_current The scanner feed is current.
+	 * @return string '' when the finding may be resolved, otherwise the reason.
+	 */
+	public static function keep_reason( array $f, array $sites, $feed_current ) {
+		if ( ! $feed_current ) {
+			return 'feed_not_current';
+		}
+		$site = isset( $f['site'] ) ? (int) $f['site'] : 0;
+		if ( ! isset( $sites[ $site ] ) || ! is_array( $sites[ $site ] ) ) {
+			return 'inventory_missing';
+		}
+		$r     = $sites[ $site ];
+		$state = isset( $r['state'] ) ? (string) $r['state'] : 'missing';
+		if ( 'missing' === $state || 'stale' === $state ) {
+			return 'inventory_' . $state;
+		}
+		$type = isset( $f['type'] ) ? (string) $f['type'] : '';
+		if ( empty( $r['collected'][ $type ] ) ) {
+			return 'inventory_incomplete';
+		}
+		$slug = isset( $f['slug'] ) ? (string) $f['slug'] : '';
+		if ( isset( $r['unknown'][ $type ] ) && in_array( $slug, (array) $r['unknown'][ $type ], true ) ) {
+			return 'version_unknown';
+		}
+
+		return '';
+	}
+
+	/**
+	 * Put back stored findings this run did not match but cannot resolve.
+	 * They keep every field (alerted, score) and say since when, and why,
+	 * they are only being kept.
+	 *
+	 * @param array<string,array<string,mixed>> $before       Stored findings.
+	 * @param array<string,array<string,mixed>> $after        This run.
+	 * @param array<int,array<string,mixed>>    $sites        inventory_report()['sites'].
+	 * @param bool                              $feed_current The scanner feed is current.
+	 * @param int                               $now          Time.
+	 * @return array{0:array<string,array<string,mixed>>,1:int}
+	 */
+	public static function preserve( array $before, array $after, array $sites, $feed_current, $now ) {
+		$kept = 0;
+		foreach ( $before as $k => $f ) {
+			if ( isset( $after[ $k ] ) || ! is_array( $f ) ) {
+				continue;
+			}
+			$reason = self::keep_reason( $f, $sites, $feed_current );
+			if ( '' === $reason ) {
+				continue;
+			}
+			$f['preserved_since'] = ! empty( $f['preserved_since'] ) ? (int) $f['preserved_since'] : (int) $now;
+			$f['preserve_reason'] = $reason;
+			$after[ $k ]          = $f;
+			++$kept;
+		}
+
+		return array( $after, $kept );
+	}
+
+	/**
+	 * A site's inventory state from the last scan: complete, incomplete,
+	 * stale, missing, or '' before the first scan.
+	 *
+	 * @param int $site_id Portal site id.
+	 * @return string
+	 */
+	public static function site_inventory( $site_id ) {
+		$all = get_option( self::INVENTORY_STATE, array() );
+
+		return is_array( $all ) && isset( $all[ (int) $site_id ] ) ? (string) $all[ (int) $site_id ] : '';
 	}
 
 	/**
@@ -2636,6 +2859,10 @@ class RW_Maint_Vulnerabilities {
 			$mb     = isset( $s['production_bytes'] ) ? (int) round( (int) $s['production_bytes'] / 1048576 ) : 0;
 			$scored = isset( $s['scored'] ) ? (int) $s['scored'] : 0;
 			WP_CLI::log( sprintf( '%s: %d sites, %d components, %d scanner records, %d production records (%d MB), %d findings, %d scored (%d new, %d resolved)%s', gmdate( 'Y-m-d H:i', (int) $s['at'] ), $s['sites'], $s['components'], $s['records'], $intel, $mb, $s['findings'], $scored, $s['new'], $s['resolved'], '' !== $s['error'] ? ' – ' . $s['error'] : '' ) );
+			if ( isset( $s['inventory'] ) && is_array( $s['inventory'] ) ) {
+				$inv = wp_parse_args( $s['inventory'], array( 'complete' => 0, 'incomplete' => 0, 'stale' => 0, 'missing' => 0 ) );
+				WP_CLI::log( sprintf( 'Inventory: %d complete, %d incomplete, %d stale, %d missing. %d findings kept without fresh, complete evidence.', $inv['complete'], $inv['incomplete'], $inv['stale'], $inv['missing'], isset( $s['preserved'] ) ? (int) $s['preserved'] : 0 ) );
+			}
 			$lc = self::last_check();
 			WP_CLI::log( ! empty( $s['checked_at'] ) ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', (int) $s['checked_at'] ) . ' UTC.' : 'No complete check yet.' );
 			if ( empty( $lc['current'] ) ) {
@@ -2650,7 +2877,12 @@ class RW_Maint_Vulnerabilities {
 				$cve    = isset( $f['cve'] ) && is_string( $f['cve'] ) && '' !== $f['cve'] ? ', ' . $f['cve'] : '';
 				$fix    = isset( $f['fixed_in'] ) && '' !== $f['fixed_in'] ? ', fixed in ' . $f['fixed_in'] : ', no fix yet';
 				$when   = ! empty( $f['scored_at'] ) ? ', score read ' . gmdate( 'Y-m-d', (int) $f['scored_at'] ) : '';
-				WP_CLI::log( sprintf( '%s %s %s: %s (CVSS %s%s%s%s%s)', $f['type'], $f['slug'], $f['version'], $f['title'], $score, $rating, $cve, $fix, $when ) );
+				$kept   = ! empty( $f['preserved_since'] ) ? ' [kept since ' . gmdate( 'Y-m-d H:i', (int) $f['preserved_since'] ) . ': ' . ( isset( $f['preserve_reason'] ) ? (string) $f['preserve_reason'] : 'no fresh evidence' ) . ']' : '';
+				WP_CLI::log( sprintf( '%s %s %s: %s (CVSS %s%s%s%s%s)%s', $f['type'], $f['slug'], $f['version'], $f['title'], $score, $rating, $cve, $fix, $when, $kept ) );
+			}
+			$inv_state = self::site_inventory( isset( $args[1] ) ? absint( $args[1] ) : 0 );
+			if ( '' !== $inv_state && 'complete' !== $inv_state ) {
+				WP_CLI::log( 'Inventory from MainWP is ' . $inv_state . ': findings are kept, not resolved, until a fresh, complete sync.' );
 			}
 			$lc = self::last_check();
 			WP_CLI::log( $lc['checked_at'] ? 'Last complete check: ' . gmdate( 'Y-m-d H:i', $lc['checked_at'] ) . ' UTC (scanner feed of ' . ( $lc['scanner_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['scanner_copy_at'] ) : 'unknown' ) . ', production feed of ' . ( $lc['production_copy_at'] ? gmdate( 'Y-m-d H:i', $lc['production_copy_at'] ) : 'none yet' ) . ').' : 'No complete check yet: an empty list does not mean the site is clean.' );

@@ -46,6 +46,7 @@ class RW_Maint_Health {
 				'drill'          => class_exists( 'RW_Maint_Observations' ) ? RW_Maint_Observations::latest_row( $site_id, 'restore_drill' ) : null,
 				'vuln_findings'  => $vulns ? RW_Maint_Vulnerabilities::for_site( $site_id ) : null,
 				'vuln_check'     => $vulns ? RW_Maint_Vulnerabilities::last_check() : null,
+				'vuln_inventory' => $vulns ? RW_Maint_Vulnerabilities::site_inventory( $site_id ) : null,
 			),
 			$now
 		);
@@ -67,7 +68,7 @@ class RW_Maint_Health {
 			'uptime'          => self::uptime( $in, $now ),
 			'backup'          => self::backup( isset( $in['backup'] ) && is_array( $in['backup'] ) ? $in['backup'] : null, $now ),
 			'drill'           => self::drill( isset( $in['drill'] ) && is_array( $in['drill'] ) ? $in['drill'] : null, $now ),
-			'vulnerabilities' => self::vulnerabilities( isset( $in['vuln_findings'] ) ? $in['vuln_findings'] : null, isset( $in['vuln_check'] ) && is_array( $in['vuln_check'] ) ? $in['vuln_check'] : null ),
+			'vulnerabilities' => self::vulnerabilities( isset( $in['vuln_findings'] ) ? $in['vuln_findings'] : null, isset( $in['vuln_check'] ) && is_array( $in['vuln_check'] ) ? $in['vuln_check'] : null, isset( $in['vuln_inventory'] ) ? (string) $in['vuln_inventory'] : '' ),
 		);
 	}
 
@@ -174,9 +175,12 @@ class RW_Maint_Health {
 	 *
 	 * @param mixed                    $findings RW_Maint_Vulnerabilities::for_site().
 	 * @param array<string,mixed>|null $check    RW_Maint_Vulnerabilities::last_check().
+	 * @param string                   $inv      RW_Maint_Vulnerabilities::site_inventory(): any
+	 *                                           state but complete makes the result stale (H1),
+	 *                                           so it is never "clear". '' is not known (older data).
 	 * @return array<string,mixed>
 	 */
-	private static function vulnerabilities( $findings, $check ) {
+	private static function vulnerabilities( $findings, $check, $inv = '' ) {
 		$out = array(
 			'state'      => 'unknown',
 			'open'       => null,
@@ -217,7 +221,7 @@ class RW_Maint_Health {
 		$out['high']       = $high;
 		$out['items']      = array_slice( $items, 0, self::MAX_VULN_ITEMS );
 		$out['checked_at'] = self::iso( (int) $check['checked_at'] );
-		$out['stale']      = empty( $check['current'] );
+		$out['stale']      = empty( $check['current'] ) || ( '' !== $inv && 'complete' !== $inv );
 		if ( $out['open'] > 0 ) {
 			$out['state'] = 'found';
 		} elseif ( ! $out['stale'] ) {

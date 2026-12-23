@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.44
+Stable tag: 0.5.45
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.45 =
+* Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.
 = 0.5.44 =
 * Known vulnerabilities (staging QA S1/S1b): must-use plugins that report no version, or whose filename is not a plugin slug, no longer make the whole check look out of date. The monitoring panel says how many were not checked. Needs bridge 0.9.13 (health.v1 vulnerabilities.unassessed).
 = 0.5.43 =

@@ -1,0 +1,657 @@
+<?php
+/**
+ * Native security assessment orchestration (portal). Design: react-cloud
+ * docs/connect/security-assessment/ORCHESTRATION.md §3.
+ *
+ * Per-site opt-in and cadence (rw_security_sites), scan history with
+ * claim-and-lease runs (rw_security_runs), scheduling, customer and
+ * operator runs, the signed connector call (MainWP #73 route), retries by
+ * failure class and strict result validation (RW_Security_Assessment_Policy).
+ *
+ * Off unless rw_security_assessments_enabled is '1'. Validated results are
+ * stored only: they are not yet submitted to Security Core or Flow
+ * (submission_state stays 'none' until the contracts in §4 are agreed).
+ *
+ * @package ReactWoo_Support_Portal
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+require_once __DIR__ . '/class-rw-security-assessment-policy.php';
+
+final class RW_Security_Assessments {
+	const FLAG          = 'rw_security_assessments_enabled';
+	const HOOK          = 'rw_security_assessments_tick';
+	const SCHEDULE      = 'rw_security_quarter_hour';
+	const SCHEDULE_MAX  = 20;   // Sites queued per tick.
+	const RUN_MAX       = 5;    // Runs executed per tick.
+	const LEASE_FOR     = 300;
+	const TIMEOUT       = 20;
+	const MAX_ATTEMPTS  = 3;
+	const BACKOFF       = array( 300, 1800, 7200 );
+	const PAUSE_AFTER   = 3;    // Failed scheduled runs in a row before a site is paused.
+	const PAUSE_FOR     = 86400;
+	const KEEP          = 34128000; // 13 months.
+
+	/**
+	 * @return void
+	 */
+	public static function register() {
+		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) ); // phpcs:ignore WordPress.WP.CronInterval.ChangeDetected -- 15 minutes is intended.
+		add_action( self::HOOK, array( __CLASS__, 'run_tick' ) );
+		if ( self::enabled() && ! wp_next_scheduled( self::HOOK ) ) {
+			wp_schedule_event( time() + 300, self::SCHEDULE, self::HOOK );
+		}
+	}
+
+	/**
+	 * @param array<string,array<string,mixed>> $s Schedules.
+	 * @return array<string,array<string,mixed>>
+	 */
+	public static function schedules( $s ) {
+		$s[ self::SCHEDULE ] = array(
+			'interval' => 900,
+			'display'  => 'Every 15 minutes (ReactWoo security checks)',
+		);
+
+		return $s;
+	}
+
+	/**
+	 * @return bool
+	 */
+	public static function enabled() {
+		return '1' === (string) get_option( self::FLAG, '0' );
+	}
+
+	/**
+	 * Cron callback.
+	 *
+	 * @return void
+	 */
+	public static function run_tick() {
+		self::tick();
+	}
+
+	/**
+	 * Queue due sites, then run what is claimable. Safe to call often.
+	 *
+	 * @param int $now Time.
+	 * @return array{queued:int,ran:int}
+	 */
+	public static function tick( $now = 0 ) {
+		$out = array( 'queued' => 0, 'ran' => 0 );
+		if ( ! self::enabled() ) {
+			return $out;
+		}
+		$now           = $now > 0 ? (int) $now : time();
+		$out['queued'] = self::queue_due( $now );
+		foreach ( self::claim( self::RUN_MAX, $now ) as $run ) {
+			self::execute( $run, $now );
+			++$out['ran'];
+		}
+		self::prune( $now );
+
+		return $out;
+	}
+
+	// ----- Site settings --------------------------------------------------
+
+	/**
+	 * @param int $site_id Managed site.
+	 * @return array<string,mixed>
+	 */
+	public static function settings( $site_id ) {
+		global $wpdb;
+		$t   = RW_DB::table( 'security_sites' );
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE managed_site_id = %d", (int) $site_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+
+		return is_array( $row ) ? $row : array(
+			'managed_site_id'      => (int) $site_id,
+			'enabled'              => 0,
+			'cadence'              => 'off',
+			'connector_state'      => 'unknown',
+			'next_due_at'          => null,
+			'consecutive_failures' => 0,
+			'paused_reason'        => '',
+		);
+	}
+
+	/**
+	 * Opt a site in or out and set its cadence, within the plan's cap.
+	 *
+	 * @param int                 $site_id Managed site.
+	 * @param bool                $enabled Opted in.
+	 * @param string              $cadence Requested cadence.
+	 * @param array<string,mixed> $actor   user_id, operator, agency_client.
+	 * @param int                 $now     Time.
+	 * @return array<string,mixed>|WP_Error Saved settings.
+	 */
+	public static function configure( $site_id, $enabled, $cadence, array $actor, $now = 0 ) {
+		$now  = $now > 0 ? (int) $now : time();
+		$site = self::site( $site_id );
+		if ( null === $site ) {
+			return new WP_Error( 'rw_security_site', 'Site not found.', array( 'status' => 404 ) );
+		}
+		if ( ! RW_Security_Assessment_Policy::can( 'configure', $actor, (array) $site ) ) {
+			return new WP_Error( 'rw_security_forbidden', 'You cannot change security checks for this website.', array( 'status' => 403 ) );
+		}
+		$ent       = self::entitlement( $site );
+		$plan      = is_array( $ent ) && isset( $ent['maintenance_plan'] ) ? (string) $ent['maintenance_plan'] : 'none';
+		$effective = $enabled ? RW_Security_Assessment_Policy::effective_cadence( $cadence, $plan ) : 'off';
+		$current   = self::settings( $site_id );
+		$was_on    = ! empty( $current['enabled'] );
+		$due       = 'off' === $effective ? null : ( $was_on && ! empty( $current['next_due_at'] ) ? (string) $current['next_due_at'] : self::at( $now ) );
+		$row       = array(
+			'managed_site_id' => (int) $site_id,
+			'enabled'         => $enabled ? 1 : 0,
+			'cadence'         => $effective,
+			'next_due_at'     => $due,
+			'updated_at'      => self::at( $now ),
+		);
+		if ( $enabled && ! $was_on ) {
+			$row['consent_user_id'] = isset( $actor['user_id'] ) ? (int) $actor['user_id'] : 0;
+			$row['consent_at']      = self::at( $now );
+			$row['paused_reason']   = '';
+		}
+		self::upsert_settings( $row, $now );
+		RW_Audit::log(
+			$enabled ? 'security_checks_configured' : 'security_checks_turned_off',
+			array(
+				'managed_site_id' => (int) $site_id,
+				'user_id'         => isset( $actor['user_id'] ) ? (int) $actor['user_id'] : 0,
+				'message'         => 'cadence=' . $effective . ( $effective !== $cadence && $enabled ? ' (requested ' . sanitize_key( (string) $cadence ) . ', plan ' . $plan . ')' : '' ),
+			)
+		);
+
+		return self::settings( $site_id );
+	}
+
+	// ----- Runs -----------------------------------------------------------
+
+	/**
+	 * Queue a scheduled run for each due, runnable site. The unique slot
+	 * key (site, kind, day) means a second tick cannot queue it twice.
+	 *
+	 * @param int $now Time.
+	 * @return int Queued.
+	 */
+	public static function queue_due( $now ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'security_sites' );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$t} WHERE enabled = 1 AND cadence <> 'off' AND next_due_at IS NOT NULL AND next_due_at <= %s ORDER BY next_due_at ASC LIMIT %d", self::at( $now ), self::SCHEDULE_MAX ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$n    = 0;
+		foreach ( (array) $rows as $s ) {
+			$site = self::site( (int) $s['managed_site_id'] );
+			$ent  = null === $site ? null : self::entitlement( $site );
+			$ok   = null !== $site && is_array( $ent ) ? RW_Security_Assessment_Policy::runnable( $ent, $s, 'schedule' ) : array( 'ok' => false, 'reasons' => array( 'site_missing' ) );
+			if ( ! $ok['ok'] ) {
+				// Not runnable now: look again in a day; the reasons are shown to the customer.
+				self::upsert_settings(
+					array(
+						'managed_site_id' => (int) $s['managed_site_id'],
+						'next_due_at'     => self::at( $now + self::PAUSE_FOR ),
+						'paused_reason'   => substr( implode( ',', $ok['reasons'] ), 0, 190 ),
+						'updated_at'      => self::at( $now ),
+					),
+					$now
+				);
+				continue;
+			}
+			if ( self::insert_run( $site, 'schedule', gmdate( 'Y-m-d', $now ), $now ) ) {
+				++$n;
+			}
+		}
+
+		return $n;
+	}
+
+	/**
+	 * A check started by the customer or an operator.
+	 *
+	 * @param int                 $site_id Managed site.
+	 * @param array<string,mixed> $actor   user_id, operator, agency_client.
+	 * @param int                 $now     Time.
+	 * @return int|WP_Error Run id.
+	 */
+	public static function request_run( $site_id, array $actor, $now = 0 ) {
+		$now  = $now > 0 ? (int) $now : time();
+		$site = self::site( $site_id );
+		if ( null === $site ) {
+			return new WP_Error( 'rw_security_site', 'Site not found.', array( 'status' => 404 ) );
+		}
+		if ( ! RW_Security_Assessment_Policy::can( 'run', $actor, (array) $site ) ) {
+			return new WP_Error( 'rw_security_forbidden', 'You cannot run security checks for this website.', array( 'status' => 403 ) );
+		}
+		$trigger = ! empty( $actor['operator'] ) ? 'operator' : 'customer';
+		$ent     = self::entitlement( $site );
+		$ok      = is_array( $ent ) ? RW_Security_Assessment_Policy::runnable( $ent, self::settings( $site_id ), $trigger ) : array( 'ok' => false, 'reasons' => array( 'entitlement_unavailable' ) );
+		if ( ! $ok['ok'] ) {
+			return new WP_Error( 'rw_security_not_runnable', 'Security checks cannot run for this website right now.', array( 'status' => 409, 'reasons' => $ok['reasons'] ) );
+		}
+		if ( 'customer' === $trigger && ! RW_Security_Assessment_Policy::customer_run_allowed( self::recent_starts( $site_id, 'customer', $now ), $now ) ) {
+			return new WP_Error( 'rw_security_rate_limited', 'A check was run recently. Please try again later.', array( 'status' => 429 ) );
+		}
+		$id = self::insert_run( $site, $trigger, $trigger . '-' . bin2hex( random_bytes( 6 ) ), $now );
+		if ( ! $id ) {
+			return new WP_Error( 'rw_security_queue', 'The check could not be queued.', array( 'status' => 500 ) );
+		}
+		RW_Audit::log(
+			'security_check_requested',
+			array(
+				'managed_site_id' => (int) $site_id,
+				'user_id'         => isset( $actor['user_id'] ) ? (int) $actor['user_id'] : 0,
+				'message'         => 'trigger=' . $trigger,
+			)
+		);
+
+		return $id;
+	}
+
+	/**
+	 * Claim runs that are due, one conditional UPDATE each, so two ticks
+	 * never execute the same run.
+	 *
+	 * @param int $limit Max.
+	 * @param int $now   Time.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function claim( $limit, $now ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'security_runs' );
+		$at   = self::at( $now );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id FROM {$t} WHERE status = 'queued' AND next_attempt_at <= %s AND ( lease_until IS NULL OR lease_until < %s ) ORDER BY id ASC LIMIT %d", $at, $at, (int) $limit ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$token = bin2hex( random_bytes( 16 ) );
+			$won   = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'running', lease_token = %s, lease_until = %s, updated_at = %s WHERE id = %d AND status = 'queued' AND ( lease_until IS NULL OR lease_until < %s )", $token, self::at( $now + self::LEASE_FOR ), $at, (int) $r['id'], $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( 1 === (int) $won ) {
+				$run = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", (int) $r['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+				if ( is_array( $run ) ) {
+					$out[] = $run;
+				}
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Execute one claimed run: re-check ownership and entitlement, sign a
+	 * fresh single-use request id, call the connector, classify the outcome.
+	 *
+	 * @param array<string,mixed> $run Claimed run.
+	 * @param int                 $now Time.
+	 * @return string Final or interim status.
+	 */
+	public static function execute( array $run, $now ) {
+		$site = self::site( (int) $run['managed_site_id'] );
+		if ( null === $site || (int) $site->user_id !== (int) $run['user_id'] || (int) $site->subscription_id !== (int) $run['subscription_id'] ) {
+			return self::finish( $run, 'cancelled', 'ownership_changed', $now );
+		}
+		$ent = self::entitlement( $site );
+		$ok  = is_array( $ent ) ? RW_Security_Assessment_Policy::runnable( $ent, self::settings( (int) $site->id ), (string) $run['run_trigger'] ) : array( 'ok' => false, 'reasons' => array( 'entitlement_unavailable' ) );
+		if ( ! $ok['ok'] ) {
+			return self::finish( $run, 'blocked', substr( 'not_runnable:' . implode( ',', $ok['reasons'] ), 0, 64 ), $now );
+		}
+		$secret = class_exists( 'RW_Tokens' ) ? (string) RW_Tokens::get_site_secret( (int) $site->id ) : '';
+		if ( '' === $secret ) {
+			return self::finish( $run, 'blocked', 'no_connection_key', $now );
+		}
+		$request_id = bin2hex( random_bytes( 16 ) );
+		$requested  = (int) $now;
+		self::update_run(
+			$run,
+			array(
+				'request_id' => $request_id,
+				'started_at' => self::at( $requested ),
+				'attempt'    => (int) $run['attempt'] + 1,
+			)
+		);
+		$run['attempt'] = (int) $run['attempt'] + 1;
+		$send           = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
+		$result         = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
+		$after          = (int) apply_filters( 'rw_security_assessment_now', $now );
+
+		if ( is_wp_error( $result ) ) {
+			$class = RW_Security_Assessment_Policy::classify( $result );
+			if ( 'transient' === $class && (int) $run['attempt'] < self::MAX_ATTEMPTS ) {
+				return self::retry( $run, 'transient:' . sanitize_key( $result->get_error_code() ), $now );
+			}
+			if ( 'not_enabled' === $class ) {
+				self::upsert_settings( array( 'managed_site_id' => (int) $site->id, 'connector_state' => 'not_enabled', 'updated_at' => self::at( $now ) ), $now );
+				return self::finish( $run, 'blocked', 'connector_not_enabled', $now );
+			}
+			if ( 'scope' === $class ) {
+				self::upsert_settings( array( 'managed_site_id' => (int) $site->id, 'connector_state' => 'blocked', 'paused_reason' => 'connector_scope', 'updated_at' => self::at( $now ) ), $now );
+				RW_Audit::log( 'security_check_blocked', array( 'managed_site_id' => (int) $site->id, 'message' => 'scope: ' . sanitize_key( $result->get_error_code() ) ) );
+				return self::finish( $run, 'blocked', 'scope:' . sanitize_key( $result->get_error_code() ), $now );
+			}
+			return self::finish( $run, 'failed', $class . ':' . sanitize_key( $result->get_error_code() ), $now );
+		}
+
+		$v = RW_Security_Assessment_Policy::validate_result( $result, $request_id, $requested, $after );
+		if ( ! $v['ok'] ) {
+			RW_Audit::log( 'security_check_invalid_response', array( 'managed_site_id' => (int) $site->id, 'message' => 'reason=' . $v['reason'] ) );
+			return self::finish( $run, 'failed', 'invalid_response:' . $v['reason'], $now );
+		}
+
+		return self::finish( $run, 'succeeded', '', $now, $v['result'] );
+	}
+
+	/**
+	 * Default transport: the signed connector call, over each REST root the
+	 * site may use (as RW_WordPress_Client::connector_command does).
+	 *
+	 * @param string $site_url Site.
+	 * @param string $body     Canonical request body.
+	 * @param int    $site_id  Portal site id.
+	 * @param string $secret   Connection key.
+	 * @return array<string,mixed>|WP_Error
+	 */
+	public static function transport( $site_url, $body, $site_id, $secret ) {
+		$last = new WP_Error( 'rw_connector_unreachable', 'The website could not be reached.', array( 'status' => 502 ) );
+		foreach ( RW_WordPress_Client::connector_rest_roots( $site_url ) as $root ) {
+			$result = RW_WordPress_Client::signed_connector_request( $root, RW_Security_Assessment_Policy::ROUTE, 'POST', $body, $site_id, $secret, self::TIMEOUT );
+			if ( ! is_wp_error( $result ) ) {
+				return $result;
+			}
+			$last = $result;
+			if ( 'rw_wp_request_failed' !== $result->get_error_code() ) {
+				return $result;
+			}
+		}
+
+		return $last;
+	}
+
+	/**
+	 * Recent runs for a site, newest first, for the customer panel and the
+	 * operator screen. Evidence (checks) only when $evidence.
+	 *
+	 * @param int  $site_id  Managed site.
+	 * @param int  $limit    Max.
+	 * @param bool $evidence Include checks.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function history( $site_id, $limit = 10, $evidence = false ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'security_runs' );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT run_uid, kind, run_trigger, status, attempt, error_code, created_at, started_at, finished_at, observed_at, result FROM {$t} WHERE managed_site_id = %d ORDER BY id DESC LIMIT %d", (int) $site_id, max( 1, (int) $limit ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$result = json_decode( (string) $r['result'], true );
+			$item   = array(
+				'run'         => (string) $r['run_uid'],
+				'trigger'     => (string) $r['run_trigger'],
+				'status'      => (string) $r['status'],
+				'created_at'  => (string) $r['created_at'],
+				'finished_at' => null === $r['finished_at'] ? null : (string) $r['finished_at'],
+				'observed_at' => null === $r['observed_at'] ? null : (string) $r['observed_at'],
+				'summary'     => self::summary( is_array( $result ) ? $result : null ),
+			);
+			if ( $evidence ) {
+				$item['error_code'] = (string) $r['error_code'];
+				$item['checks']     = is_array( $result ) && isset( $result['checks'] ) ? $result['checks'] : array();
+				$item['scope']      = is_array( $result ) && isset( $result['scope'] ) ? (string) $result['scope'] : '';
+			}
+			$out[] = $item;
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Counts by state: pass, fail, not_assessed (unknown or manual).
+	 *
+	 * @param array<string,mixed>|null $result Validated result.
+	 * @return array{pass:int,fail:int,not_assessed:int}|null
+	 */
+	public static function summary( $result ) {
+		if ( ! is_array( $result ) || ! isset( $result['checks'] ) ) {
+			return null;
+		}
+		$out = array( 'pass' => 0, 'fail' => 0, 'not_assessed' => 0 );
+		foreach ( (array) $result['checks'] as $c ) {
+			$state = isset( $c['state'] ) ? (string) $c['state'] : '';
+			if ( 'pass' === $state || 'fail' === $state ) {
+				++$out[ $state ];
+			} else {
+				++$out['not_assessed'];
+			}
+		}
+
+		return $out;
+	}
+
+	// ----- Internals ------------------------------------------------------
+
+	/**
+	 * @param object $site    Managed site.
+	 * @param string $trigger Trigger.
+	 * @param string $slot    Slot (day for scheduled runs).
+	 * @param int    $now     Time.
+	 * @return int Run id, 0 if it already existed or failed.
+	 */
+	private static function insert_run( $site, $trigger, $slot, $now ) {
+		global $wpdb;
+		$t = RW_DB::table( 'security_runs' );
+		if ( method_exists( $wpdb, 'suppress_errors' ) ) {
+			$quiet = $wpdb->suppress_errors( true );
+		}
+		$ok = $wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+			$t,
+			array(
+				'run_uid'          => bin2hex( random_bytes( 16 ) ),
+				'managed_site_id'  => (int) $site->id,
+				'user_id'          => (int) $site->user_id,
+				'subscription_id'  => (int) $site->subscription_id,
+				'kind'             => RW_Security_Assessment_Policy::KIND,
+				'run_trigger'      => (string) $trigger,
+				'slot'             => substr( (string) $slot, 0, 40 ),
+				'status'           => 'queued',
+				'attempt'          => 0,
+				'next_attempt_at'  => self::at( $now ),
+				'error_code'       => '',
+				'submission_state' => 'none',
+				'created_at'       => self::at( $now ),
+				'updated_at'       => self::at( $now ),
+			)
+		);
+		if ( isset( $quiet ) ) {
+			$wpdb->suppress_errors( $quiet );
+		}
+
+		return $ok ? (int) $wpdb->insert_id : 0;
+	}
+
+	/**
+	 * @param array<string,mixed> $run    Run.
+	 * @param string              $reason Why.
+	 * @param int                 $now    Time.
+	 * @return string
+	 */
+	private static function retry( array $run, $reason, $now ) {
+		$wait = self::BACKOFF[ min( (int) $run['attempt'], count( self::BACKOFF ) ) - 1 ];
+		self::update_run(
+			$run,
+			array(
+				'status'          => 'queued',
+				'next_attempt_at' => self::at( $now + $wait ),
+				'lease_token'     => null,
+				'lease_until'     => null,
+				'error_code'      => substr( (string) $reason, 0, 64 ),
+			)
+		);
+
+		return 'queued';
+	}
+
+	/**
+	 * Close a run and update the site's schedule.
+	 *
+	 * @param array<string,mixed>      $run    Run.
+	 * @param string                   $status succeeded, failed, blocked, cancelled.
+	 * @param string                   $reason Error code.
+	 * @param int                      $now    Time.
+	 * @param array<string,mixed>|null $result Validated result.
+	 * @return string
+	 */
+	private static function finish( array $run, $status, $reason, $now, $result = null ) {
+		$fields = array(
+			'status'      => $status,
+			'finished_at' => self::at( $now ),
+			'lease_token' => null,
+			'lease_until' => null,
+			'error_code'  => substr( (string) $reason, 0, 64 ),
+		);
+		if ( null !== $result ) {
+			$fields['result']      = (string) wp_json_encode( $result );
+			$fields['observed_at'] = gmdate( 'Y-m-d H:i:s', (int) strtotime( (string) $result['observed_at'] ) );
+		}
+		self::update_run( $run, $fields );
+		$sid = (int) $run['managed_site_id'];
+		$s   = self::settings( $sid );
+		$set = array(
+			'managed_site_id' => $sid,
+			'last_run_id'     => (int) $run['id'],
+			'updated_at'      => self::at( $now ),
+		);
+		if ( 'succeeded' === $status ) {
+			$set['last_success_at']      = self::at( $now );
+			$set['consecutive_failures'] = 0;
+			$set['connector_state']      = 'available';
+			$set['paused_reason']        = '';
+			if ( 'schedule' === $run['run_trigger'] && ! empty( $s['enabled'] ) ) {
+				$due                = RW_Security_Assessment_Policy::next_due( $sid, $now, (string) $s['cadence'] );
+				$set['next_due_at'] = null === $due ? null : self::at( $due );
+			}
+		} elseif ( 'schedule' === $run['run_trigger'] && in_array( $status, array( 'failed', 'blocked' ), true ) ) {
+			$fails                       = (int) $s['consecutive_failures'] + 1;
+			$set['consecutive_failures'] = $fails;
+			$set['next_due_at']          = self::at( $now + self::PAUSE_FOR );
+			if ( $fails >= self::PAUSE_AFTER ) {
+				$set['paused_reason'] = 'failing';
+			}
+		}
+		self::upsert_settings( $set, $now );
+
+		return $status;
+	}
+
+	/**
+	 * Update a run only while this caller still holds its lease.
+	 *
+	 * @param array<string,mixed> $run    Run (id, lease_token).
+	 * @param array<string,mixed> $fields Columns.
+	 * @return void
+	 */
+	private static function update_run( array $run, array $fields ) {
+		global $wpdb;
+		$fields['updated_at'] = self::at( time() );
+		$where                = array( 'id' => (int) $run['id'] );
+		if ( isset( $run['lease_token'] ) && null !== $run['lease_token'] ) {
+			$where['lease_token'] = (string) $run['lease_token'];
+		}
+		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, $where ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * @param array<string,mixed> $row Columns (managed_site_id required).
+	 * @param int                 $now Time.
+	 * @return void
+	 */
+	private static function upsert_settings( array $row, $now ) {
+		global $wpdb;
+		$t      = RW_DB::table( 'security_sites' );
+		$exists = $wpdb->get_var( $wpdb->prepare( "SELECT managed_site_id FROM {$t} WHERE managed_site_id = %d", (int) $row['managed_site_id'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( null === $exists ) {
+			$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+				$t,
+				array_merge(
+					array(
+						'enabled'              => 0,
+						'cadence'              => 'off',
+						'connector_state'      => 'unknown',
+						'consecutive_failures' => 0,
+						'paused_reason'        => '',
+						'created_at'           => self::at( $now ),
+						'updated_at'           => self::at( $now ),
+					),
+					$row
+				)
+			);
+			return;
+		}
+		$id = (int) $row['managed_site_id'];
+		unset( $row['managed_site_id'] );
+		$wpdb->update( $t, $row, array( 'managed_site_id' => $id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * @param int    $site_id Site.
+	 * @param string $trigger Trigger.
+	 * @param int    $now     Time.
+	 * @return array<int,int>
+	 */
+	private static function recent_starts( $site_id, $trigger, $now ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'security_runs' );
+		$rows = $wpdb->get_col( $wpdb->prepare( "SELECT created_at FROM {$t} WHERE managed_site_id = %d AND run_trigger = %s AND created_at > %s", (int) $site_id, (string) $trigger, self::at( $now - 86400 ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$out[] = (int) strtotime( (string) $r . ' UTC' );
+		}
+
+		return $out;
+	}
+
+	/**
+	 * @param int $now Time.
+	 * @return void
+	 */
+	private static function prune( $now ) {
+		global $wpdb;
+		$t = RW_DB::table( 'security_runs' );
+		$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE created_at < %s AND status IN ('succeeded','failed','blocked','cancelled')", self::at( $now - self::KEEP ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * @param int $site_id Site.
+	 * @return object|null
+	 */
+	private static function site( $site_id ) {
+		$site = class_exists( 'RW_Sites' ) ? RW_Sites::get_site( (int) $site_id ) : null;
+
+		return is_object( $site ) && isset( $site->id, $site->user_id, $site->subscription_id ) ? $site : null;
+	}
+
+	/**
+	 * connect.entitlement/v1 for a site, always built fresh.
+	 *
+	 * @param object $site Site.
+	 * @return array<string,mixed>|null
+	 */
+	private static function entitlement( $site ) {
+		$given = apply_filters( 'rw_security_assessment_entitlement', null, $site );
+		if ( is_array( $given ) ) {
+			return $given;
+		}
+		if ( ! class_exists( 'RW_Site_Entitlement' ) ) {
+			return null;
+		}
+		$sub = function_exists( 'wcs_get_subscription' ) && ! empty( $site->subscription_id ) ? wcs_get_subscription( (int) $site->subscription_id ) : null;
+
+		return RW_Site_Entitlement::build( $site, $sub ? $sub : null );
+	}
+
+	/**
+	 * @param int $t Unix time.
+	 * @return string
+	 */
+	private static function at( $t ) {
+		return gmdate( 'Y-m-d H:i:s', (int) $t );
+	}
+}

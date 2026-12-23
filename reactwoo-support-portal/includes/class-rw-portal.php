@@ -24,6 +24,7 @@ final class RW_Portal {
 		RW_Portal_Settings::register();
 		RW_Portal_Account::register();
 		RW_Portal_Reports::register();
+		RW_Security_Assessments::register();
 		RW_Portal_Customer_Actions::register();
 		RW_Portal_Identity_Sync::register();
 		RW_Portal_Audit_Admin::register();
@@ -100,6 +101,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-audit-admin.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-dashboard.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-sites-admin.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-security-assessments.php';
 		require_once RW_PORTAL_DIR . 'includes/rest/class-rw-rest-controller.php';
 	}
 }

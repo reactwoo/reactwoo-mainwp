@@ -128,6 +128,17 @@ rw_test(
 	&& 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_sig, 'site-secret', str_repeat( 'b', 32 ), 200, $sa_body )
 );
 
+// Shared signing fixture (agreed with the API owner; the connector signer in #73 reads the same file).
+$sa_fx = json_decode( (string) file_get_contents( __DIR__ . '/fixtures/native-policy-response-signature.v1.json' ), true );
+rw_test(
+	'SA the portal verifier accepts the shared fixture for status 200 and 201 and rejects a trailing newline or swapped status',
+	is_array( $sa_fx ) && RW_Security_Assessment_Policy::SIGNATURE_DOMAIN === $sa_fx['domain'] && $sa_fx['body_sha256'] === hash( 'sha256', $sa_fx['body'] )
+		&& '' === RW_Security_Assessment_Policy::verify_response_signature( $sa_fx['signatures']['200'], $sa_fx['key'], $sa_fx['request_id'], 200, $sa_fx['body'] )
+		&& '' === RW_Security_Assessment_Policy::verify_response_signature( $sa_fx['signatures']['201'], $sa_fx['key'], $sa_fx['request_id'], 201, $sa_fx['body'] )
+		&& 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_fx['signatures']['200'], $sa_fx['key'], $sa_fx['request_id'], 200, $sa_fx['body'] . "\n" )
+		&& 'signature_mismatch' === RW_Security_Assessment_Policy::verify_response_signature( $sa_fx['signatures']['201'], $sa_fx['key'], $sa_fx['request_id'], 200, $sa_fx['body'] )
+);
+
 // ----- Runner (SQLite) -------------------------------------------------------
 $sa_file = sys_get_temp_dir() . '/rw-sa-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
 $sa_db   = new RW_SQLite_Wpdb( $sa_file );

@@ -14,10 +14,25 @@
  *   never sent or dead-lettered, and released when it is declared;
  * - dead rows come back only through a filtered, limited, paced replay.
  *
- * The request shape (security.assessment-submission/v1) and Security
- * Core's answer are PROPOSED (design §4.1) and await the API owner. This
- * class is off unless rw_security_submissions_enabled is '1' and a
- * Security Core URL and key are configured.
+ * Contract (agreed with the API owner on react-cloud #11):
+ * - envelope security.assessment-submission/v1 with trigger,
+ *   response_sha256 and response_authentication connector_hmac_v1 (the
+ *   portal attests it verified the connector signature; connector secrets
+ *   never leave the portal), and verification_target for remediation
+ *   verification runs;
+ * - portal-to-API requests are signed over method, route, timestamp, nonce
+ *   and body digest with a dedicated credential (RW_SECURITY_CORE_KEY);
+ * - the installation id is an immutable, server-issued lowercase UUID set
+ *   in wp-config (RW_SECURITY_INSTALLATION_ID), never generated or stored
+ *   in the database, so a cloned database cannot act as this installation;
+ * - every attempt uses a fresh transport nonce; a retried submission with
+ *   the same run_uid, request_id and payload returns the original outcome;
+ * - Security Core answers security.assessment-outcome/v1 with the
+ *   submission identity, an outcome (accepted, held, rejected), a fixed
+ *   reason code and per-finding projections.
+ *
+ * Off unless rw_security_submissions_enabled is '1' and the URL, key and
+ * installation id are all configured.
  *
  * @package ReactWoo_Support_Portal
  */
@@ -30,7 +45,9 @@ final class RW_Security_Submissions {
 	const FLAG          = 'rw_security_submissions_enabled';
 	const URL_OPTION    = 'rw_security_core_url';
 	const KEY_CONSTANT  = 'RW_SECURITY_CORE_KEY';
-	const INSTALLATION  = 'rw_security_installation_id';
+	const INSTALLATION  = 'RW_SECURITY_INSTALLATION_ID';
+	const OUTCOME       = 'security.assessment-outcome/v1';
+	const AUTH          = 'connector_hmac_v1';
 	const CAPS          = 'rw_security_core_caps';
 	const SCHEMA        = 'security.assessment-submission/v1';
 	const SUBMIT_PATH   = '/v1/security/assessment-submissions';
@@ -53,14 +70,14 @@ final class RW_Security_Submissions {
 	 * @return bool
 	 */
 	public static function enabled() {
-		return '1' === (string) get_option( self::FLAG, '0' ) && '' !== self::url() && '' !== self::key();
+		return '1' === (string) get_option( self::FLAG, '0' ) && '' !== self::url() && '' !== self::key() && '' !== self::installation_id();
 	}
 
 	/**
 	 * Store a succeeded run's result for Security Core. Called by
 	 * RW_Security_Assessments when a run succeeds. Idempotent per run.
 	 *
-	 * @param array<string,mixed> $run    Run row (id, run_uid, managed_site_id, request_id, started_at).
+	 * @param array<string,mixed> $run    Run row (id, run_uid, managed_site_id, request_id, started_at, run_trigger, response_sha256).
 	 * @param array<string,mixed> $result Validated native-policy result.
 	 * @param int                 $now    Time.
 	 * @return string pending, held, or '' when submissions are off.
@@ -72,18 +89,28 @@ final class RW_Security_Submissions {
 		global $wpdb;
 		$t        = RW_DB::table( 'security_outbox' );
 		$revision = isset( $result['source_revision'] ) ? (string) $result['source_revision'] : '';
-		$status   = self::accepts( $revision, $now ) ? 'pending' : 'held';
-		$payload  = array(
-			'schema'         => self::SCHEMA,
-			'installation_id' => self::installation_id(),
-			'portal_site_id' => (int) $run['managed_site_id'],
-			'run_uid'        => (string) $run['run_uid'],
-			'request_id'     => (string) $run['request_id'],
-			'requested_at'   => gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $run['started_at'] . ' UTC' ) ),
-			'received_at'    => gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ),
-			'collection'     => 'portal_signed_request',
-			'result'         => $result,
+		$digest   = isset( $run['response_sha256'] ) ? (string) $run['response_sha256'] : '';
+		if ( 1 !== preg_match( '/^[a-f0-9]{64}$/', $digest ) ) {
+			return ''; // Only a signature-verified answer is ever submitted.
+		}
+		$status  = self::accepts( $revision, $now ) ? 'pending' : 'held';
+		$payload = array(
+			'schema'                  => self::SCHEMA,
+			'installation_id'         => self::installation_id(),
+			'portal_site_id'          => (int) $run['managed_site_id'],
+			'run_uid'                 => (string) $run['run_uid'],
+			'request_id'              => (string) $run['request_id'],
+			'trigger'                 => (string) $run['run_trigger'],
+			'requested_at'            => gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $run['started_at'] . ' UTC' ) ),
+			'received_at'             => gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ),
+			'collection'              => 'portal_signed_request',
+			'response_sha256'         => $digest,
+			'response_authentication' => self::AUTH,
+			'result'                  => $result,
 		);
+		if ( 'verification' === (string) $run['run_trigger'] && isset( $run['verification_target'] ) && is_array( $run['verification_target'] ) ) {
+			$payload['verification_target'] = $run['verification_target'];
+		}
 		if ( method_exists( $wpdb, 'suppress_errors' ) ) {
 			$quiet = $wpdb->suppress_errors( true );
 		}
@@ -157,11 +184,17 @@ final class RW_Security_Submissions {
 		}
 		$post   = apply_filters( 'rw_security_core_post', array( __CLASS__, 'post' ) );
 		$answer = call_user_func( $post, self::SUBMIT_PATH, (string) $row['payload'] );
-		$state  = is_array( $answer ) && isset( $answer['state'] ) && is_string( $answer['state'] ) ? $answer['state'] : '';
+		$state  = self::outcome( $answer, (string) $row['run_uid'] );
 		if ( ! is_wp_error( $answer ) && 'accepted' === $state ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE id = %d AND lease_token = %s", (int) $row['id'], $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-			self::run_state( (int) $row['run_id'], 'accepted' );
+			self::run_state( (int) $row['run_id'], 'accepted', $answer );
 			return true;
+		}
+		if ( ! is_wp_error( $answer ) && 'mismatch' === $state ) {
+			// An answer for a different submission: never treat it as ours.
+			self::settle( $row, $token, 'retry', 'Security Core answered for another submission.', 'other', $now, true );
+			RW_Audit::log( 'security_submission_mismatch', array( 'managed_site_id' => (int) $row['managed_site_id'] ) );
+			return false;
 		}
 		if ( ! is_wp_error( $answer ) && 'held' === $state ) {
 			delete_option( self::CAPS );
@@ -175,6 +208,8 @@ final class RW_Security_Submissions {
 		}
 		$code   = 0;
 		$reason = 'Not acknowledged by Security Core.';
+		// (No usable outcome: a lost or unreadable acknowledgement is retried.
+		// Security Core returns the original outcome for the same submission.)
 		if ( is_wp_error( $answer ) ) {
 			$data   = $answer->get_error_data();
 			$code   = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
@@ -236,9 +271,10 @@ final class RW_Security_Submissions {
 		if ( $force || null === $caps || (int) $now - (int) $caps['checked_at'] >= self::CAPS_TTL ) {
 			$get    = apply_filters( 'rw_security_core_get', array( __CLASS__, 'get' ) );
 			$answer = call_user_func( $get, self::CAPS_PATH );
-			if ( is_array( $answer ) && isset( $answer['schema'], $answer['source_revisions'] ) && 'security.core-capabilities/v1' === $answer['schema'] && is_array( $answer['source_revisions'] ) ) {
+			if ( is_array( $answer ) && isset( $answer['schema'], $answer['source_revisions'], $answer['submission_schemas'] ) && 'security.core-capabilities/v1' === $answer['schema'] && is_array( $answer['source_revisions'] ) && is_array( $answer['submission_schemas'] ) ) {
+				// Both must be declared: this submission schema and the revision.
 				$caps = array(
-					'revisions'  => array_values( array_filter( $answer['source_revisions'], 'is_string' ) ),
+					'revisions'  => in_array( self::SCHEMA, $answer['submission_schemas'], true ) ? array_values( array_filter( $answer['source_revisions'], 'is_string' ) ) : array(),
 					'checked_at' => (int) $now,
 				);
 			} elseif ( null === $caps ) {
@@ -343,19 +379,35 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * This portal installation's id in submissions. Generated once.
-	 * Its final form awaits the API owner (design §4.1 question 2).
+	 * This installation's id: the server-issued lowercase UUID from
+	 * wp-config, or '' (submissions stay off). Never derived from a domain,
+	 * user or site URL, never generated here, never transformed.
 	 *
 	 * @return string
 	 */
 	public static function installation_id() {
-		$id = (string) get_option( self::INSTALLATION, '' );
-		if ( 1 !== preg_match( '/^[a-f0-9]{32}$/', $id ) ) {
-			$id = bin2hex( random_bytes( 16 ) );
-			update_option( self::INSTALLATION, $id, false );
+		$id = defined( self::INSTALLATION ) && is_string( constant( self::INSTALLATION ) ) ? (string) constant( self::INSTALLATION ) : '';
+
+		return 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $id ) ? $id : '';
+	}
+
+	/**
+	 * Read Security Core's answer: accepted, held, rejected, mismatch (an
+	 * answer for another submission) or '' (unusable).
+	 *
+	 * @param mixed  $answer  Decoded answer or WP_Error.
+	 * @param string $run_uid This submission.
+	 * @return string
+	 */
+	public static function outcome( $answer, $run_uid ) {
+		if ( ! is_array( $answer ) || self::OUTCOME !== ( isset( $answer['schema'] ) ? $answer['schema'] : '' ) || ! isset( $answer['outcome'] ) || ! is_string( $answer['outcome'] ) ) {
+			return '';
+		}
+		if ( ! isset( $answer['run_uid'] ) || ! is_string( $answer['run_uid'] ) || ! hash_equals( (string) $run_uid, $answer['run_uid'] ) ) {
+			return 'mismatch';
 		}
 
-		return $id;
+		return in_array( $answer['outcome'], array( 'accepted', 'held', 'rejected' ), true ) ? $answer['outcome'] : '';
 	}
 
 	// ----- Internals --------------------------------------------------
@@ -405,11 +457,18 @@ final class RW_Security_Submissions {
 	/**
 	 * @param int    $run_id Run.
 	 * @param string $state  Submission state.
+	 * @param mixed  $answer Security Core's outcome when accepted.
 	 * @return void
 	 */
-	private static function run_state( $run_id, $state ) {
+	private static function run_state( $run_id, $state, $answer = null ) {
 		global $wpdb;
-		$wpdb->update( RW_DB::table( 'security_runs' ), array( 'submission_state' => $state ), array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+		$fields = array( 'submission_state' => $state );
+		if ( is_array( $answer ) && isset( $answer['findings'] ) && is_array( $answer['findings'] ) ) {
+			// Keep only the per-finding projections (bounded), for the
+			// customer panel; never the raw answer.
+			$fields['submission_result'] = (string) wp_json_encode( array_slice( $answer['findings'], 0, 32 ) );
+		}
+		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
 	}
 
 	/**
@@ -434,7 +493,7 @@ final class RW_Security_Submissions {
 		}
 		$ts    = (string) time();
 		$nonce = bin2hex( random_bytes( 16 ) );
-		$sig   = hash_hmac( 'sha256', $method . '|' . $path . '|' . $ts . '|' . $nonce . '|' . hash( 'sha256', $body ), $key );
+		$sig   = self::api_signature( $method, $path, $ts, $nonce, $body, $key );
 		$args  = array(
 			'method'      => $method,
 			'timeout'     => self::TIMEOUT,
@@ -444,6 +503,7 @@ final class RW_Security_Submissions {
 				'Accept'            => 'application/json',
 				'Content-Type'      => 'application/json',
 				'X-RW-Installation' => self::installation_id(),
+				'X-RW-Route'        => $path, // Bound in the signature with the method, time, nonce and body digest.
 				'X-RW-Timestamp'    => $ts,
 				'X-RW-Nonce'        => $nonce,
 				'X-RW-Signature'    => $sig,
@@ -463,6 +523,22 @@ final class RW_Security_Submissions {
 		}
 
 		return is_array( $data ) ? $data : array();
+	}
+
+	/**
+	 * Portal-to-API request signature: binds method, route, timestamp,
+	 * nonce and the exact body digest (agreed contract).
+	 *
+	 * @param string $method Method.
+	 * @param string $path   Route.
+	 * @param string $ts     Unix timestamp.
+	 * @param string $nonce  Fresh nonce.
+	 * @param string $body   Exact body.
+	 * @param string $key    Portal-API credential.
+	 * @return string
+	 */
+	public static function api_signature( $method, $path, $ts, $nonce, $body, $key ) {
+		return hash_hmac( 'sha256', strtoupper( (string) $method ) . '|' . (string) $path . '|' . (string) $ts . '|' . (string) $nonce . '|' . hash( 'sha256', (string) $body ), (string) $key );
 	}
 
 	/**

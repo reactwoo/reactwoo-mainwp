@@ -1,0 +1,14 @@
+{
+  "schema": "security.assessment-outcome/v1",
+  "run_uid": "cccccccccccccccccccccccccccccccc",
+  "request_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "outcome": "accepted",
+  "code": "",
+  "findings": [
+    {
+      "finding_id": "wp.file_edit_policy",
+      "revision": 1,
+      "decision": "open"
+    }
+  ]
+}

@@ -37,6 +37,7 @@ class RW_DB {
 		$ledger_table        = self::table( 'support_ledger' );
 		$sec_sites_table     = self::table( 'security_sites' );
 		$sec_runs_table      = self::table( 'security_runs' );
+		$sec_outbox_table    = self::table( 'security_outbox' );
 
 		$managed_sites_sql = "CREATE TABLE {$managed_sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -197,6 +198,7 @@ class RW_DB {
 			observed_at DATETIME DEFAULT NULL,
 			result TEXT DEFAULT NULL,
 			response_sha256 CHAR(64) DEFAULT NULL,
+			submission_result TEXT DEFAULT NULL,
 			error_code VARCHAR(64) NOT NULL DEFAULT '',
 			submission_state VARCHAR(16) NOT NULL DEFAULT 'none',
 			created_at DATETIME NOT NULL,
@@ -208,6 +210,29 @@ class RW_DB {
 			KEY site_created (managed_site_id, created_at)
 		) {$charset_collate};";
 
+		// Results waiting for Security Core (RW_Security_Submissions): deleted
+		// only on an acknowledgement; dead rows keep their reason.
+		$sec_outbox_sql = "CREATE TABLE {$sec_outbox_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			run_id BIGINT(20) UNSIGNED NOT NULL,
+			run_uid CHAR(32) NOT NULL,
+			managed_site_id BIGINT(20) UNSIGNED NOT NULL,
+			source_revision VARCHAR(40) NOT NULL,
+			payload TEXT NOT NULL,
+			status VARCHAR(12) NOT NULL DEFAULT 'pending',
+			attempts INT UNSIGNED NOT NULL DEFAULT 0,
+			next_attempt_at DATETIME NOT NULL,
+			lease_token CHAR(32) DEFAULT NULL,
+			lease_until DATETIME DEFAULT NULL,
+			last_error VARCHAR(191) NOT NULL DEFAULT '',
+			dead_reason VARCHAR(20) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY run_id (run_id),
+			KEY status_next (status, next_attempt_at)
+		) {$charset_collate};";
+
 		dbDelta( $managed_sites_sql );
 		dbDelta( $attempts_sql );
 		dbDelta( $tokens_sql );
@@ -215,6 +240,7 @@ class RW_DB {
 		dbDelta( $ledger_sql );
 		dbDelta( $sec_sites_sql );
 		dbDelta( $sec_runs_sql );
+		dbDelta( $sec_outbox_sql );
 
 		update_option( 'rw_portal_db_version', self::DB_VERSION );
 	}

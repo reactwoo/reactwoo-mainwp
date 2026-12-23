@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/security-assessment-submission/v1",
+  "title": "security.assessment-submission/v1",
+  "x-status": "draft",
+  "description": "Portal to Security Core: one validated native assessment result (agreed with the API owner on react-cloud #11). Sent signed with a dedicated portal-API credential over method, route, timestamp, nonce and body digest. The portal attests that it verified the connector's response signature (response_authentication); connector secrets never leave the portal. Security Core authorises the installation and site binding itself, and derives any verification from authenticated context and policy, never from this payload. The same run_uid, request_id and payload must return the original outcome when retried; the same identity with a different payload is rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "installation_id", "portal_site_id", "run_uid", "request_id", "trigger", "requested_at", "received_at", "collection", "response_sha256", "response_authentication", "result"],
+  "properties": {
+    "schema": { "const": "security.assessment-submission/v1" },
+    "installation_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "Immutable, server-issued lowercase UUID, from the portal's wp-config. Fits Flow's namespace grammar ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$." },
+    "portal_site_id": { "type": "integer", "minimum": 1 },
+    "run_uid": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+    "request_id": { "type": "string", "pattern": "^[a-f0-9]{32}$" },
+    "trigger": { "enum": ["schedule", "customer", "operator", "verification"] },
+    "requested_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "received_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "collection": { "const": "portal_signed_request" },
+    "response_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "SHA-256 of the exact connector response bytes the signature covered." },
+    "response_authentication": { "const": "connector_hmac_v1" },
+    "verification_target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding_id", "finding_revision"],
+      "description": "Required for explicit remediation verification runs only.",
+      "properties": {
+        "finding_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$" },
+        "finding_revision": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "result": { "type": "object", "description": "security.native-policy-result/v1, as validated and normalised by the portal." }
+  }
+}

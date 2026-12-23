@@ -363,8 +363,8 @@ function sanitize_text_field( $text ) {
 function wp_strip_all_tags( $text ) {
 	return trim( strip_tags( (string) $text ) );
 }
-function wp_json_encode( $data ) {
-	return json_encode( $data );
+function wp_json_encode( $data, $options = 0, $depth = 512 ) {
+	return json_encode( $data, $options, $depth );
 }
 function wp_parse_url( $url, $component = -1 ) {
 	$parsed = parse_url( (string) $url );
@@ -4139,6 +4139,7 @@ require __DIR__ . '/s1-unversioned-components.php';
 require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
+require __DIR__ . '/security-assessment-orchestration.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
 require __DIR__ . '/n3-dead-letter-ops.php';

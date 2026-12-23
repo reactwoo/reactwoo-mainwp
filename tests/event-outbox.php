@@ -52,24 +52,51 @@ if ( ! class_exists( 'RW_SQLite_Wpdb' ) ) {
 				return false;
 			}
 		}
-		public function get_results( $sql ) {
-			return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_OBJ );
+		public $insert_id = 0;
+		public function suppress_errors( $on = true ) {
+			unset( $on );
+			return false;
 		}
-		public function get_row( $sql ) {
-			$r = $this->pdo->query( $sql )->fetch( PDO::FETCH_OBJ );
+		public function get_results( $sql, $output = 'OBJECT' ) {
+			return $this->pdo->query( $sql )->fetchAll( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
+		}
+		public function get_row( $sql, $output = 'OBJECT' ) {
+			$r = $this->pdo->query( $sql )->fetch( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
 			return false === $r ? null : $r;
 		}
 		public function get_var( $sql ) {
 			$r = $this->pdo->query( $sql )->fetchColumn();
 			return false === $r ? null : $r;
 		}
+		public function get_col( $sql ) {
+			return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_COLUMN, 0 );
+		}
 		public function insert( $table, $data, $formats = array() ) {
 			unset( $formats );
 			$cols = array_keys( $data );
 			try {
-				$st = $this->pdo->prepare( 'INSERT INTO ' . $table . ' (' . implode( ',', $cols ) . ') VALUES (' . implode( ',', array_fill( 0, count( $cols ), '?' ) ) . ')' );
+				$st = $this->pdo->prepare( 'INSERT INTO ' . $table . ' ("' . implode( '","', $cols ) . '") VALUES (' . implode( ',', array_fill( 0, count( $cols ), '?' ) ) . ')' );
 				$st->execute( array_values( $data ) );
+				$this->insert_id = (int) $this->pdo->lastInsertId();
 				return 1;
+			} catch ( PDOException $e ) {
+				$this->last_error = $e->getMessage();
+				return false;
+			}
+		}
+		public function update( $table, $data, $where ) {
+			$set  = array();
+			$cond = array();
+			foreach ( array_keys( $data ) as $c ) {
+				$set[] = '"' . $c . '" = ?';
+			}
+			foreach ( array_keys( $where ) as $c ) {
+				$cond[] = '"' . $c . '" = ?';
+			}
+			try {
+				$st = $this->pdo->prepare( 'UPDATE ' . $table . ' SET ' . implode( ', ', $set ) . ' WHERE ' . implode( ' AND ', $cond ) );
+				$st->execute( array_merge( array_values( $data ), array_values( $where ) ) );
+				return $st->rowCount();
 			} catch ( PDOException $e ) {
 				$this->last_error = $e->getMessage();
 				return false;

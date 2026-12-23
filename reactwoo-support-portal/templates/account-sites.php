@@ -31,6 +31,10 @@ $count = count( $cards );
 				<?php endif; ?>
 				<dl class="rw-maint-count-list">
 					<div>
+						<dt>Uptime</dt>
+						<dd<?php echo ! empty( $card['uptime_attention'] ) ? ' class="is-attention"' : ''; ?>><?php echo esc_html( isset( $card['uptime'] ) ? $card['uptime'] : 'Not checked yet' ); ?><?php if ( ! empty( $card['uptime_checked'] ) ) : ?><span class="rw-maint-site-meta"> <?php echo esc_html( $card['uptime_checked'] ); ?></span><?php endif; ?></dd>
+					</div>
+					<div>
 						<dt>Updates pending</dt>
 						<dd<?php echo ! empty( $card['updates_attention'] ) ? ' class="is-attention"' : ''; ?>><?php echo esc_html( $card['updates'] ); ?></dd>
 					</div>

@@ -1771,6 +1771,7 @@
 .rw-maint-subhead,
 .rw-maint-live-intro h2,
 .rw-maint-backup h2,
+.rw-maint-monitoring h2,
 .rw-maint-activity h2,
 .rw-maint-reports-band h2,
 .rw-maint-others h2,
@@ -1791,6 +1792,7 @@
 
 .rw-maint-live,
 .rw-maint-backup,
+.rw-maint-monitoring,
 .rw-maint-activity,
 .rw-maint-reports-band,
 .rw-maint-others,
@@ -2229,6 +2231,7 @@
 
 .rw-maint-live,
 .rw-maint-backup,
+.rw-maint-monitoring,
 .rw-maint-activity,
 .rw-maint-reports-band,
 .rw-maint-others {
@@ -2247,6 +2250,7 @@
 .rw-maint-subhead,
 .rw-maint-live-intro h2,
 .rw-maint-backup > h2,
+.rw-maint-monitoring > h2,
 .rw-maint-activity > h2,
 .rw-maint-reports-band > h2,
 .rw-maint-others > h2,
@@ -3169,4 +3173,16 @@
 	border: 1px solid var(--rw-muted);
 	border-radius: 8px;
 	background: var(--rw-card);
+}
+
+/* Monitoring (P3-09): the vulnerability list under the four rows. */
+.rw-maint-monitoring ul {
+	margin: 8px 0 0;
+	padding-left: 18px;
+}
+.rw-maint-monitoring li + li {
+	margin-top: 8px;
+}
+.rw-maint-monitoring li .rw-maint-site-meta {
+	display: block;
 }

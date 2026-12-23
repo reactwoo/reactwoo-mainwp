@@ -190,6 +190,43 @@ $next      = isset( $activity['next'] ) && is_array( $activity['next'] ) ? $acti
 		<?php endforeach; ?>
 	</div>
 
+	<?php $monitoring = isset( $maintenance['monitoring'] ) && is_array( $maintenance['monitoring'] ) ? $maintenance['monitoring'] : array(); ?>
+	<?php if ( ! empty( $monitoring['known'] ) ) : ?>
+		<section class="rw-maint-monitoring" aria-labelledby="rw-maint-monitoring-title">
+			<h2 id="rw-maint-monitoring-title">Monitoring</h2>
+			<p class="rw-maint-panel-copy">Our own checks. Anything we have no recent result for is shown as not checked or out of date, never as fine.</p>
+			<div class="rw-maint-row rw-maint-row-2">
+				<?php foreach ( $monitoring['rows'] as $row ) : ?>
+					<article class="rw-maint-panel rw-maint-panel--paper" data-status-card="monitoring-<?php echo esc_attr( $row['id'] ); ?>">
+						<p class="rw-maint-kicker"><?php echo esc_html( $row['kicker'] ); ?></p>
+						<h3><?php echo esc_html( $row['headline'] ); ?></h3>
+						<p class="rw-maint-pill rw-maint-pill--<?php echo esc_attr( 'good' === $row['state'] ? 'good' : ( 'attention' === $row['state'] ? 'attention' : 'unknown' ) ); ?>"><?php echo esc_html( 'good' === $row['state'] ? 'OK' : ( 'attention' === $row['state'] ? 'Needs attention' : 'No recent result' ) ); ?></p>
+						<p class="rw-maint-panel-copy"><?php echo esc_html( $row['detail'] ); ?></p>
+						<?php if ( '' !== $row['checked'] ) : ?>
+							<p class="rw-maint-site-meta">Last checked <?php echo esc_html( $row['checked'] ); ?></p>
+						<?php endif; ?>
+					</article>
+				<?php endforeach; ?>
+			</div>
+			<?php if ( ! empty( $monitoring['vulnerabilities'] ) ) : ?>
+				<div class="rw-maint-panel rw-maint-panel--paper" data-status-card="monitoring-vulnerability-list">
+					<p class="rw-maint-kicker">Known vulnerabilities</p>
+					<ul>
+						<?php foreach ( $monitoring['vulnerabilities'] as $vuln ) : ?>
+							<li>
+								<strong><?php echo esc_html( $vuln['component'] ); ?></strong>: <?php echo esc_html( $vuln['title'] ); ?>
+								<span class="rw-maint-site-meta"><?php echo esc_html( $vuln['severity'] . ' · ' . $vuln['fix'] . ( '' !== $vuln['cve'] ? ' · ' . $vuln['cve'] : '' ) ); ?></span>
+							</li>
+						<?php endforeach; ?>
+					</ul>
+				</div>
+			<?php endif; ?>
+			<?php if ( ! empty( $monitoring['attribution'] ) ) : ?>
+				<p class="rw-maint-site-meta"><?php echo esc_html( $monitoring['attribution'] ); ?></p>
+			<?php endif; ?>
+		</section>
+	<?php endif; ?>
+
 	<?php $backup_panel = isset( $maintenance['backup_panel'] ) && is_array( $maintenance['backup_panel'] ) ? $maintenance['backup_panel'] : array(); ?>
 	<section class="rw-maint-backup" aria-labelledby="rw-maint-backup-title">
 		<h2 id="rw-maint-backup-title">Your site is backed up</h2>

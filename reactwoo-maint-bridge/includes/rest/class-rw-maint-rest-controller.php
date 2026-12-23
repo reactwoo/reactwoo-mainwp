@@ -590,6 +590,9 @@ class RW_Maint_Rest_Controller {
 		// The polled read model (P2-07): freshness and source times, so the
 		// portal never shows a site as healthy on old data.
 		$snapshot['read_model'] = class_exists( 'RW_Maint_Read_Model' ) ? RW_Maint_Read_Model::get( (int) $portal_site_id ) : null;
+		// Our own checks (P3-09, health.v1): uptime, offsite backup, restore
+		// drill and vulnerabilities, each with its time and a stale flag.
+		$snapshot['monitoring'] = class_exists( 'RW_Maint_Health' ) ? RW_Maint_Health::for_site( (int) $portal_site_id ) : null;
 
 		return rest_ensure_response( $snapshot );
 	}

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.38
+Stable tag: 0.5.39
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -9,6 +9,8 @@ Customer maintenance account, support minutes, and the website each plan or pack
 
 == Changelog ==
 
+= 0.5.39 =
+* Health in My Account (ReactWoo Connect P3-09): a Monitoring section on each site's dashboard shows our own checks: confirmed uptime, the last offsite backup, the last restore test and known vulnerabilities, each with when it was last checked. Results that are missing or out of date say so and are never shown as OK. The sites list shows uptime per site, and offline sites, failed offsite backups, failed restore tests and known vulnerabilities raise attention flags. Needs bridge 0.9.4 (health.v1); with an older hub the page looks as before.
 = 0.5.38 =
 * Downtime notice (ReactWoo Connect P3-04): when the hub reports a site still down after 15 minutes (monitor_still_down), the customer can get a short "we're on it" email, signed with the agency's support name when agency branding is on. Off by default: set the option rw_portal_downtime_notice to 1, or use the filter of the same name per site. No new Flow incident is filed.
 

@@ -198,7 +198,7 @@
         },
         "stale": {
           "type": "boolean",
-          "description": "The last check used feed data that is a fallback, failed or more than 24 hours old."
+          "description": "The last check used feed data that is a fallback, failed or more than 24 hours old, or this site's MainWP inventory was not complete and fresh (H1)."
         },
         "items": {
           "type": "array",

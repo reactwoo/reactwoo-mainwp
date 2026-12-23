@@ -167,3 +167,15 @@ if ( null === $nr_prior_rand ) {
 } else {
 	$GLOBALS['rw_wp_rand'] = $nr_prior_rand;
 }
+
+// Shared signing fixture (agreed with the API owner; also used by the portal verifier tests).
+$nr_fx = json_decode( (string) file_get_contents( __DIR__ . '/fixtures/native-policy-response-signature.v1.json' ), true );
+rw_test(
+	'native policy signer matches the shared fixture byte for byte (status 200 and 201, no trailing newline)',
+	is_array( $nr_fx ) && '{"ok":true}' === $nr_fx['body'] && 11 === strlen( $nr_fx['body'] )
+		&& RW_Connector_Native_Assessment_Route::SIGNATURE_DOMAIN === $nr_fx['domain']
+		&& $nr_fx['body_sha256'] === hash( 'sha256', $nr_fx['body'] )
+		&& $nr_fx['signatures']['200'] === RW_Connector_Native_Assessment_Route::sign( $nr_fx['key'], $nr_fx['request_id'], 200, $nr_fx['body'] )
+		&& $nr_fx['signatures']['201'] === RW_Connector_Native_Assessment_Route::sign( $nr_fx['key'], $nr_fx['request_id'], 201, $nr_fx['body'] )
+		&& $nr_fx['signatures']['200'] !== RW_Connector_Native_Assessment_Route::sign( $nr_fx['key'], $nr_fx['request_id'], 200, $nr_fx['body'] . "\n" )
+);

@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_DB {
-	const DB_VERSION = '1.10';
+	const DB_VERSION = '1.11'; // 1.11: Security Core outbox + submission_result (#90).
 
 	public static function table( $suffix ) {
 		global $wpdb;

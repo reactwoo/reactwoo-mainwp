@@ -3599,6 +3599,13 @@ foreach ( $hardening_output as $hardening_line ) {
 	echo $hardening_line . "\n";
 }
 rw_test( 'audit log failures and a missing table are reported without SHOW TABLES on every request', 0 === $hardening_status );
+$upgrade_output = array();
+$upgrade_status = 0;
+exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/portal-db-upgrade.php' ), $upgrade_output, $upgrade_status );
+foreach ( $upgrade_output as $upgrade_line ) {
+	echo $upgrade_line . "\n";
+}
+rw_test( 'a site on portal DB 1.10 (#89) upgrades in sequence to the outbox schema (#90)', 0 === $upgrade_status );
 
 
 // --- Customer actions helpers (no WP) ---

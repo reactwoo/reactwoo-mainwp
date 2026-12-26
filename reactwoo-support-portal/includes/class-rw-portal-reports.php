@@ -181,6 +181,7 @@ class RW_Portal_Reports {
 			'site'            => array(
 				'id'   => (int) $site->id,
 				'host' => (string) wp_parse_url( (string) $site->site_url, PHP_URL_HOST ),
+				'path' => self::site_path( (string) $site->site_url ),
 			),
 			'period'          => array(
 				'month'    => (string) $ym,
@@ -209,6 +210,35 @@ class RW_Portal_Reports {
 	}
 
 	/**
+	 * The site's path below its host ("/shop" for https://example.com/shop/),
+	 * '' for a site at the root, so reports for two sites on one host differ.
+	 *
+	 * @param string $url Site URL.
+	 * @return string
+	 */
+	public static function site_path( $url ) {
+		$path = (string) wp_parse_url( $url, PHP_URL_PATH );
+		$path = '/' . trim( $path, '/' );
+
+		return '/' === $path ? '' : substr( $path, 0, 200 );
+	}
+
+	/**
+	 * Source labels in reports name the kind of data, not ReactWoo: agency
+	 * reports must not attribute work to ReactWoo (Decision 5). Hubs on an
+	 * older bridge still send "ReactWoo uptime checks", so the prefix is
+	 * dropped here too. Third-party data attribution (Wordfence) is kept.
+	 *
+	 * @param string $source Source label.
+	 * @return string
+	 */
+	public static function neutral_source( $source ) {
+		$out = (string) preg_replace( '/\bReactWoo\s+/i', '', $source );
+
+		return '' === trim( $out ) ? 'no source' : $out;
+	}
+
+	/**
 	 * Flow tickets for the site completed in the period.
 	 *
 	 * @param int $site_id Managed site.
@@ -221,7 +251,7 @@ class RW_Portal_Reports {
 			'state'       => 'unknown',
 			'completed'   => null,
 			'items'       => array(),
-			'source'      => 'ReactWoo support tickets',
+			'source'      => 'support tickets', // Neutral: agency reports carry no ReactWoo attribution (Decision 5).
 			'measured_at' => gmdate( 'Y-m-d\TH:i:s\Z', (int) $to ),
 		);
 		$custom = apply_filters( 'rw_portal_report_tickets', null, (int) $site_id, (int) $from, (int) $to );
@@ -443,7 +473,7 @@ class RW_Portal_Reports {
 			return is_string( $iso ) && '' !== $iso ? ( new DateTimeImmutable( $iso ) )->setTimezone( new DateTimeZone( $tz ) )->format( 'j M Y' ) : '';
 		};
 		$src  = static function ( $section ) use ( $day ) {
-			$s = isset( $section['source'] ) && 'none' !== $section['source'] ? (string) $section['source'] : 'no source';
+			$s = isset( $section['source'] ) && 'none' !== $section['source'] ? self::neutral_source( (string) $section['source'] ) : 'no source';
 			return 'Source: ' . $s . ( ! empty( $section['measured_at'] ) ? '. Measured to ' . $day( $section['measured_at'] ) . '.' : '.' );
 		};
 
@@ -526,7 +556,7 @@ class RW_Portal_Reports {
 		}
 
 		return array(
-			'title'      => $r['period']['label'] . ' report for ' . $r['site']['host'],
+			'title'      => $r['period']['label'] . ' report for ' . $r['site']['host'] . ( isset( $r['site']['path'] ) ? (string) $r['site']['path'] : '' ),
 			'brand'      => (string) $r['brand']['name'],
 			'support'    => (string) $r['brand']['support_name'],
 			'period'     => $day( $r['period']['from'] ) . ' to ' . $day( gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $r['period']['to'] ) - 1 ) ) . ' (' . $tz . ')',

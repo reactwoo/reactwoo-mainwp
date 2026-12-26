@@ -53,6 +53,9 @@ require_once __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connect
 $local = RW_Connector_Security_Assessment::collect();
 $fixture_fail_plugins = true;
 $failed = RW_Connector_Security_Assessment::collect();
+$policy_calls_before = $fixture_calls;
+$policy = RW_Connector_Security_Assessment::collect_policy( str_repeat( 'a', 32 ) );
+$policy_calls_after = $fixture_calls;
 $fixture_multisite = true;
 $calls_before = $fixture_calls;
 $multi = RW_Connector_Security_Assessment::collect();
@@ -67,6 +70,11 @@ if ( array_column( $local['checks'], 'state' ) !== array( 'fail', 'pass', 'pass'
 	|| 'unknown' !== $failed['inventory']['plugins']['state']
 	|| 'metadata_only' !== $failed['inventory']['themes']['state']
 	|| false !== strpos( json_encode( $failed ), 'fixture-error' )
+	|| 'security.native-policy-result/v1' !== $policy['schema']
+	|| str_repeat( 'a', 32 ) !== $policy['request_id']
+	|| isset( $policy['inventory'] )
+	|| $policy_calls_before !== $policy_calls_after
+	|| $policy['checks'] !== $local['checks']
 	|| 'multisite_unverified' !== $multi['scope']
 	|| $calls_before !== $fixture_calls
 ) {

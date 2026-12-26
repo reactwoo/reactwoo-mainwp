@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_DB {
-	const DB_VERSION = '1.11'; // 1.11: Security Core outbox + submission_result (#90).
+	const DB_VERSION = '1.12'; // 1.11: Security Core outbox (#90); 1.12: support reservations (#93).
 
 	public static function table( $suffix ) {
 		global $wpdb;
@@ -150,11 +150,13 @@ class RW_DB {
 			expires_at DATETIME DEFAULT NULL,
 			created_at DATETIME NOT NULL,
 			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			reservation_id BIGINT(20) UNSIGNED DEFAULT NULL,
 			PRIMARY KEY  (id),
 			KEY user_id (user_id),
 			KEY subscription_id (subscription_id),
 			KEY credit_lookup (subscription_id, credit_type, reference),
-			KEY order_item_id (order_item_id)
+			KEY order_item_id (order_item_id),
+			KEY reservation_id (reservation_id)
 		) {$charset_collate};";
 
 		// Native security assessments (RW_Security_Assessments): per-site
@@ -241,6 +243,33 @@ class RW_DB {
 		dbDelta( $sec_sites_sql );
 		dbDelta( $sec_runs_sql );
 		dbDelta( $sec_outbox_sql );
+
+		// Minutes held for an approved quote until the work is done (1.11).
+		// Settlement writes ordinary usage rows tagged with reservation_id.
+		$reservations_table = self::table( 'support_reservations' );
+		$reservations_sql   = "CREATE TABLE {$reservations_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			quote_uid VARCHAR(64) NOT NULL,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
+			subscription_id BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			managed_site_id BIGINT(20) UNSIGNED NOT NULL,
+			service_host VARCHAR(190) NOT NULL,
+			minutes INT NOT NULL,
+			status VARCHAR(12) NOT NULL DEFAULT 'reserved',
+			settled_minutes INT DEFAULT NULL,
+			unallocated_minutes INT DEFAULT NULL,
+			release_reason VARCHAR(40) NOT NULL DEFAULT '',
+			expires_at DATETIME NOT NULL,
+			created_at DATETIME NOT NULL,
+			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			closed_at DATETIME DEFAULT NULL,
+			closed_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY  (id),
+			UNIQUE KEY quote_uid (quote_uid),
+			KEY owner_status (user_id, status),
+			KEY host_status (service_host, status)
+		) {$charset_collate};";
+		dbDelta( $reservations_sql );
 
 		update_option( 'rw_portal_db_version', self::DB_VERSION );
 	}

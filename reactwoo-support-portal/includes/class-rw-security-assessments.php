@@ -8,9 +8,9 @@
  * operator runs, the signed connector call (MainWP #73 route), retries by
  * failure class and strict result validation (RW_Security_Assessment_Policy).
  *
- * Off unless rw_security_assessments_enabled is '1'. Validated results are
- * stored only: they are not yet submitted to Security Core or Flow
- * (submission_state stays 'none' until the contracts in §4 are agreed).
+ * Off unless rw_security_assessments_enabled is '1'. Validated results go
+ * to Security Core through RW_Security_Submissions only when that is also
+ * turned on and configured; otherwise submission_state stays 'none'.
  *
  * @package ReactWoo_Support_Portal
  */
@@ -20,6 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 require_once __DIR__ . '/class-rw-security-assessment-policy.php';
+require_once __DIR__ . '/class-rw-security-submissions.php';
 
 final class RW_Security_Assessments {
 	const FLAG          = 'rw_security_assessments_enabled';
@@ -92,6 +93,7 @@ final class RW_Security_Assessments {
 			self::execute( $run, $now );
 			++$out['ran'];
 		}
+		RW_Security_Submissions::flush( $now );
 		self::prune( $now );
 
 		return $out;
@@ -613,6 +615,14 @@ final class RW_Security_Assessments {
 			}
 		}
 		self::upsert_settings( $set, $now );
+		if ( 'succeeded' === $status && null !== $result ) {
+			global $wpdb;
+			$t     = RW_DB::table( 'security_runs' );
+			$fresh = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", (int) $run['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( is_array( $fresh ) ) {
+				RW_Security_Submissions::enqueue( $fresh, $result, $now );
+			}
+		}
 
 		return $status;
 	}

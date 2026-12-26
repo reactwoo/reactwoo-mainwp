@@ -14,10 +14,33 @@
  *   never sent or dead-lettered, and released when it is declared;
  * - dead rows come back only through a filtered, limited, paced replay.
  *
- * The request shape (security.assessment-submission/v1) and Security
- * Core's answer are PROPOSED (design §4.1) and await the API owner. This
- * class is off unless rw_security_submissions_enabled is '1' and a
- * Security Core URL and key are configured.
+ * Contract (agreed with the API owner on react-cloud #11):
+ * - envelope security.assessment-submission/v1 with trigger,
+ *   response_sha256 and response_authentication connector_hmac_v1 (the
+ *   portal attests it verified the connector signature; connector secrets
+ *   never leave the portal), and verification_target for remediation
+ *   verification runs;
+ * - portal-to-API requests are signed over method, route, timestamp, nonce
+ *   and body digest with a dedicated credential (RW_SECURITY_CORE_KEY);
+ * - the installation id is an immutable, server-issued lowercase UUID set
+ *   in wp-config (RW_SECURITY_INSTALLATION_ID), never generated or stored
+ *   in the database, so a cloned database cannot act as this installation;
+ * - every attempt uses a fresh transport nonce; a retried submission with
+ *   the same run_uid, request_id and payload returns the original outcome;
+ * - POST /v1/security/assessments; Security Core answers
+ *   security.assessment-response/v1 echoing installation_id,
+ *   portal_site_id, run_uid and request_id, with an outcome (accepted,
+ *   held, rejected), a nullable reason_code, processed_at and per-finding
+ *   results (finding, projection, finding_revision, verification);
+ * - GET /v1/security/capabilities (security.capabilities/v1), refreshed
+ *   every 15 minutes; anything unavailable or incompatible is held.
+ *
+ * Final contract direction: reactwoo-mainwp #89 comment 8003299729. The API
+ * owner owns the endpoints, persistence, finding revisions, verification
+ * policy and Flow.
+ *
+ * Off unless rw_security_submissions_enabled is '1' and the URL, key and
+ * installation id are all configured.
  *
  * @package ReactWoo_Support_Portal
  */
@@ -30,13 +53,21 @@ final class RW_Security_Submissions {
 	const FLAG          = 'rw_security_submissions_enabled';
 	const URL_OPTION    = 'rw_security_core_url';
 	const KEY_CONSTANT  = 'RW_SECURITY_CORE_KEY';
-	const INSTALLATION  = 'rw_security_installation_id';
+	const INSTALLATION  = 'RW_SECURITY_INSTALLATION_ID';
+	const RESPONSE      = 'security.assessment-response/v1';
+	const CAPS_SCHEMA   = 'security.capabilities/v1';
+	const SOURCE        = 'wp_native_metadata';
+	const RESULT_SCHEMA = 'security.native-policy-result/v1';
+	const HISTORICAL    = 'historical_only';
+	const CODE_PATTERN  = '/^[a-z][a-z0-9_.-]{0,63}$/';
+	/** Checkpoint states Security Core reports (contract, 26 Dec). */
+	const CHECKPOINT_STATES = array( 'open', 'resolved', 'unconfirmed' );
+	const AUTH          = 'connector_hmac_v1';
 	const CAPS          = 'rw_security_core_caps';
 	const SCHEMA        = 'security.assessment-submission/v1';
-	const SUBMIT_PATH   = '/v1/security/assessment-submissions';
+	const SUBMIT_PATH   = '/v1/security/assessments';
 	const CAPS_PATH     = '/v1/security/capabilities';
-	const CAPS_TTL      = 21600;
-	const CAPS_RECHECK  = 900;
+	const CAPS_TTL      = 900;
 	const LEASE_FOR     = 300;
 	const BATCH         = 25;
 	const MAX_ATTEMPTS  = 20;
@@ -53,14 +84,14 @@ final class RW_Security_Submissions {
 	 * @return bool
 	 */
 	public static function enabled() {
-		return '1' === (string) get_option( self::FLAG, '0' ) && '' !== self::url() && '' !== self::key();
+		return '1' === (string) get_option( self::FLAG, '0' ) && '' !== self::url() && '' !== self::key() && '' !== self::installation_id();
 	}
 
 	/**
 	 * Store a succeeded run's result for Security Core. Called by
 	 * RW_Security_Assessments when a run succeeds. Idempotent per run.
 	 *
-	 * @param array<string,mixed> $run    Run row (id, run_uid, managed_site_id, request_id, started_at).
+	 * @param array<string,mixed> $run    Run row (id, run_uid, managed_site_id, request_id, started_at, run_trigger, response_sha256).
 	 * @param array<string,mixed> $result Validated native-policy result.
 	 * @param int                 $now    Time.
 	 * @return string pending, held, or '' when submissions are off.
@@ -72,18 +103,28 @@ final class RW_Security_Submissions {
 		global $wpdb;
 		$t        = RW_DB::table( 'security_outbox' );
 		$revision = isset( $result['source_revision'] ) ? (string) $result['source_revision'] : '';
-		$status   = self::accepts( $revision, $now ) ? 'pending' : 'held';
-		$payload  = array(
-			'schema'         => self::SCHEMA,
-			'installation_id' => self::installation_id(),
-			'portal_site_id' => (int) $run['managed_site_id'],
-			'run_uid'        => (string) $run['run_uid'],
-			'request_id'     => (string) $run['request_id'],
-			'requested_at'   => gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $run['started_at'] . ' UTC' ) ),
-			'received_at'    => gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ),
-			'collection'     => 'portal_signed_request',
-			'result'         => $result,
+		$digest   = isset( $run['response_sha256'] ) ? (string) $run['response_sha256'] : '';
+		if ( 1 !== preg_match( '/^[a-f0-9]{64}$/', $digest ) ) {
+			return ''; // Only a signature-verified answer is ever submitted.
+		}
+		$status  = self::accepts( $revision, $now ) ? 'pending' : 'held';
+		$payload = array(
+			'schema'                  => self::SCHEMA,
+			'installation_id'         => self::installation_id(),
+			'portal_site_id'          => (int) $run['managed_site_id'],
+			'run_uid'                 => (string) $run['run_uid'],
+			'request_id'              => (string) $run['request_id'],
+			'trigger'                 => (string) $run['run_trigger'],
+			'requested_at'            => gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $run['started_at'] . ' UTC' ) ),
+			'received_at'             => gmdate( 'Y-m-d\TH:i:s\Z', self::received( $run, $now ) ),
+			'collection'              => 'portal_signed_request',
+			'response_sha256'         => $digest,
+			'response_authentication' => self::AUTH,
+			'result'                  => $result,
 		);
+		if ( 'verification' === (string) $run['run_trigger'] && isset( $run['verification_target'] ) && is_array( $run['verification_target'] ) ) {
+			$payload['verification_target'] = $run['verification_target'];
+		}
 		if ( method_exists( $wpdb, 'suppress_errors' ) ) {
 			$quiet = $wpdb->suppress_errors( true );
 		}
@@ -157,11 +198,17 @@ final class RW_Security_Submissions {
 		}
 		$post   = apply_filters( 'rw_security_core_post', array( __CLASS__, 'post' ) );
 		$answer = call_user_func( $post, self::SUBMIT_PATH, (string) $row['payload'] );
-		$state  = is_array( $answer ) && isset( $answer['state'] ) && is_string( $answer['state'] ) ? $answer['state'] : '';
+		$state  = self::outcome( $answer, (array) json_decode( (string) $row['payload'], true ) );
 		if ( ! is_wp_error( $answer ) && 'accepted' === $state ) {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE id = %d AND lease_token = %s", (int) $row['id'], $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-			self::run_state( (int) $row['run_id'], 'accepted' );
+			self::run_state( (int) $row['run_id'], 'accepted', $answer );
 			return true;
+		}
+		if ( ! is_wp_error( $answer ) && 'mismatch' === $state ) {
+			// An answer for a different submission: never treat it as ours.
+			self::settle( $row, $token, 'retry', 'Security Core answered for another submission.', 'other', $now, true );
+			RW_Audit::log( 'security_submission_mismatch', array( 'managed_site_id' => (int) $row['managed_site_id'] ) );
+			return false;
 		}
 		if ( ! is_wp_error( $answer ) && 'held' === $state ) {
 			delete_option( self::CAPS );
@@ -175,6 +222,8 @@ final class RW_Security_Submissions {
 		}
 		$code   = 0;
 		$reason = 'Not acknowledged by Security Core.';
+		// (No usable outcome: a lost or unreadable acknowledgement is retried.
+		// Security Core returns the original outcome for the same submission.)
 		if ( is_wp_error( $answer ) ) {
 			$data   = $answer->get_error_data();
 			$code   = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
@@ -222,8 +271,14 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * Accepted revisions from Security Core, cached. A Security Core that
-	 * does not answer accepts nothing yet: everything is held.
+	 * Whether Security Core currently accepts this source revision, from
+	 * its security.capabilities/v1 declaration (refreshed every 15 minutes).
+	 * Everything is held while Security Core is unavailable, switched off,
+	 * or declares anything this portal does not produce: this submission
+	 * schema, security.assessment-response/v1, the native source with its
+	 * result schema and connector_hmac_v1, and timing limits at least as
+	 * wide as the portal's own (60 s collection, 5 s skew). A capability
+	 * declaration is not authorisation; Security Core still decides.
 	 *
 	 * @param string $revision source_revision.
 	 * @param int    $now      Time.
@@ -236,21 +291,51 @@ final class RW_Security_Submissions {
 		if ( $force || null === $caps || (int) $now - (int) $caps['checked_at'] >= self::CAPS_TTL ) {
 			$get    = apply_filters( 'rw_security_core_get', array( __CLASS__, 'get' ) );
 			$answer = call_user_func( $get, self::CAPS_PATH );
-			if ( is_array( $answer ) && isset( $answer['schema'], $answer['source_revisions'] ) && 'security.core-capabilities/v1' === $answer['schema'] && is_array( $answer['source_revisions'] ) ) {
-				$caps = array(
-					'revisions'  => array_values( array_filter( $answer['source_revisions'], 'is_string' ) ),
-					'checked_at' => (int) $now,
-				);
-			} elseif ( null === $caps ) {
-				// Unknown: assume nothing is accepted; ask again in CAPS_RECHECK.
-				$caps = array( 'revisions' => array(), 'checked_at' => (int) $now - self::CAPS_TTL + self::CAPS_RECHECK );
-			} else {
-				$caps['checked_at'] = (int) $now - self::CAPS_TTL + self::CAPS_RECHECK;
-			}
+			// Unavailable or unreadable: accept nothing until the next refresh.
+			$caps = array(
+				'revisions'  => is_array( $answer ) ? self::accepted_revisions( $answer ) : array(),
+				'checked_at' => (int) $now,
+			);
 			update_option( self::CAPS, $caps, false );
 		}
 
 		return in_array( (string) $revision, $caps['revisions'], true );
+	}
+
+	/**
+	 * Source revisions a security.capabilities/v1 declaration lets this
+	 * portal submit; none when anything is incompatible.
+	 *
+	 * @param array<string,mixed> $caps Declaration.
+	 * @return array<int,string>
+	 */
+	public static function accepted_revisions( array $caps ) {
+		$sa = isset( $caps['security_assessments'] ) && is_array( $caps['security_assessments'] ) ? $caps['security_assessments'] : null;
+		if ( self::CAPS_SCHEMA !== ( isset( $caps['schema'] ) ? $caps['schema'] : '' ) || null === $sa || true !== ( isset( $sa['enabled'] ) ? $sa['enabled'] : null ) ) {
+			return array();
+		}
+		if ( ! isset( $sa['submission_schemas'] ) || ! is_array( $sa['submission_schemas'] ) || ! in_array( self::SCHEMA, $sa['submission_schemas'], true ) || self::RESPONSE !== ( isset( $sa['response_schema'] ) ? $sa['response_schema'] : '' ) ) {
+			return array();
+		}
+		$policy = isset( $sa['policy'] ) && is_array( $sa['policy'] ) ? $sa['policy'] : array();
+		$window = isset( $policy['max_request_duration_seconds'] ) ? $policy['max_request_duration_seconds'] : null;
+		$skew   = isset( $policy['max_clock_skew_seconds'] ) ? $policy['max_clock_skew_seconds'] : null;
+		if ( ! is_int( $window ) || ! is_int( $skew ) || $window < RW_Security_Assessment_Policy::MAX_COLLECTION || $skew < RW_Security_Assessment_Policy::SKEW ) {
+			return array();
+		}
+		$out = array();
+		foreach ( isset( $sa['sources'] ) && is_array( $sa['sources'] ) ? $sa['sources'] : array() as $src ) {
+			if ( ! is_array( $src ) || self::SOURCE !== ( isset( $src['source'] ) ? $src['source'] : '' ) || self::RESULT_SCHEMA !== ( isset( $src['result_schema'] ) ? $src['result_schema'] : '' ) || self::AUTH !== ( isset( $src['response_authentication'] ) ? $src['response_authentication'] : '' ) || ! isset( $src['source_revisions'] ) || ! is_array( $src['source_revisions'] ) ) {
+				continue;
+			}
+			foreach ( $src['source_revisions'] as $rev ) {
+				if ( is_string( $rev ) && in_array( $rev, RW_Security_Assessment_Policy::REVISIONS, true ) ) {
+					$out[] = $rev;
+				}
+			}
+		}
+
+		return array_values( array_unique( $out ) );
 	}
 
 	/**
@@ -343,19 +428,151 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * This portal installation's id in submissions. Generated once.
-	 * Its final form awaits the API owner (design §4.1 question 2).
+	 * This installation's id: the server-issued lowercase UUID from
+	 * wp-config, or '' (submissions stay off). Never derived from a domain,
+	 * user or site URL, never generated here, never transformed.
 	 *
 	 * @return string
 	 */
 	public static function installation_id() {
-		$id = (string) get_option( self::INSTALLATION, '' );
-		if ( 1 !== preg_match( '/^[a-f0-9]{32}$/', $id ) ) {
-			$id = bin2hex( random_bytes( 16 ) );
-			update_option( self::INSTALLATION, $id, false );
+		$id = defined( self::INSTALLATION ) && is_string( constant( self::INSTALLATION ) ) ? (string) constant( self::INSTALLATION ) : '';
+
+		return 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $id ) ? $id : '';
+	}
+
+	/**
+	 * Read Security Core's security.assessment-response/v1: accepted, held,
+	 * rejected, mismatch (an answer naming a different installation, site,
+	 * run or request) or '' (unusable, so retried).
+	 *
+	 * @param mixed               $answer Decoded answer or WP_Error.
+	 * @param array<string,mixed> $sent   The submission that was sent.
+	 * @return string
+	 */
+	public static function outcome( $answer, array $sent ) {
+		if ( ! is_array( $answer ) || self::RESPONSE !== ( isset( $answer['schema'] ) ? $answer['schema'] : '' ) || ! isset( $answer['outcome'] ) || ! is_string( $answer['outcome'] ) ) {
+			return '';
+		}
+		if ( ! isset( $answer['portal_site_id'] ) || ! is_int( $answer['portal_site_id'] ) ) {
+			return ''; // The site id is an integer, never "11".
+		}
+		foreach ( array( 'installation_id', 'portal_site_id', 'run_uid', 'request_id' ) as $field ) {
+			if ( ! isset( $answer[ $field ], $sent[ $field ] ) || ! is_scalar( $answer[ $field ] ) || ! hash_equals( (string) $sent[ $field ], (string) $answer[ $field ] ) ) {
+				return 'mismatch';
+			}
+		}
+		if ( ! in_array( $answer['outcome'], array( 'accepted', 'held', 'rejected' ), true ) ) {
+			return '';
+		}
+		// reason_code is required and nullable; processed_at is a date-time.
+		if ( ! array_key_exists( 'reason_code', $answer ) || ( null !== $answer['reason_code'] && ( ! is_string( $answer['reason_code'] ) || 1 !== preg_match( self::CODE_PATTERN, $answer['reason_code'] ) ) ) ) {
+			return '';
+		}
+		if ( ! isset( $answer['processed_at'] ) || ! self::is_time( $answer['processed_at'] ) ) {
+			return '';
+		}
+		if ( 'accepted' === $answer['outcome'] && ! self::results_match( $answer, $sent ) ) {
+			return '';
 		}
 
-		return $id;
+		return $answer['outcome'];
+	}
+
+	/**
+	 * An accepted answer carries exactly one result for each of the three
+	 * native controls that were submitted (unique, none extra), each a
+	 * security.finding/v1 for this site with a well-formed projection. A
+	 * historical_only answer may not accept, open, change or verify anything.
+	 *
+	 * @param array<string,mixed> $answer Answer.
+	 * @param array<string,mixed> $sent   The submission that was sent.
+	 * @return bool
+	 */
+	public static function results_match( array $answer, array $sent ) {
+		if ( ! isset( $answer['results'] ) || ! is_array( $answer['results'] ) || array_keys( $answer['results'] ) !== range( 0, count( $answer['results'] ) - 1 ) ) {
+			return false;
+		}
+		$expected = array();
+		$checks   = isset( $sent['result']['checks'] ) && is_array( $sent['result']['checks'] ) ? $sent['result']['checks'] : array();
+		foreach ( $checks as $c ) {
+			if ( is_array( $c ) && isset( $c['control_id'] ) && is_string( $c['control_id'] ) && isset( RW_Security_Assessment_Policy::CONTROLS[ $c['control_id'] ] ) ) {
+				$expected[ $c['control_id'] ] = true;
+			}
+		}
+		$native = count( RW_Security_Assessment_Policy::CONTROLS );
+		if ( count( $expected ) !== $native || count( $answer['results'] ) !== $native ) {
+			return false;
+		}
+		$historical = self::HISTORICAL === $answer['reason_code'];
+		$seen       = array();
+		foreach ( $answer['results'] as $r ) {
+			if ( ! is_array( $r ) || ! isset( $r['finding'], $r['projection'], $r['verification'] ) || ! array_key_exists( 'finding_revision', $r ) || ! is_array( $r['finding'] ) || ! is_array( $r['projection'] ) || ! is_array( $r['verification'] ) ) {
+				return false;
+			}
+			$f = $r['finding'];
+			$p = $r['projection'];
+			$v = $r['verification'];
+			if ( 'security.finding/v1' !== ( isset( $f['schema'] ) ? $f['schema'] : '' ) || ! isset( $f['control_id'], $f['finding_id'], $f['portal_site_id'] ) || ! is_string( $f['control_id'] ) || ! is_string( $f['finding_id'] ) || '' === $f['finding_id'] ) {
+				return false;
+			}
+			if ( ! isset( $expected[ $f['control_id'] ] ) || isset( $seen[ $f['control_id'] ] ) || $f['portal_site_id'] !== $sent['portal_site_id'] ) {
+				return false; // Unknown, duplicated or another site's control.
+			}
+			$seen[ $f['control_id'] ] = true;
+			if ( ! isset( $p['accepted'], $p['decision'] ) || ! is_bool( $p['accepted'] ) || ! is_string( $p['decision'] ) || 1 !== preg_match( self::CODE_PATTERN, $p['decision'] ) || ! array_key_exists( 'checkpoint', $p ) ) {
+				return false;
+			}
+			$cp = $p['checkpoint'];
+			if ( null !== $cp && ( ! is_array( $cp ) || ! isset( $cp['state'] ) || ! in_array( $cp['state'], self::CHECKPOINT_STATES, true ) ) ) {
+				return false;
+			}
+			$rev = $r['finding_revision'];
+			if ( null !== $rev && ( ! is_int( $rev ) || $rev < 1 ) ) {
+				return false;
+			}
+			if ( ! isset( $v['verified'], $v['reason_code'] ) || ! is_bool( $v['verified'] ) || ! is_string( $v['reason_code'] ) || 1 !== preg_match( self::CODE_PATTERN, $v['reason_code'] ) ) {
+				return false;
+			}
+			if ( $historical && ( false !== $p['accepted'] || 'ignore' !== $p['decision'] || false !== $v['verified'] ) ) {
+				return false; // History only: nothing is accepted, opened or verified.
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * The parts of Security Core's per-finding results the portal keeps on
+	 * the run: identity, decision, checkpoint state, revision and whether it
+	 * counted as verification. Never the raw answer.
+	 *
+	 * @param array<int,mixed> $results results[] from the response.
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function projections( array $results, $historical = false ) {
+		$out = array();
+		foreach ( array_slice( $results, 0, 32 ) as $r ) {
+			if ( ! is_array( $r ) ) {
+				continue;
+			}
+			$finding    = isset( $r['finding'] ) && is_array( $r['finding'] ) ? $r['finding'] : array();
+			$projection = isset( $r['projection'] ) && is_array( $r['projection'] ) ? $r['projection'] : array();
+			$checkpoint = isset( $projection['checkpoint'] ) && is_array( $projection['checkpoint'] ) ? $projection['checkpoint'] : null;
+			$verify     = isset( $r['verification'] ) && is_array( $r['verification'] ) ? $r['verification'] : array();
+			$out[]      = array(
+				'finding_id'       => isset( $finding['finding_id'] ) && is_string( $finding['finding_id'] ) ? substr( $finding['finding_id'], 0, 191 ) : '',
+				'control_id'       => isset( $finding['control_id'] ) && is_string( $finding['control_id'] ) ? substr( $finding['control_id'], 0, 128 ) : '',
+				'accepted'         => isset( $projection['accepted'] ) && true === $projection['accepted'],
+				'decision'         => isset( $projection['decision'] ) && is_string( $projection['decision'] ) ? sanitize_key( $projection['decision'] ) : '',
+				// A historical_only answer changes no checkpoint: its state is not kept.
+				'state'            => ! $historical && null !== $checkpoint && isset( $checkpoint['state'] ) && is_string( $checkpoint['state'] ) ? sanitize_key( $checkpoint['state'] ) : '',
+				'finding_revision' => isset( $r['finding_revision'] ) && is_int( $r['finding_revision'] ) && $r['finding_revision'] > 0 ? $r['finding_revision'] : null,
+				'verified'         => isset( $verify['verified'] ) && true === $verify['verified'],
+				'historical'       => (bool) $historical,
+			);
+		}
+
+		return $out;
 	}
 
 	// ----- Internals --------------------------------------------------
@@ -405,11 +622,16 @@ final class RW_Security_Submissions {
 	/**
 	 * @param int    $run_id Run.
 	 * @param string $state  Submission state.
+	 * @param mixed  $answer Security Core's outcome when accepted.
 	 * @return void
 	 */
-	private static function run_state( $run_id, $state ) {
+	private static function run_state( $run_id, $state, $answer = null ) {
 		global $wpdb;
-		$wpdb->update( RW_DB::table( 'security_runs' ), array( 'submission_state' => $state ), array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+		$fields = array( 'submission_state' => $state );
+		if ( is_array( $answer ) && isset( $answer['results'] ) && is_array( $answer['results'] ) ) {
+			$fields['submission_result'] = (string) wp_json_encode( self::projections( $answer['results'], self::HISTORICAL === ( isset( $answer['reason_code'] ) ? $answer['reason_code'] : null ) ) );
+		}
+		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
 	}
 
 	/**
@@ -417,7 +639,7 @@ final class RW_Security_Submissions {
 	 * @return string
 	 */
 	private static function code( $answer ) {
-		return is_array( $answer ) && isset( $answer['code'] ) && is_string( $answer['code'] ) ? substr( sanitize_key( $answer['code'] ), 0, 64 ) : 'no_code';
+		return is_array( $answer ) && isset( $answer['reason_code'] ) && is_string( $answer['reason_code'] ) ? substr( sanitize_key( $answer['reason_code'] ), 0, 64 ) : 'no_reason_code';
 	}
 
 	/**
@@ -434,7 +656,7 @@ final class RW_Security_Submissions {
 		}
 		$ts    = (string) time();
 		$nonce = bin2hex( random_bytes( 16 ) );
-		$sig   = hash_hmac( 'sha256', $method . '|' . $path . '|' . $ts . '|' . $nonce . '|' . hash( 'sha256', $body ), $key );
+		$sig   = self::api_signature( $method, $path, $ts, $nonce, $body, $key );
 		$args  = array(
 			'method'      => $method,
 			'timeout'     => self::TIMEOUT,
@@ -444,6 +666,7 @@ final class RW_Security_Submissions {
 				'Accept'            => 'application/json',
 				'Content-Type'      => 'application/json',
 				'X-RW-Installation' => self::installation_id(),
+				'X-RW-Route'        => $path, // Bound in the signature with the method, time, nonce and body digest.
 				'X-RW-Timestamp'    => $ts,
 				'X-RW-Nonce'        => $nonce,
 				'X-RW-Signature'    => $sig,
@@ -466,6 +689,22 @@ final class RW_Security_Submissions {
 	}
 
 	/**
+	 * Portal-to-API request signature: binds method, route, timestamp,
+	 * nonce and the exact body digest (agreed contract).
+	 *
+	 * @param string $method Method.
+	 * @param string $path   Route.
+	 * @param string $ts     Unix timestamp.
+	 * @param string $nonce  Fresh nonce.
+	 * @param string $body   Exact body.
+	 * @param string $key    Portal-API credential.
+	 * @return string
+	 */
+	public static function api_signature( $method, $path, $ts, $nonce, $body, $key ) {
+		return hash_hmac( 'sha256', strtoupper( (string) $method ) . '|' . (string) $path . '|' . (string) $ts . '|' . (string) $nonce . '|' . hash( 'sha256', (string) $body ), (string) $key );
+	}
+
+	/**
 	 * @return string
 	 */
 	private static function url() {
@@ -479,6 +718,34 @@ final class RW_Security_Submissions {
 	 */
 	private static function key() {
 		return defined( self::KEY_CONSTANT ) && is_string( constant( self::KEY_CONSTANT ) ) && strlen( (string) constant( self::KEY_CONSTANT ) ) >= 32 ? (string) constant( self::KEY_CONSTANT ) : '';
+	}
+
+	/**
+	 * When the site's answer actually arrived (the run's received_at, #89),
+	 * falling back to the given time only for runs recorded before it.
+	 *
+	 * @param array<string,mixed> $run Run row.
+	 * @param int                 $now Fallback.
+	 * @return int
+	 */
+	private static function received( array $run, $now ) {
+		$t = isset( $run['received_at'] ) && is_string( $run['received_at'] ) && '' !== $run['received_at'] ? strtotime( $run['received_at'] . ' UTC' ) : false;
+
+		return false === $t ? (int) $now : (int) $t;
+	}
+
+	/**
+	 * RFC 3339 date-time, as Security Core sends processed_at.
+	 *
+	 * @param mixed $v Value.
+	 * @return bool
+	 */
+	private static function is_time( $v ) {
+		if ( ! is_string( $v ) || 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/', $v, $m ) ) {
+			return false;
+		}
+
+		return checkdate( (int) $m[2], (int) $m[3], (int) $m[1] );
 	}
 
 	/**

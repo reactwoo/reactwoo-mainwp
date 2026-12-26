@@ -1667,7 +1667,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.45' === RW_PORTAL_VERSION
+		&& '0.5.46' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3599,6 +3599,13 @@ foreach ( $hardening_output as $hardening_line ) {
 	echo $hardening_line . "\n";
 }
 rw_test( 'audit log failures and a missing table are reported without SHOW TABLES on every request', 0 === $hardening_status );
+$upgrade_output = array();
+$upgrade_status = 0;
+exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/portal-db-upgrade.php' ), $upgrade_output, $upgrade_status );
+foreach ( $upgrade_output as $upgrade_line ) {
+	echo $upgrade_line . "\n";
+}
+rw_test( 'a site on portal DB 1.10 (#89) upgrades in sequence to the outbox schema (#90)', 0 === $upgrade_status );
 
 
 // --- Customer actions helpers (no WP) ---
@@ -4140,6 +4147,7 @@ require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
 require __DIR__ . '/security-assessment-orchestration.php';
+require __DIR__ . '/security-submissions.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
 require __DIR__ . '/n3-dead-letter-ops.php';

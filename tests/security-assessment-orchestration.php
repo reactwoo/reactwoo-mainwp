@@ -347,7 +347,7 @@ rw_test( 'SA three failed scheduled runs in a row pause the site as failing', 'f
 
 // Schema.
 $sa_dbsrc = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' );
-rw_test( 'SA the portal has its own tables, with a unique scheduled slot per site (DB 1.10)', false !== strpos( $sa_dbsrc, "const DB_VERSION = '1.10';" ) && false !== strpos( $sa_dbsrc, 'UNIQUE KEY site_slot (managed_site_id, kind, slot)' ) && false !== strpos( $sa_dbsrc, 'dbDelta( $sec_runs_sql );' ) && false !== strpos( $sa_dbsrc, 'dbDelta( $sec_sites_sql );' ) );
+rw_test( 'SA the portal has its own tables, with a unique scheduled slot per site (DB 1.10+)', 1 === preg_match( "/const DB_VERSION = '1\\.1[0-9]';/", $sa_dbsrc ) && false !== strpos( $sa_dbsrc, 'UNIQUE KEY site_slot (managed_site_id, kind, slot)' ) && false !== strpos( $sa_dbsrc, 'dbDelta( $sec_runs_sql );' ) && false !== strpos( $sa_dbsrc, 'dbDelta( $sec_sites_sql );' ) );
 
 $GLOBALS['wpdb']       = $sa_saved_wpdb;
 $GLOBALS['rw_filters'] = $sa_saved_filters;

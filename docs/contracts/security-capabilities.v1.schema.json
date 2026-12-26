@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/security-capabilities/v1",
+  "title": "security.capabilities/v1",
+  "x-status": "draft",
+  "x-owner": "API (reactwoo-api #48). Portal consumer view of the shape agreed in reactwoo-mainwp #89 comment 8003299729.",
+  "description": "Authenticated GET /v1/security/capabilities. Default disabled. The portal refreshes every 15 minutes and holds submissions while Security Core is unavailable or declares anything it does not produce. A declaration is not authorisation.",
+  "type": "object",
+  "required": [
+    "schema",
+    "security_assessments"
+  ],
+  "properties": {
+    "schema": {
+      "const": "security.capabilities/v1"
+    },
+    "security_assessments": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "submission_schemas",
+        "response_schema",
+        "sources",
+        "policy"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "submission_schemas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "response_schema": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "source",
+              "result_schema",
+              "source_revisions",
+              "response_authentication",
+              "controls"
+            ],
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "result_schema": {
+                "type": "string"
+              },
+              "source_revisions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "response_authentication": {
+                "type": "string"
+              },
+              "controls": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "policy": {
+          "type": "object",
+          "required": [
+            "max_request_duration_seconds",
+            "max_clock_skew_seconds",
+            "max_submission_age_seconds",
+            "evidence_ttl_seconds"
+          ],
+          "properties": {
+            "max_request_duration_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_clock_skew_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "max_submission_age_seconds": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "evidence_ttl_seconds": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  }
+}

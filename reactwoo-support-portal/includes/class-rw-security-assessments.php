@@ -480,6 +480,29 @@ final class RW_Security_Assessments {
 	}
 
 	/**
+	 * What the customer panel needs to decide what to offer: the plan, why
+	 * scheduled checks cannot run, and whether "Run check now" is allowed.
+	 *
+	 * @param int $site_id Managed site.
+	 * @param int $now     Time.
+	 * @return array{plan:string,schedule:array<string,mixed>,customer:array<string,mixed>,rate_ok:bool}
+	 */
+	public static function panel_inputs( $site_id, $now = 0 ) {
+		$now      = $now > 0 ? (int) $now : time();
+		$site     = self::site( $site_id );
+		$ent      = null === $site ? null : self::entitlement( $site );
+		$settings = self::settings( $site_id );
+		$missing  = array( 'ok' => false, 'reasons' => array( null === $site ? 'site_missing' : 'entitlement_unavailable' ) );
+
+		return array(
+			'plan'     => is_array( $ent ) && isset( $ent['maintenance_plan'] ) ? (string) $ent['maintenance_plan'] : 'none',
+			'schedule' => is_array( $ent ) ? RW_Security_Assessment_Policy::runnable( $ent, $settings, 'schedule' ) : $missing,
+			'customer' => is_array( $ent ) ? RW_Security_Assessment_Policy::runnable( $ent, $settings, 'customer' ) : $missing,
+			'rate_ok'  => RW_Security_Assessment_Policy::customer_run_allowed( self::recent_starts( $site_id, 'customer', $now ), $now ),
+		);
+	}
+
+	/**
 	 * Counts by state: pass, fail, not_assessed (unknown or manual).
 	 *
 	 * @param array<string,mixed>|null $result Validated result.

@@ -102,6 +102,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-dashboard.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-portal-sites-admin.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-security-assessments.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-security-checks-panel.php';
 		require_once RW_PORTAL_DIR . 'includes/rest/class-rw-rest-controller.php';
 	}
 }

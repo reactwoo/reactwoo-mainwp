@@ -1,0 +1,12 @@
+{
+  "description": "Shared crypto-only fixture for x-rw-response-signature (connector_hmac_v1), agreed on reactwoo-mainwp #73 (comment 8003298553). Not a valid assessment. Used by the connector signer and the portal verifier tests.",
+  "domain": "reactwoo-native-policy-response/v1",
+  "key": "reactwoo-fixture-secret-v1",
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "body": "{\"ok\":true}",
+  "body_sha256": "4062edaf750fb8074e7e83e0c9028c94e32468a8b6f1614774328ef045150f93",
+  "signatures": {
+    "200": "e8a6feca44a42c95aa0f12b738b5072589db4accae959c92052a387119c075e2",
+    "201": "483d63ba30d50b7be22bd83e053c7ab955854562774b66b6fcc0422c99532c12"
+  }
+}

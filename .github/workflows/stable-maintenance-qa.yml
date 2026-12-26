@@ -1,0 +1,103 @@
+name: Stable Maintenance baseline ZIPs (QA only)
+
+# Temporary branch for exact main candidate packaging. No merge, tag or publish.
+on:
+  push:
+    branches: [qa/stable-maintenance-9cb19a6f]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CANDIDATE: 9cb19a6f599aca3aa5760bf094ec96877d72b3d5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 9cb19a6f599aca3aa5760bf094ec96877d72b3d5
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+      - name: Verify exact baseline and PHP syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git ls-files -z reactwoo-support-portal reactwoo-maint-bridge | while IFS= read -r -d '' path; do
+            if [[ "$path" == *.php ]]; then php -l "$path"; fi
+          done
+      - name: Build reproducible portal and bridge ZIPs from tracked tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import zipfile
+          from pathlib import Path
+
+          out = Path("qa-artifact")
+          out.mkdir(exist_ok=True)
+          manifest = {"commit": os.environ["CANDIDATE"], "purpose": "isolated staging QA baseline; not a production release", "packages": []}
+          for slug, constant in (("reactwoo-support-portal", "RW_PORTAL_VERSION"), ("reactwoo-maint-bridge", "RW_MAINT_VERSION")):
+              main = Path(slug, slug + ".php").read_text(encoding="utf-8")
+              header = re.search(r"^\s*\*\s*Version:\s*([\d.]+)\s*$", main, re.M)
+              defined = re.search(r"define\s*\(\s*['\"]" + constant + r"['\"]\s*,\s*['\"]([\d.]+)['\"]", main)
+              assert header and defined and header[1] == defined[1], f"{slug} mismatched version"
+              version = header[1]
+              readme = Path(slug, "readme.txt")
+              if readme.is_file():
+                  stable = re.search(r"^Stable tag:\s*(\S+)", readme.read_text(encoding="utf-8"), re.M)
+                  if stable:
+                      assert stable[1] == version, f"{slug} readme stable tag mismatch"
+              records = subprocess.check_output(["git", "ls-files", "-z", "--", slug]).split(b"\0")
+              paths = sorted(p.decode("utf-8") for p in records if p)
+              assert slug + "/" + slug + ".php" in paths
+              assert all(Path(p).is_file() and not Path(p).is_symlink() for p in paths)
+              assert all(not any(part.startswith(".") for part in Path(p).parts) for p in paths), "Unexpected hidden distribution entry"
+              target = out / f"{slug}-{version}-QA.zip"
+
+              def build(dest):
+                  with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_STORED) as archive:
+                      for path in paths:
+                          # Stable tracked bytes, not untracked local files.
+                          data = subprocess.check_output(["git", "show", f"HEAD:{path}"])
+                          member = zipfile.ZipInfo(path, date_time=(1980,1,1,0,0,0))
+                          member.create_system = 3
+                          member.external_attr = 0o100644 << 16
+                          archive.writestr(member, data)
+
+              build(target)
+              other = target.with_suffix(".repeat")
+              build(other)
+              assert target.read_bytes() == other.read_bytes(), "Non-reproducible package"
+              other.unlink()
+              with zipfile.ZipFile(target) as archive:
+                  assert archive.testzip() is None
+                  assert archive.namelist() == paths
+                  for path in paths:
+                      assert archive.read(path) == subprocess.check_output(["git", "show", f"HEAD:{path}"])
+              manifest["packages"].append({"slug": slug, "version": version, "file": target.name, "members": len(paths), "sha256": hashlib.sha256(target.read_bytes()).hexdigest()})
+          (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          (out / "SHA256SUMS").write_text("".join(item["sha256"] + "  " + item["file"] + "\n" for item in manifest["packages"]))
+          print(json.dumps(manifest, indent=2))
+          PY
+          (cd qa-artifact && sha256sum -c SHA256SUMS)
+      - name: Upload private QA artifacts only
+        uses: actions/upload-artifact@v4
+        with:
+          name: stable-maintenance-9cb19a6f-QA
+          path: qa-artifact/
+          if-no-files-found: error
+          retention-days: 14

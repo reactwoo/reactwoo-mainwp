@@ -76,7 +76,9 @@ rw_test(
 	'transient' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_wp_request_failed', 'x', array( 'status' => 502 ) ) ) && 'transient' === RW_Security_Assessment_Policy::classify( new WP_Error( 'x', 'x', array( 'status' => 429 ) ) )
 	&& 'not_enabled' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_native_assessment_disabled', 'x', array( 'status' => 403 ) ) ) && 'scope' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_native_assessment_scope', 'x', array( 'status' => 409 ) ) )
 	&& 'scope' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_connector_signature_invalid', 'x', array( 'status' => 401 ) ) ) && 'request' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_native_assessment_request', 'x', array( 'status' => 400 ) ) )
-	&& 'missing' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rest_no_route', 'x', array( 'status' => 404 ) ) )
+	&& 'not_enabled' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rest_no_route', 'x', array( 'status' => 404 ) ) )
+	&& 'missing' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_connector_route_missing', 'x', array( 'status' => 404 ) ) )
+	&& 'missing' === RW_Security_Assessment_Policy::classify( new WP_Error( 'rw_connector_rejected', 'x', array( 'status' => 404 ) ) )
 );
 $sa_v  = static function ( $data, $req = null, $at = null, $recv = null ) use ( $sa_req, $sa_now ) {
 	return RW_Security_Assessment_Policy::validate_result( $data, null === $req ? $sa_req : $req, null === $at ? $sa_now : $at, null === $recv ? $sa_now + 3 : $recv );
@@ -143,7 +145,7 @@ rw_test(
 $sa_file = sys_get_temp_dir() . '/rw-sa-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
 $sa_db   = new RW_SQLite_Wpdb( $sa_file );
 $sa_db->pdo->exec( "CREATE TABLE rw_security_sites ( managed_site_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, consent_user_id INTEGER, consent_at DATETIME, cadence VARCHAR(16) NOT NULL DEFAULT 'off', next_due_at DATETIME, connector_state VARCHAR(16) NOT NULL DEFAULT 'unknown', last_run_id INTEGER, last_success_at DATETIME, consecutive_failures INTEGER NOT NULL DEFAULT 0, paused_reason VARCHAR(190) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL )" );
-$sa_db->pdo->exec( "CREATE TABLE rw_security_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_uid CHAR(32) NOT NULL UNIQUE, managed_site_id INTEGER NOT NULL, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL, kind VARCHAR(32) NOT NULL, run_trigger VARCHAR(16) NOT NULL, slot VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued', attempt INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token CHAR(32), lease_until DATETIME, request_id CHAR(32), started_at DATETIME, finished_at DATETIME, observed_at DATETIME, result TEXT, response_sha256 CHAR(64), error_code VARCHAR(64) NOT NULL DEFAULT '', submission_state VARCHAR(16) NOT NULL DEFAULT 'none', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE (managed_site_id, kind, slot) )" );
+$sa_db->pdo->exec( "CREATE TABLE rw_security_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_uid CHAR(32) NOT NULL UNIQUE, managed_site_id INTEGER NOT NULL, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL, kind VARCHAR(32) NOT NULL, run_trigger VARCHAR(16) NOT NULL, slot VARCHAR(40) NOT NULL, status VARCHAR(16) NOT NULL DEFAULT 'queued', attempt INTEGER NOT NULL DEFAULT 0, next_attempt_at DATETIME NOT NULL, lease_token CHAR(32), lease_until DATETIME, request_id CHAR(32), started_at DATETIME, received_at DATETIME, finished_at DATETIME, observed_at DATETIME, result TEXT, response_sha256 CHAR(64), error_code VARCHAR(64) NOT NULL DEFAULT '', submission_state VARCHAR(16) NOT NULL DEFAULT 'none', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, UNIQUE (managed_site_id, kind, slot) )" );
 $sa_saved_wpdb    = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
 $sa_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
 $sa_saved_options = isset( $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'] : array();
@@ -160,9 +162,11 @@ $GLOBALS['rw_filters']['rw_security_assessment_entitlement'] = static function (
 };
 $sa_calls = array();
 $sa_reply = 'ok'; // ok, a WP_Error, 'wrong_id', 'unsigned' or 'tampered'.
-$GLOBALS['rw_filters']['rw_security_assessment_transport'] = static function () use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock ) {
-	return static function ( $url, $body, $site_id, $secret ) use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock ) {
+$sa_delay = 0;
+$GLOBALS['rw_filters']['rw_security_assessment_transport'] = static function () use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock, &$sa_delay ) {
+	return static function ( $url, $body, $site_id, $secret ) use ( &$sa_calls, &$sa_reply, $sa_ok, &$sa_clock, &$sa_delay ) {
 		$sa_calls[] = array( 'url' => $url, 'body' => $body, 'site' => $site_id, 'secret' => $secret );
+		$sa_clock  += $sa_delay; // How long the site took to answer.
 		if ( $sa_reply instanceof WP_Error ) {
 			return $sa_reply;
 		}
@@ -186,7 +190,8 @@ $sa_q     = static function ( $sql ) use ( $sa_db ) {
 $sa_run_status = static function () use ( $sa_db ) {
 	return $sa_db->get_results( 'SELECT id, run_trigger, status, attempt, error_code, request_id FROM rw_security_runs ORDER BY id', 'ARRAY_A' );
 };
-$sa_reset = static function () use ( $sa_db, &$sa_calls, &$sa_reply, &$sa_clock, $sa_now ) {
+$sa_reset = static function () use ( $sa_db, &$sa_calls, &$sa_reply, &$sa_clock, &$sa_delay, $sa_now ) {
+	$sa_delay = 0;
 	$sa_db->pdo->exec( 'DELETE FROM rw_security_runs' );
 	$sa_db->pdo->exec( 'DELETE FROM rw_security_sites' );
 	$sa_calls = array();
@@ -219,6 +224,32 @@ $sa_db->pdo->exec( "UPDATE rw_security_sites SET next_due_at = '" . gmdate( 'Y-m
 $sa_t2 = RW_Security_Assessments::tick( $sa_now + 60 );
 rw_test( 'SA a second tick the same day cannot queue a duplicate scheduled run', 0 === $sa_t2['queued'] && 1 === count( $sa_calls ) && 1 === (int) $sa_q( 'SELECT COUNT(*) FROM rw_security_runs' ) );
 rw_test( 'SA nothing is sent to Security Core or Flow yet', 'none' === $sa_q( 'SELECT submission_state FROM rw_security_runs' ) );
+
+// Actual collection times (ChatGPT 26 Dec): a slow site and a stale tick.
+$sa_reset();
+RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+$sa_delay = 45;
+$sa_clock = $sa_now + 30; // The request is signed 30 s after the tick began (a long tick).
+RW_Security_Assessments::tick( $sa_now );
+$sa_t = $sa_db->get_results( 'SELECT status, started_at, received_at, finished_at FROM rw_security_runs', 'ARRAY_A' )[0];
+rw_test(
+	'SA a slow answer and a stale tick: requested and received are the real times, and the run finishes when the answer arrived',
+	'succeeded' === $sa_t['status'] && strtotime( $sa_t['started_at'] . ' UTC' ) >= $sa_now + 30 && 45 === strtotime( $sa_t['received_at'] . ' UTC' ) - strtotime( $sa_t['started_at'] . ' UTC' ) && $sa_t['received_at'] === $sa_t['finished_at']
+);
+rw_test( 'SA last success is the received time, not the tick time', $sa_t['received_at'] === RW_Security_Assessments::settings( 13 )['last_success_at'] );
+foreach ( array( 60 => 'succeeded', 61 => 'failed' ) as $sa_d => $sa_want ) {
+	$sa_reset();
+	RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+	$sa_delay = $sa_d;
+	RW_Security_Assessments::tick( $sa_now );
+	$sa_t = $sa_db->get_results( 'SELECT status, error_code, started_at, received_at FROM rw_security_runs', 'ARRAY_A' )[0];
+	rw_test( "SA a {$sa_d} s collection is {$sa_want} (limit 60 s), with both times stored", $sa_want === $sa_t['status'] && strtotime( $sa_t['received_at'] . ' UTC' ) - strtotime( $sa_t['started_at'] . ' UTC' ) === $sa_d && ( 'succeeded' === $sa_want || 0 === strpos( $sa_t['error_code'], 'invalid_response:' ) ) );
+}
+$sa_reset();
+RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+$sa_reply = new WP_Error( 'rest_no_route', 'No route was found matching the URL and request method.', array( 'status' => 404 ) );
+RW_Security_Assessments::tick( $sa_now );
+rw_test( 'SA a site whose WordPress has no assessment route is "not enabled" (blocked, not retried)', 'blocked' === $sa_run_status()[0]['status'] && 'connector_not_enabled' === $sa_run_status()[0]['error_code'] && 'not_enabled' === RW_Security_Assessments::settings( 13 )['connector_state'] && 1 === count( $sa_calls ) );
 
 // Transient failures retry with backoff, then fail.
 $sa_reset();

@@ -235,7 +235,10 @@ final class RW_Security_Assessment_Policy {
 		$data   = $error->get_error_data();
 		$status = is_array( $data ) && isset( $data['status'] ) ? (int) $data['status'] : 0;
 		$code   = (string) $error->get_error_code();
-		if ( 'rw_native_assessment_disabled' === $code || 'rw_connector_remote_disabled' === $code ) {
+		// WordPress answered, but the native-assessment route isn't registered:
+		// the check is turned off on that site (QA). A connector transport that
+		// is absent (no WordPress REST JSON at all) stays "missing" below.
+		if ( 'rw_native_assessment_disabled' === $code || 'rw_connector_remote_disabled' === $code || 'rest_no_route' === $code ) {
 			return 'not_enabled';
 		}
 		if ( 404 === $status || 'rw_connector_route_missing' === $code ) {

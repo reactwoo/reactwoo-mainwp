@@ -192,6 +192,7 @@ class RW_DB {
 			lease_until DATETIME DEFAULT NULL,
 			request_id CHAR(32) DEFAULT NULL,
 			started_at DATETIME DEFAULT NULL,
+			received_at DATETIME DEFAULT NULL,
 			finished_at DATETIME DEFAULT NULL,
 			observed_at DATETIME DEFAULT NULL,
 			result TEXT DEFAULT NULL,

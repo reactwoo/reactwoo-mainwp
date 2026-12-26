@@ -314,6 +314,12 @@ final class RW_Security_Assessments {
 		$send           = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
 		$result         = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
 		$received       = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
+		// Persist the actual collection times. Runs that reach the site finish
+		// at the time the answer arrived (finished_at, and the received time
+		// handed on for submission), never the earlier tick time, so they never
+		// predate requested_at and include collection latency (ChatGPT 26 Dec).
+		// Scheduling (retry back-off, next due) stays on the tick clock.
+		self::update_run( $run, array( 'received_at' => self::at( $received ) ) );
 
 		if ( is_wp_error( $result ) ) {
 			$class = RW_Security_Assessment_Policy::classify( $result );
@@ -322,14 +328,14 @@ final class RW_Security_Assessments {
 			}
 			if ( 'not_enabled' === $class ) {
 				self::upsert_settings( array( 'managed_site_id' => (int) $site->id, 'connector_state' => 'not_enabled', 'updated_at' => self::at( $now ) ), $now );
-				return self::finish( $run, 'blocked', 'connector_not_enabled', $now );
+				return self::finish( $run, 'blocked', 'connector_not_enabled', $now, null, $received );
 			}
 			if ( 'scope' === $class ) {
 				self::upsert_settings( array( 'managed_site_id' => (int) $site->id, 'connector_state' => 'blocked', 'paused_reason' => 'connector_scope', 'updated_at' => self::at( $now ) ), $now );
 				RW_Audit::log( 'security_check_blocked', array( 'managed_site_id' => (int) $site->id, 'message' => 'scope: ' . sanitize_key( $result->get_error_code() ) ) );
-				return self::finish( $run, 'blocked', 'scope:' . sanitize_key( $result->get_error_code() ), $now );
+				return self::finish( $run, 'blocked', 'scope:' . sanitize_key( $result->get_error_code() ), $now, null, $received );
 			}
-			return self::finish( $run, 'failed', $class . ':' . sanitize_key( $result->get_error_code() ), $now );
+			return self::finish( $run, 'failed', $class . ':' . sanitize_key( $result->get_error_code() ), $now, null, $received );
 		}
 
 		// Agreed with the API owner: verify the signature over the exact bytes
@@ -339,17 +345,17 @@ final class RW_Security_Assessments {
 		$sig    = RW_Security_Assessment_Policy::verify_response_signature( is_array( $result ) && array_key_exists( 'signature', $result ) ? $result['signature'] : null, $secret, $request_id, $status, $body );
 		if ( '' !== $sig ) {
 			RW_Audit::log( 'security_check_invalid_response', array( 'managed_site_id' => (int) $site->id, 'message' => 'reason=' . $sig ) );
-			return self::finish( $run, 'failed', 'invalid_response:' . $sig, $now );
+			return self::finish( $run, 'failed', 'invalid_response:' . $sig, $now, null, $received );
 		}
 		$data = json_decode( $body, true, 8 );
 		$v    = RW_Security_Assessment_Policy::validate_result( $data, $request_id, $requested, $received );
 		if ( ! $v['ok'] ) {
 			RW_Audit::log( 'security_check_invalid_response', array( 'managed_site_id' => (int) $site->id, 'message' => 'reason=' . $v['reason'] ) );
-			return self::finish( $run, 'failed', 'invalid_response:' . $v['reason'], $now );
+			return self::finish( $run, 'failed', 'invalid_response:' . $v['reason'], $now, null, $received );
 		}
 		self::update_run( $run, array( 'response_sha256' => hash( 'sha256', $body ) ) );
 
-		return self::finish( $run, 'succeeded', '', $now, $v['result'] );
+		return self::finish( $run, 'succeeded', '', $now, $v['result'], $received );
 	}
 
 	/**
@@ -564,13 +570,15 @@ final class RW_Security_Assessments {
 	 * @param string                   $status succeeded, failed, blocked, cancelled.
 	 * @param string                   $reason Error code.
 	 * @param int                      $now    Time.
-	 * @param array<string,mixed>|null $result Validated result.
+	 * @param array<string,mixed>|null $result   Validated result.
+	 * @param int|null                 $received When the site's answer arrived (runs that reached the site).
 	 * @return string
 	 */
-	private static function finish( array $run, $status, $reason, $now, $result = null ) {
+	private static function finish( array $run, $status, $reason, $now, $result = null, $received = null ) {
+		$done   = null === $received ? (int) $now : (int) $received;
 		$fields = array(
 			'status'      => $status,
-			'finished_at' => self::at( $now ),
+			'finished_at' => self::at( $done ),
 			'lease_token' => null,
 			'lease_until' => null,
 			'error_code'  => substr( (string) $reason, 0, 64 ),
@@ -588,7 +596,7 @@ final class RW_Security_Assessments {
 			'updated_at'      => self::at( $now ),
 		);
 		if ( 'succeeded' === $status ) {
-			$set['last_success_at']      = self::at( $now );
+			$set['last_success_at']      = self::at( $done );
 			$set['consecutive_failures'] = 0;
 			$set['connector_state']      = 'available';
 			$set['paused_reason']        = '';

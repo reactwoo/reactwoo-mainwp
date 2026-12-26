@@ -1,29 +1,41 @@
 {
-  "schema": "security.assessment-submission/v1",
-  "installation_id": "3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c",
-  "portal_site_id": 13,
-  "run_uid": "cccccccccccccccccccccccccccccccc",
-  "request_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "trigger": "schedule",
-  "requested_at": "2027-01-15T08:00:00Z",
-  "received_at": "2027-01-15T08:00:02Z",
-  "collection": "portal_signed_request",
-  "response_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
-  "response_authentication": "connector_hmac_v1",
-  "result": {
-    "schema": "security.native-policy-result/v1",
-    "source": "wp_native_metadata",
-    "source_revision": "native-policy.v1.1",
-    "observed_at": "2027-01-15T08:00:01Z",
-    "scope": "single_installation",
+    "schema": "security.assessment-submission/v1",
+    "installation_id": "3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c",
+    "portal_site_id": 13,
+    "run_uid": "cccccccccccccccccccccccccccccccc",
     "request_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "checks": [
-      {
-        "control_id": "wp.file_edit_policy",
-        "state": "fail",
-        "severity": "low",
-        "evidence_code": "file_edit_not_disabled"
-      }
-    ]
-  }
+    "trigger": "schedule",
+    "requested_at": "2027-01-15T08:00:00Z",
+    "received_at": "2027-01-15T08:00:01Z",
+    "collection": "portal_signed_request",
+    "response_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+    "response_authentication": "connector_hmac_v1",
+    "result": {
+        "schema": "security.native-policy-result/v1",
+        "source": "wp_native_metadata",
+        "source_revision": "native-policy.v1.1",
+        "observed_at": "2027-01-15T08:00:01Z",
+        "scope": "single_installation",
+        "request_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "checks": [
+            {
+                "control_id": "wp.admin_https_policy",
+                "state": "pass",
+                "severity": "medium",
+                "evidence_code": "admin_https_forced"
+            },
+            {
+                "control_id": "wp.debug_display_policy",
+                "state": "unknown",
+                "severity": "unrated",
+                "evidence_code": "debug_display_unknown"
+            },
+            {
+                "control_id": "wp.file_edit_policy",
+                "state": "fail",
+                "severity": "low",
+                "evidence_code": "file_edit_not_disabled"
+            }
+        ]
+    }
 }

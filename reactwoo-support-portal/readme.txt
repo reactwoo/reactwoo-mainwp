@@ -12,7 +12,9 @@ Customer maintenance account, support minutes, and the website each plan or pack
 = 0.5.46 =
 * Security assessments: durable outbox that submits validated native results to Security Core (security.assessment-submission/v1), signed with a dedicated portal-API credential. Off by default (rw_security_submissions_enabled) and inert until RW_SECURITY_CORE_KEY and RW_SECURITY_INSTALLATION_ID are set in wp-config and an HTTPS Security Core URL is configured.
 * Held until Security Core declares the schema and source revision; acknowledged delivery only for the same run_uid; outage-aware retries (30 days), other failures stop after 20 attempts, rejected submissions are dead-lettered and audited; paced replay.
-* New table rw_security_outbox and runs.submission_result (DB 1.10, still unreleased).
+* Strict acknowledgement: security.assessment-response/v1 needs an integer site id, reason_code (nullable) and a date-time processed_at; an accepted answer must carry exactly one full security.finding/v1 for each of the three submitted native controls on this site, with checkpoint state open, resolved or unconfirmed. historical_only answers are kept as history only (nothing accepted, verified or checkpointed).
+* Submissions carry the actual time the site answered (received_at from the run), not the enqueue time.
+* New table rw_security_outbox and runs.submission_result (DB 1.11, so a site already on 1.10 upgrades in sequence).
 
 = 0.5.45 =
 * Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.

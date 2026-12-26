@@ -58,6 +58,10 @@ final class RW_Security_Submissions {
 	const CAPS_SCHEMA   = 'security.capabilities/v1';
 	const SOURCE        = 'wp_native_metadata';
 	const RESULT_SCHEMA = 'security.native-policy-result/v1';
+	const HISTORICAL    = 'historical_only';
+	const CODE_PATTERN  = '/^[a-z][a-z0-9_.-]{0,63}$/';
+	/** Checkpoint states Security Core reports (contract, 26 Dec). */
+	const CHECKPOINT_STATES = array( 'open', 'resolved', 'unconfirmed' );
 	const AUTH          = 'connector_hmac_v1';
 	const CAPS          = 'rw_security_core_caps';
 	const SCHEMA        = 'security.assessment-submission/v1';
@@ -112,7 +116,7 @@ final class RW_Security_Submissions {
 			'request_id'              => (string) $run['request_id'],
 			'trigger'                 => (string) $run['run_trigger'],
 			'requested_at'            => gmdate( 'Y-m-d\TH:i:s\Z', (int) strtotime( (string) $run['started_at'] . ' UTC' ) ),
-			'received_at'             => gmdate( 'Y-m-d\TH:i:s\Z', (int) $now ),
+			'received_at'             => gmdate( 'Y-m-d\TH:i:s\Z', self::received( $run, $now ) ),
 			'collection'              => 'portal_signed_request',
 			'response_sha256'         => $digest,
 			'response_authentication' => self::AUTH,
@@ -449,16 +453,92 @@ final class RW_Security_Submissions {
 		if ( ! is_array( $answer ) || self::RESPONSE !== ( isset( $answer['schema'] ) ? $answer['schema'] : '' ) || ! isset( $answer['outcome'] ) || ! is_string( $answer['outcome'] ) ) {
 			return '';
 		}
+		if ( ! isset( $answer['portal_site_id'] ) || ! is_int( $answer['portal_site_id'] ) ) {
+			return ''; // The site id is an integer, never "11".
+		}
 		foreach ( array( 'installation_id', 'portal_site_id', 'run_uid', 'request_id' ) as $field ) {
 			if ( ! isset( $answer[ $field ], $sent[ $field ] ) || ! is_scalar( $answer[ $field ] ) || ! hash_equals( (string) $sent[ $field ], (string) $answer[ $field ] ) ) {
 				return 'mismatch';
 			}
 		}
-		if ( 'accepted' === $answer['outcome'] && ( ! isset( $answer['results'] ) || ! is_array( $answer['results'] ) ) ) {
+		if ( ! in_array( $answer['outcome'], array( 'accepted', 'held', 'rejected' ), true ) ) {
+			return '';
+		}
+		// reason_code is required and nullable; processed_at is a date-time.
+		if ( ! array_key_exists( 'reason_code', $answer ) || ( null !== $answer['reason_code'] && ( ! is_string( $answer['reason_code'] ) || 1 !== preg_match( self::CODE_PATTERN, $answer['reason_code'] ) ) ) ) {
+			return '';
+		}
+		if ( ! isset( $answer['processed_at'] ) || ! self::is_time( $answer['processed_at'] ) ) {
+			return '';
+		}
+		if ( 'accepted' === $answer['outcome'] && ! self::results_match( $answer, $sent ) ) {
 			return '';
 		}
 
-		return in_array( $answer['outcome'], array( 'accepted', 'held', 'rejected' ), true ) ? $answer['outcome'] : '';
+		return $answer['outcome'];
+	}
+
+	/**
+	 * An accepted answer carries exactly one result for each of the three
+	 * native controls that were submitted (unique, none extra), each a
+	 * security.finding/v1 for this site with a well-formed projection. A
+	 * historical_only answer may not accept, open, change or verify anything.
+	 *
+	 * @param array<string,mixed> $answer Answer.
+	 * @param array<string,mixed> $sent   The submission that was sent.
+	 * @return bool
+	 */
+	public static function results_match( array $answer, array $sent ) {
+		if ( ! isset( $answer['results'] ) || ! is_array( $answer['results'] ) || array_keys( $answer['results'] ) !== range( 0, count( $answer['results'] ) - 1 ) ) {
+			return false;
+		}
+		$expected = array();
+		$checks   = isset( $sent['result']['checks'] ) && is_array( $sent['result']['checks'] ) ? $sent['result']['checks'] : array();
+		foreach ( $checks as $c ) {
+			if ( is_array( $c ) && isset( $c['control_id'] ) && is_string( $c['control_id'] ) && isset( RW_Security_Assessment_Policy::CONTROLS[ $c['control_id'] ] ) ) {
+				$expected[ $c['control_id'] ] = true;
+			}
+		}
+		$native = count( RW_Security_Assessment_Policy::CONTROLS );
+		if ( count( $expected ) !== $native || count( $answer['results'] ) !== $native ) {
+			return false;
+		}
+		$historical = self::HISTORICAL === $answer['reason_code'];
+		$seen       = array();
+		foreach ( $answer['results'] as $r ) {
+			if ( ! is_array( $r ) || ! isset( $r['finding'], $r['projection'], $r['verification'] ) || ! array_key_exists( 'finding_revision', $r ) || ! is_array( $r['finding'] ) || ! is_array( $r['projection'] ) || ! is_array( $r['verification'] ) ) {
+				return false;
+			}
+			$f = $r['finding'];
+			$p = $r['projection'];
+			$v = $r['verification'];
+			if ( 'security.finding/v1' !== ( isset( $f['schema'] ) ? $f['schema'] : '' ) || ! isset( $f['control_id'], $f['finding_id'], $f['portal_site_id'] ) || ! is_string( $f['control_id'] ) || ! is_string( $f['finding_id'] ) || '' === $f['finding_id'] ) {
+				return false;
+			}
+			if ( ! isset( $expected[ $f['control_id'] ] ) || isset( $seen[ $f['control_id'] ] ) || $f['portal_site_id'] !== $sent['portal_site_id'] ) {
+				return false; // Unknown, duplicated or another site's control.
+			}
+			$seen[ $f['control_id'] ] = true;
+			if ( ! isset( $p['accepted'], $p['decision'] ) || ! is_bool( $p['accepted'] ) || ! is_string( $p['decision'] ) || 1 !== preg_match( self::CODE_PATTERN, $p['decision'] ) || ! array_key_exists( 'checkpoint', $p ) ) {
+				return false;
+			}
+			$cp = $p['checkpoint'];
+			if ( null !== $cp && ( ! is_array( $cp ) || ! isset( $cp['state'] ) || ! in_array( $cp['state'], self::CHECKPOINT_STATES, true ) ) ) {
+				return false;
+			}
+			$rev = $r['finding_revision'];
+			if ( null !== $rev && ( ! is_int( $rev ) || $rev < 1 ) ) {
+				return false;
+			}
+			if ( ! isset( $v['verified'], $v['reason_code'] ) || ! is_bool( $v['verified'] ) || ! is_string( $v['reason_code'] ) || 1 !== preg_match( self::CODE_PATTERN, $v['reason_code'] ) ) {
+				return false;
+			}
+			if ( $historical && ( false !== $p['accepted'] || 'ignore' !== $p['decision'] || false !== $v['verified'] ) ) {
+				return false; // History only: nothing is accepted, opened or verified.
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -469,7 +549,7 @@ final class RW_Security_Submissions {
 	 * @param array<int,mixed> $results results[] from the response.
 	 * @return array<int,array<string,mixed>>
 	 */
-	public static function projections( array $results ) {
+	public static function projections( array $results, $historical = false ) {
 		$out = array();
 		foreach ( array_slice( $results, 0, 32 ) as $r ) {
 			if ( ! is_array( $r ) ) {
@@ -484,9 +564,11 @@ final class RW_Security_Submissions {
 				'control_id'       => isset( $finding['control_id'] ) && is_string( $finding['control_id'] ) ? substr( $finding['control_id'], 0, 128 ) : '',
 				'accepted'         => isset( $projection['accepted'] ) && true === $projection['accepted'],
 				'decision'         => isset( $projection['decision'] ) && is_string( $projection['decision'] ) ? sanitize_key( $projection['decision'] ) : '',
-				'state'            => null !== $checkpoint && isset( $checkpoint['state'] ) && is_string( $checkpoint['state'] ) ? sanitize_key( $checkpoint['state'] ) : '',
+				// A historical_only answer changes no checkpoint: its state is not kept.
+				'state'            => ! $historical && null !== $checkpoint && isset( $checkpoint['state'] ) && is_string( $checkpoint['state'] ) ? sanitize_key( $checkpoint['state'] ) : '',
 				'finding_revision' => isset( $r['finding_revision'] ) && is_int( $r['finding_revision'] ) && $r['finding_revision'] > 0 ? $r['finding_revision'] : null,
 				'verified'         => isset( $verify['verified'] ) && true === $verify['verified'],
+				'historical'       => (bool) $historical,
 			);
 		}
 
@@ -547,7 +629,7 @@ final class RW_Security_Submissions {
 		global $wpdb;
 		$fields = array( 'submission_state' => $state );
 		if ( is_array( $answer ) && isset( $answer['results'] ) && is_array( $answer['results'] ) ) {
-			$fields['submission_result'] = (string) wp_json_encode( self::projections( $answer['results'] ) );
+			$fields['submission_result'] = (string) wp_json_encode( self::projections( $answer['results'], self::HISTORICAL === ( isset( $answer['reason_code'] ) ? $answer['reason_code'] : null ) ) );
 		}
 		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, array( 'id' => (int) $run_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
 	}
@@ -636,6 +718,34 @@ final class RW_Security_Submissions {
 	 */
 	private static function key() {
 		return defined( self::KEY_CONSTANT ) && is_string( constant( self::KEY_CONSTANT ) ) && strlen( (string) constant( self::KEY_CONSTANT ) ) >= 32 ? (string) constant( self::KEY_CONSTANT ) : '';
+	}
+
+	/**
+	 * When the site's answer actually arrived (the run's received_at, #89),
+	 * falling back to the given time only for runs recorded before it.
+	 *
+	 * @param array<string,mixed> $run Run row.
+	 * @param int                 $now Fallback.
+	 * @return int
+	 */
+	private static function received( array $run, $now ) {
+		$t = isset( $run['received_at'] ) && is_string( $run['received_at'] ) && '' !== $run['received_at'] ? strtotime( $run['received_at'] . ' UTC' ) : false;
+
+		return false === $t ? (int) $now : (int) $t;
+	}
+
+	/**
+	 * RFC 3339 date-time, as Security Core sends processed_at.
+	 *
+	 * @param mixed $v Value.
+	 * @return bool
+	 */
+	private static function is_time( $v ) {
+		if ( ! is_string( $v ) || 1 !== preg_match( '/^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/', $v, $m ) ) {
+			return false;
+		}
+
+		return checkdate( (int) $m[2], (int) $m[3], (int) $m[1] );
 	}
 
 	/**

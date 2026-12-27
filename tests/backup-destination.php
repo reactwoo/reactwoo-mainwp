@@ -34,6 +34,32 @@ rw_test( "P3-05b when UpdraftPlus saves, our key is removed and the site's own g
 rw_test( 'P3-05b other UpdraftPlus options pass through untouched', 'x' === RW_Connector_Backup_Destination::strip( 'x', 'updraft_interval' ) && 'x' === RW_Connector_Backup_Destination::inject( 'x', 'updraft_interval' ) );
 rw_test( 'P3-05b with no destination stored, nothing is injected', array( 'googledrive' ) === RW_Connector_Backup_Destination::inject( array( 'googledrive' ), 'updraft_service' ) );
 
+// G3-1: an empty stored S3-compatible instance must not be sent the backup.
+rw_test( 'G3-1 an instance with no keys, path or endpoint counts as empty', RW_Connector_Backup_Destination::is_empty_instance( array( 'accesskey' => '', 'secretkey' => ' ', 'path' => '', 'endpoint' => '', 'instance_enabled' => 1, 'bucket_access_style' => 'path_style' ) ) && RW_Connector_Backup_Destination::is_empty_instance( array() ) && RW_Connector_Backup_Destination::is_empty_instance( 'x' ) );
+rw_test( 'G3-1 an instance with any key, path or endpoint is a real destination', ! RW_Connector_Backup_Destination::is_empty_instance( array( 'path' => 'mine' ) ) && ! RW_Connector_Backup_Destination::is_empty_instance( array( 'endpoint' => 's3.example.com', 'accesskey' => '' ) ) );
+$bd_prev = get_option( RW_Connector_Backup_Destination::OPTION );
+RW_Connector_Secret_Box::store( RW_Connector_Backup_Destination::OPTION, (string) wp_json_encode( $bd_v ) );
+$bd_stored = array(
+	'version'  => '1',
+	'settings' => array(
+		's-empty' => array( 'accesskey' => '', 'secretkey' => '', 'path' => '', 'endpoint' => '', 'instance_enabled' => 1 ),
+		's-own'   => array( 'accesskey' => 'AKIA', 'secretkey' => 'x', 'path' => 'mine', 'endpoint' => 's3.example.com', 'instance_enabled' => 1 ),
+	),
+);
+$bd_read = RW_Connector_Backup_Destination::inject( $bd_stored, 'updraft_s3generic' );
+rw_test( 'G3-1 with our destination in use, UpdraftPlus reads our instance and the site\'s configured one, not the empty one', isset( $bd_read['settings'][ RW_Connector_Backup_Destination::INSTANCE ], $bd_read['settings']['s-own'] ) && ! isset( $bd_read['settings']['s-empty'] ) && 2 === count( $bd_read['settings'] ) );
+rw_test( 'G3-1 a site with only an empty stored instance gets just our destination', array( RW_Connector_Backup_Destination::INSTANCE ) === array_keys( RW_Connector_Backup_Destination::inject( array( 'version' => '1', 'settings' => array( 's-empty' => array( 'instance_enabled' => 1 ) ) ), 'updraft_s3generic' )['settings'] ) );
+update_option( 'updraft_s3generic', array( 'version' => '1', 'settings' => array( 's-empty' => array( 'accesskey' => '', 'path' => '' ) ) ) );
+rw_test( 'G3-1 on save, an empty stored instance does not keep s3generic active as if the site had its own generic destination', array( 'googledrive' ) === RW_Connector_Backup_Destination::strip( array( 'googledrive', 's3generic' ), 'updraft_service' ) );
+update_option( 'updraft_s3generic', $bd_stored );
+rw_test( 'G3-1 on save, a configured site instance still keeps s3generic active', array( 'googledrive', 's3generic' ) === RW_Connector_Backup_Destination::strip( array( 'googledrive', 's3generic' ), 'updraft_service' ) );
+delete_option( 'updraft_s3generic' );
+delete_option( RW_Connector_Backup_Destination::OPTION );
+if ( false !== $bd_prev ) {
+	update_option( RW_Connector_Backup_Destination::OPTION, $bd_prev );
+}
+rw_test( 'G3-1 with no destination stored, stored instances are passed through unchanged', $bd_stored === RW_Connector_Backup_Destination::inject( $bd_stored, 'updraft_s3generic' ) );
+
 $bd_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-connector/includes/class-rw-connector-backup-destination.php' );
 rw_test( 'P3-05b the connector route is signed and the key stored sealed', false !== strpos( $bd_src, "'permission_callback' => array( 'RW_Connector_Signing', 'verify_request' )" ) && false !== strpos( $bd_src, 'RW_Connector_Secret_Box::store( self::OPTION' ) );
 rw_test( 'P3-05b the connector answer never includes the key', false === strpos( substr( $bd_src, strpos( $bd_src, 'private static function answer' ), 600 ), 'secret_access_key' ) );

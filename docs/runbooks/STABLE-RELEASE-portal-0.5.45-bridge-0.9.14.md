@@ -11,6 +11,8 @@ Built from stable `main` plus two focused changes. It contains **no** draft secu
 | Monthly report stylesheet: missing closing brace restored | #91 (merged `9cb19a6`) | portal |
 | Agency reports carry no ReactWoo attribution in source labels; Wordfence attribution kept; title includes the site path | #94 | portal + bridge |
 | Version bump and these notes | this PR | portal + bridge |
+| G3-1: empty stored S3-compatible instances no longer fail UpdraftPlus offsite backups | #96 (merged `7b0cf1cc`) | Support Connector 0.10.2 |
+| G3-3: live backup status no longer falls back to "unknown" when the hourly refresh records MainWP's unknown after a definite UpdraftPlus result for the same backup (read side only; history unchanged) | #97 | bridge (version stays 0.9.14: not yet released) |
 
 The previous stable versions are portal 0.5.44 and bridge 0.9.13 (`f8f1698`, #88). Before deploying, confirm the versions actually running on staging and production (WordPress → Plugins). If production is older than 0.5.44 / 0.9.13, the release also carries every change in between: read `reactwoo-support-portal/readme.txt` from the production version up.
 

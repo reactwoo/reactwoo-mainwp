@@ -70,3 +70,26 @@ rw_test( 'G3-3 a definite row without a backup time does not override unknown', 
 $ob_src = (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-observations.php' );
 rw_test( 'G3-3 live backup status reads recent rows and picks with pick_backup_row; other kinds still read the newest row', false !== strpos( $ob_src, "if ( 'backup' === \$kind ) {" ) && false !== strpos( $ob_src, 'self::pick_backup_row(' ) && false !== strpos( $ob_src, 'ORDER BY id DESC LIMIT %d", (int) $site_id, (string) $kind, self::BACKUP_LOOKBACK_ROWS' ) );
 rw_test( 'G3-3 the refresh still records MainWP\'s backup view (history unchanged)', false !== strpos( $ob_src, "'mainwp_backup', (int) \$last_at, \$now );" ) );
+
+// 5bn: Maintenance product detection asks for products carrying a plan key,
+// not the 20 newest products (production's Maintenance products are older).
+$ent_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maintenance-entitlements.php' );
+rw_test( '5bn maintenance_product_exists queries products by plan key (meta_query IN essential/standard/business) instead of scanning the newest 20', false !== strpos( $ent_src, "'key'     => RW_Maintenance_Plans::META_KEY," ) && false !== strpos( $ent_src, "'value'   => array( 'essential', 'standard', 'business' )," ) && false !== strpos( $ent_src, "'compare' => 'IN'," ) && false === strpos( $ent_src, "'limit'  => 20," ) );
+if ( ! function_exists( 'get_posts' ) && ! function_exists( 'wc_get_products' ) ) {
+	function wc_get_products( $args ) {
+		return array();
+	}
+	function get_posts( $args ) {
+		$GLOBALS['rw_test_get_posts_args'] = $args;
+		return isset( $GLOBALS['rw_test_get_posts_ids'] ) ? $GLOBALS['rw_test_get_posts_ids'] : array();
+	}
+	require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maintenance-plans.php';
+	require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maintenance-entitlements.php';
+	$GLOBALS['rw_post_meta'][3654][ RW_Maintenance_Plans::META_KEY ] = 'essential';
+	$GLOBALS['rw_test_get_posts_ids'] = array( 3654 );
+	$ent_found = RW_Maintenance_Entitlements::maintenance_product_exists();
+	$ent_args  = $GLOBALS['rw_test_get_posts_args'];
+	$GLOBALS['rw_test_get_posts_ids'] = array();
+	$ent_none = RW_Maintenance_Entitlements::maintenance_product_exists();
+	rw_test( '5bn a Maintenance product anywhere in the catalog is found; none means false', true === $ent_found && false === $ent_none && 'product' === $ent_args['post_type'] && 'ids' === $ent_args['fields'] );
+}

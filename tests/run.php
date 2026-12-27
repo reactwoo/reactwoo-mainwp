@@ -1667,7 +1667,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.44' === RW_PORTAL_VERSION
+		&& '0.5.45' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3588,8 +3588,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.13',
-	false !== strpos( $bridge_php, 'Version: 0.9.13' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.13' )" )
+	'bridge version is 0.9.14',
+	false !== strpos( $bridge_php, 'Version: 0.9.14' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.14' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.44
+Stable tag: 0.5.45
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,12 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.45 =
+Stable maintenance release candidate (with bridge 0.9.14). No database change (portal DB 1.9, bridge DB 1.8).
+* Agency reports no longer name ReactWoo in their sources ("uptime checks (every 5 minutes)", "support tickets"), including figures from a hub still on bridge 0.9.13. The Wordfence Intelligence data attribution is kept. (Decision 5.)
+* A report for a site in a subdirectory is titled with its path, for example "November 2026 report for example.com/shop".
+* Monthly report stylesheet: the missing closing brace is restored (#91).
 
 = 0.5.44 =
 * Known vulnerabilities (staging QA S1/S1b): must-use plugins that report no version, or whose filename is not a plugin slug, no longer make the whole check look out of date. The monitoring panel says how many were not checked. Needs bridge 0.9.13 (health.v1 vulnerabilities.unassessed).

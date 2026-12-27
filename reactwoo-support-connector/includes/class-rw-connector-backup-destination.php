@@ -175,9 +175,39 @@ class RW_Connector_Backup_Destination {
 		if ( ! isset( $ret['settings'] ) || ! is_array( $ret['settings'] ) ) {
 			$ret = array( 'version' => '1', 'settings' => array() );
 		}
+		// G3-1: UpdraftPlus sends a backup to every stored S3-compatible
+		// instance. An empty one (no keys, path or endpoint) fails every file
+		// with "No settings were found" and marks the whole backup unfinished,
+		// even though our destination received it. Leave empty instances out
+		// while our destination is in use; configured ones are kept.
+		foreach ( $ret['settings'] as $id => $settings ) {
+			if ( self::INSTANCE !== $id && self::is_empty_instance( $settings ) ) {
+				unset( $ret['settings'][ $id ] );
+			}
+		}
 		$ret['settings'][ self::INSTANCE ] = self::instance_settings( $dest );
 
 		return $ret;
+	}
+
+	/**
+	 * True when a stored S3-compatible instance has nothing to connect with:
+	 * no access key, secret, path or endpoint.
+	 *
+	 * @param mixed $settings Instance settings.
+	 * @return bool
+	 */
+	public static function is_empty_instance( $settings ) {
+		if ( ! is_array( $settings ) ) {
+			return true;
+		}
+		foreach ( array( 'accesskey', 'secretkey', 'path', 'endpoint' ) as $key ) {
+			if ( isset( $settings[ $key ] ) && is_scalar( $settings[ $key ] ) && '' !== trim( (string) $settings[ $key ] ) ) {
+				return false;
+			}
+		}
+
+		return true;
 	}
 
 	/**
@@ -216,7 +246,16 @@ class RW_Connector_Backup_Destination {
 		if ( 'updraft_service' === $option && null !== self::current() && is_array( $value ) && in_array( 's3generic', $value, true ) ) {
 			// Keep s3generic only if the site has a generic destination of its own.
 			$own = get_option( 'updraft_s3generic' );
-			$has = is_array( $own ) && ! empty( $own['settings'] ) && is_array( $own['settings'] ) && array() !== array_diff_key( $own['settings'], array( self::INSTANCE => 1 ) );
+			$has = false;
+			if ( is_array( $own ) && isset( $own['settings'] ) && is_array( $own['settings'] ) ) {
+				foreach ( $own['settings'] as $id => $settings ) {
+					// An empty stored instance is not a destination of the site's own (G3-1).
+					if ( self::INSTANCE !== $id && ! self::is_empty_instance( $settings ) ) {
+						$has = true;
+						break;
+					}
+				}
+			}
 			if ( ! $has ) {
 				$value = array_values( array_diff( $value, array( 's3generic' ) ) );
 			}

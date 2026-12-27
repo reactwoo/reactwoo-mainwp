@@ -26,6 +26,9 @@ class RW_Maint_Observations {
 	const GAP_CAP       = 3600;
 	const CATCH_UP_DAYS = 7;
 
+	/** Recent backup rows live status looks at (G3-3). */
+	const BACKUP_LOOKBACK_ROWS = 20;
+
 	/** Uptime states a sample can have. */
 	const STATES = array( 'up', 'down', 'unknown', 'unmonitored' );
 
@@ -275,7 +278,13 @@ class RW_Maint_Observations {
 		if ( ! RW_Maint_DB::table_exists( $table ) ) {
 			return null;
 		}
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT state, source, observed_at, recorded_at FROM {$table} WHERE portal_site_id = %d AND kind = %s ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		if ( 'backup' === $kind ) {
+			// G3-3: look at recent rows so an "unknown" row does not hide a definite result for the same backup.
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT state, source, observed_at, recorded_at FROM {$table} WHERE portal_site_id = %d AND kind = %s ORDER BY id DESC LIMIT %d", (int) $site_id, (string) $kind, self::BACKUP_LOOKBACK_ROWS ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+			$row  = self::pick_backup_row( is_array( $rows ) ? $rows : array() );
+		} else {
+			$row = $wpdb->get_row( $wpdb->prepare( "SELECT state, source, observed_at, recorded_at FROM {$table} WHERE portal_site_id = %d AND kind = %s ORDER BY id DESC LIMIT 1", (int) $site_id, (string) $kind ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name from RW_Maint_DB::table().
+		}
 		if ( ! is_array( $row ) ) {
 			return null;
 		}
@@ -286,6 +295,42 @@ class RW_Maint_Observations {
 			'observed_at' => ! empty( $row['observed_at'] ) ? (int) strtotime( $row['observed_at'] . ' UTC' ) : 0,
 			'recorded_at' => (int) strtotime( $row['recorded_at'] . ' UTC' ),
 		);
+	}
+
+	/**
+	 * Which backup row live status should show (G3-3).
+	 *
+	 * The hourly read-model refresh records MainWP's view of the latest backup
+	 * as "unknown" when MainWP has no result for it, often after UpdraftPlus
+	 * has already reported the same backup as ok. Newest row wins, except
+	 * that an "unknown" row gives way to the newest ok/failed row whose
+	 * backup time is the same or later. A definite result for an older
+	 * backup never replaces an unknown newer one.
+	 *
+	 * @param array<int,array<string,mixed>> $rows Rows, newest first (state, source, observed_at, recorded_at).
+	 * @return array<string,mixed>|null
+	 */
+	public static function pick_backup_row( array $rows ) {
+		$rows = array_values( array_filter( $rows, 'is_array' ) );
+		if ( array() === $rows ) {
+			return null;
+		}
+		$newest = $rows[0];
+		if ( 'unknown' !== ( isset( $newest['state'] ) ? (string) $newest['state'] : '' ) ) {
+			return $newest;
+		}
+		$at = static function ( $row ) {
+			return ! empty( $row['observed_at'] ) ? (int) strtotime( $row['observed_at'] . ' UTC' ) : 0;
+		};
+		$newest_at = $at( $newest );
+		foreach ( $rows as $row ) {
+			$state = isset( $row['state'] ) ? (string) $row['state'] : '';
+			if ( in_array( $state, array( 'ok', 'failed' ), true ) && $at( $row ) > 0 && $at( $row ) >= $newest_at ) {
+				return $row;
+			}
+		}
+
+		return $newest;
 	}
 
 	/**

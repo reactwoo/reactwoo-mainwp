@@ -40,7 +40,7 @@ $cr_data  = RW_Maint_Report::assemble(
 		'checks_seen' => array( 'uptime_check' ),
 	)
 );
-rw_test( 'P3-08 hub uptime: % of monitored time, coverage, minutes down and unmonitored, the outage', 'measured' === $cr_data['uptime']['state'] && 21 === $cr_data['uptime']['down_minutes'] && 600 === $cr_data['uptime']['unknown_minutes'] && $cr_data['uptime']['uptime_pct'] > 99.9 && $cr_data['uptime']['coverage_pct'] < 100.0 && 1 === count( $cr_data['uptime']['outages'] ) && 21 === $cr_data['uptime']['outages'][0]['minutes'] && 'ReactWoo uptime checks (every 5 minutes)' === $cr_data['uptime']['source'] );
+rw_test( 'P3-08 hub uptime: % of monitored time, coverage, minutes down and unmonitored, the outage', 'measured' === $cr_data['uptime']['state'] && 21 === $cr_data['uptime']['down_minutes'] && 600 === $cr_data['uptime']['unknown_minutes'] && $cr_data['uptime']['uptime_pct'] > 99.9 && $cr_data['uptime']['coverage_pct'] < 100.0 && 1 === count( $cr_data['uptime']['outages'] ) && 21 === $cr_data['uptime']['outages'][0]['minutes'] && 'uptime checks (every 5 minutes)' === $cr_data['uptime']['source'] );
 rw_test( 'P3-08 hub backups: each backup counted once, failures counted, last success', 2 === $cr_data['backups']['successful'] && 1 === $cr_data['backups']['failed'] && gmdate( 'Y-m-d\TH:i:s\Z', $cr_from + 180000 ) === $cr_data['backups']['last_success_at'] && 'updraftplus' === $cr_data['backups']['source'] );
 rw_test( 'P3-08 hub vulnerabilities found and resolved, with CVSS; drill result', 1 === count( $cr_data['vulnerabilities']['found'] ) && 8.1 === $cr_data['vulnerabilities']['found'][0]['cvss'] && 1 === count( $cr_data['vulnerabilities']['resolved'] ) && null === $cr_data['vulnerabilities']['open_now'] && 'pass' === $cr_data['drill']['state'] );
 rw_test( 'P3-08 updates and speed say "not measured", never a number', 'not_measured' === $cr_data['updates']['state'] && 'not_measured' === $cr_data['performance']['state'] && false === $cr_data['history']['partial'] );
@@ -73,7 +73,7 @@ rw_test( 'P3-08 tickets: only those completed in the month count', 'measured' ==
 $cr_report = RW_Portal_Reports::compose( $cr_site, '2026-11', $cr_tz, $cr_data, $cr_t, $cr_now );
 rw_contract_sample( 'report.v1', 'month', $cr_report );
 rw_test( 'P3-08 report.v1: site, month, branding, figures and next steps', 'maint.report/v1' === $cr_report['schema'] && 'November 2026' === $cr_report['period']['label'] && 'client.example.com' === $cr_report['site']['host'] && 'ReactWoo' === $cr_report['brand']['name'] && array( 'We are looking into the failed backups and will confirm when backups run cleanly again.' ) === $cr_report['next_steps'] );
-$cr_empty_r = RW_Portal_Reports::compose( $cr_site, '2026-11', $cr_tz, $cr_none, array( 'state' => 'unknown', 'completed' => null, 'items' => array(), 'source' => 'ReactWoo support tickets', 'measured_at' => gmdate( 'Y-m-d\TH:i:s\Z', $cr_to ) ), $cr_now );
+$cr_empty_r = RW_Portal_Reports::compose( $cr_site, '2026-11', $cr_tz, $cr_none, array( 'state' => 'unknown', 'completed' => null, 'items' => array(), 'source' => 'support tickets', 'measured_at' => gmdate( 'Y-m-d\TH:i:s\Z', $cr_to ) ), $cr_now );
 rw_contract_sample( 'report.v1', 'no-data', $cr_empty_r );
 rw_test( 'P3-08 next steps follow the figures (no backup, no drill, low coverage, open vulnerabilities)', in_array( 'No backup was recorded this month. We will set up and confirm offsite backups.', $cr_empty_r['next_steps'], true ) && in_array( 'Run the first restore test of a recent backup.', $cr_empty_r['next_steps'], true ) && in_array( 'Monitoring covered 0% of the month. We are working to close the gap.', $cr_empty_r['next_steps'], true ) && in_array( 'Update the affected plugins or themes to close 2 known vulnerabilities.', RW_Portal_Reports::next_steps( array_merge( $cr_report, array( 'vulnerabilities' => array_merge( $cr_report['vulnerabilities'], array( 'open_now' => 2 ) ) ) ) ), true ) );
 
@@ -82,7 +82,7 @@ $cr_s = array();
 foreach ( $cr_v['sections'] as $cr_x ) {
 	$cr_s[ $cr_x['label'] ] = $cr_x;
 }
-rw_test( 'P3-08 every measured figure shows its source and when', 0 === strpos( $cr_s['Uptime']['source'], 'Source: ReactWoo uptime checks (every 5 minutes). Measured to 1 Dec 2026.' ) && 0 === strpos( $cr_s['Backups']['source'], 'Source: updraftplus.' ) && false !== strpos( $cr_s['Vulnerabilities']['source'], 'Wordfence Intelligence' ) && 0 === strpos( $cr_s['Support']['source'], 'Source: ReactWoo support tickets.' ) );
+rw_test( 'P3-08 every measured figure shows its source and when', 0 === strpos( $cr_s['Uptime']['source'], 'Source: uptime checks (every 5 minutes). Measured to 1 Dec 2026.' ) && 0 === strpos( $cr_s['Backups']['source'], 'Source: updraftplus.' ) && false !== strpos( $cr_s['Vulnerabilities']['source'], 'Wordfence Intelligence' ) && 0 === strpos( $cr_s['Support']['source'], 'Source: support tickets.' ) );
 rw_test( 'P3-08 uptime reads with its coverage and the outage in local time', false !== strpos( $cr_s['Uptime']['value'], '%' ) && false !== strpos( $cr_s['Uptime']['detail'], 'Down for 21 minutes; 600 minutes not monitored.' ) && 'Down from 2 Nov 2026, 00:00 for about 21 minutes' === $cr_s['Uptime']['items'][0] && '1 Nov 2026 to 30 Nov 2026 (Africa/Johannesburg)' === $cr_v['period'] );
 $cr_ev = RW_Portal_Reports::view( $cr_empty_r );
 $cr_e  = array();
@@ -134,7 +134,30 @@ ob_start();
 include __DIR__ . '/../reactwoo-support-portal/templates/report-print.php';
 $cr_print = (string) ob_get_clean();
 unset( $rw_report );
-rw_test( 'P3-08 the report page shows figures with sources, escaped, with a print link and no MainWP', false !== strpos( $cr_page, 'id="rw-maint-report"' ) && false !== strpos( $cr_page, 'Contact Form 7 &lt;= 5.3.1' ) && false !== strpos( $cr_page, 'Source: ReactWoo uptime checks' ) && false !== strpos( $cr_page, 'rw_report_print=1' ) && false === stripos( $cr_page, 'mainwp' ) );
+
+// Decision 5: agency reports carry no ReactWoo attribution, keep the
+// Wordfence data attribution, and name a subdirectory site by its path.
+$cr_sub        = (object) array( 'id' => 4, 'user_id' => 61, 'subscription_id' => 9101, 'status' => 'connected', 'site_url' => 'https://client.example.com/shop/', 'report_email' => 'owner@client.example.com' );
+$cr_old_hub    = $cr_data;
+$cr_old_hub['uptime']['source'] = 'ReactWoo uptime checks (every 5 minutes), hub monitoring'; // A hub still on the previous bridge.
+update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '1' );
+update_user_meta( 61, RW_Agency_Branding::PROFILE_META, array( 'name' => 'Acme Web', 'support_name' => 'Acme Support' ) );
+$cr_agency     = RW_Portal_Reports::compose( $cr_sub, '2026-11', $cr_tz, $cr_old_hub, RW_Portal_Reports::tickets( 4, $cr_from, $cr_to ), $cr_now );
+rw_contract_sample( 'report.v1', 'agency-subdirectory', $cr_agency );
+$rw_report     = RW_Portal_Reports::view( $cr_agency );
+ob_start();
+include __DIR__ . '/../reactwoo-support-portal/templates/partials/monthly-report.php';
+$cr_apage = (string) ob_get_clean();
+ob_start();
+include __DIR__ . '/../reactwoo-support-portal/templates/report-print.php';
+$cr_aprint = (string) ob_get_clean();
+unset( $rw_report );
+rw_test( 'D5 an agency report names no ReactWoo source, even from a hub on the previous bridge', 'Acme Web' === $cr_agency['brand']['name'] && false === stripos( $cr_apage, 'reactwoo' ) && false === stripos( $cr_aprint, 'reactwoo' ) && false !== strpos( $cr_apage, 'Source: uptime checks (every 5 minutes), hub monitoring.' ) && false !== strpos( $cr_apage, 'Source: support tickets' ) );
+rw_test( 'D5 the Wordfence data attribution is kept', false !== strpos( $cr_apage, 'Vulnerability data: Wordfence Intelligence.' ) );
+rw_test( 'D5 a subdirectory site is named by host and path', '/shop' === $cr_agency['site']['path'] && false !== strpos( $cr_aprint, '<title>November 2026 report for client.example.com/shop</title>' ) && '' === RW_Portal_Reports::site_path( 'https://client.example.com' ) && '' === RW_Portal_Reports::site_path( 'https://client.example.com/' ) && '/a/b' === RW_Portal_Reports::site_path( 'https://x.test/a/b/' ) );
+rw_test( 'D5 the hub bridge sends a neutral uptime source', false === strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-report.php' ), "'ReactWoo uptime checks" ) );
+update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '' );
+rw_test( 'P3-08 the report page shows figures with sources, escaped, with a print link and no MainWP', false !== strpos( $cr_page, 'id="rw-maint-report"' ) && false !== strpos( $cr_page, 'Contact Form 7 &lt;= 5.3.1' ) && false !== strpos( $cr_page, 'Source: uptime checks' ) && false !== strpos( $cr_page, 'rw_report_print=1' ) && false === stripos( $cr_page, 'mainwp' ) );
 rw_test( 'P3-08 the print page is a whole page that prints cleanly', 0 === strpos( $cr_print, '<!DOCTYPE html>' ) && false !== strpos( $cr_print, '@media print' ) && false !== strpos( $cr_print, '<title>November 2026 report for client.example.com</title>' ) && false !== strpos( $cr_print, 'Next steps' ) && false === stripos( $cr_print, 'mainwp' ) );
 $cr_dash = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/templates/account-dashboard.php' );
 rw_test( 'P3-08 the dashboard lists monthly reports and shows the one asked for', false !== strpos( $cr_dash, 'Monthly reports' ) && false !== strpos( $cr_dash, "include RW_PORTAL_DIR . 'templates/partials/monthly-report.php';" ) );

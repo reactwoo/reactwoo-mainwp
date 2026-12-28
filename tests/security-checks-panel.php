@@ -138,6 +138,12 @@ $sc_m  = RW_Security_Checks_Panel::view_model( $sc_site, time() );
 $sc_html = $sc_render();
 rw_test( 'SC "Run check now" queues a check and the button waits for it', 'success' === $sc_n['type'] && true === $sc_m['pending'] && false === $sc_m['can_run'] && false !== strpos( $sc_m['run_reason'], 'in progress' ) );
 rw_test( 'SC a disabled button carries its reason for screen readers', 1 === preg_match( '/<button[^>]*disabled aria-describedby="rw-security-run-why-21">Run check now/', $sc_html ) && false !== strpos( $sc_html, 'id="rw-security-run-why-21"' ) );
+// QA M1 as the customer sees it: a check whose worker died does not lock the panel for ever.
+$sc_db->pdo->exec( "UPDATE rw_security_runs SET status = 'running', attempt = 3, lease_token = 'dead', lease_until = '" . gmdate( 'Y-m-d H:i:s', time() - 1 ) . "' WHERE run_trigger = 'customer'" );
+$sc_stuck = RW_Security_Checks_Panel::view_model( $sc_site, time() );
+RW_Security_Assessments::recover_expired( time() );
+$sc_m = RW_Security_Checks_Panel::view_model( $sc_site, time() );
+rw_test( 'SC M1 a check left running by a dead worker stops showing "in progress" once its lease is recovered', true === $sc_stuck['pending'] && false === $sc_m['pending'] && false === strpos( $sc_m['run_reason'], 'in progress' ) && 'failed' === $sc_db->get_var( "SELECT status FROM rw_security_runs WHERE run_trigger = 'customer'" ) );
 $sc_db->pdo->exec( "UPDATE rw_security_runs SET status = 'succeeded' WHERE run_trigger = 'customer'" );
 $sc_m = RW_Security_Checks_Panel::view_model( $sc_site, time() );
 rw_test( 'SC after a customer run, the hourly limit is explained', false === $sc_m['can_run'] && false !== strpos( $sc_m['run_reason'], 'run recently' ) );

@@ -81,6 +81,19 @@ So production took 8 portal releases (0.5.38–0.5.45) and 12 bridge releases (0
 
 **Follow-ups found in production (fixed after the release, not part of it):** Maintenance product detection looked only at the 20 newest products, so `rw_maintenance_portal_v2` had to be set to `yes` on reactwoo.com; bridge outbox events for a site the portal no longer has (`404 rw_site_missing`) retried for days. Both are fixed in the follow-up PR to `main` (5bn).
 
+## Rolling a connector update out through MainWP
+
+Learned in the Support Connector 0.10.2 rollout (react-cloud status 5bu, 28 Dec 2026).
+
+- **"Success" from MainWP CLI does not mean the site updated.** `wp mainwp plugin <id> --upgrade=reactwoo-support-connector` prints `Success: Updates completed` even when the child site reports a failed update (for example `Download failed.`). It only reports exceptions on the hub side.
+- **For every site, after the upgrade:**
+  1. run `wp mainwp sync <id>` and read the connector's version from the synced plugin list (it must be the new version and active);
+  2. check the MainWP update log entry for that site and plugin: its state must not be `failed`;
+  3. check the homepage answers HTTP 200 (directly or after one redirect) with no critical-error text.
+- **A failed update can drop the offer.** After a failure MainWP may stop listing the update for that site even though the site is still on the old version, and a re-sync may not bring it back, so a MainWP retry is not always possible. Record such sites; do not report them as updated.
+- **Known cause of "Download failed.": an expired package link** (react-cloud status 5bv). The update API signed package links for 10 minutes, but WordPress reuses the cached link for up to 1 hour from MainWP (12 hours by default). An upgrade more than 10 minutes after the site's last update check then gets R2 `403 ExpiredRequest`. Fix: `reactwoo-api` PR #56 (13-hour links). Until that is deployed, run `wp mainwp sync <id>` immediately before each site's upgrade and upgrade straight away; if a site still fails, check its stored `update_plugins` package link before anything else.
+- **Diagnose other child-side failures separately.** If the catalog check returns the new version and the package downloads from the hub with HTTP 200 and the expected SHA-256, the failure is on the child site (outbound download, filesystem permissions). Checking a child site needs Paul's approval.
+
 ## Version note for the draft stack
 
 The draft security-scan stack (#89 → #90 → #92 → #93) currently uses portal 0.5.45–0.5.48. Once this candidate takes 0.5.45, that stack will be renumbered (0.5.46 onwards) when it is next rebased onto `main`. Its database versions (1.10, 1.11, 1.12) are unaffected.

@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.48
+Stable tag: 0.5.49
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4

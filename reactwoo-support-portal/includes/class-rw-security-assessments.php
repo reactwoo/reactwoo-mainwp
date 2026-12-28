@@ -41,9 +41,23 @@ final class RW_Security_Assessments {
 	public static function register() {
 		add_filter( 'cron_schedules', array( __CLASS__, 'schedules' ) ); // phpcs:ignore WordPress.WP.CronInterval.ChangeDetected -- 15 minutes is intended.
 		add_action( self::HOOK, array( __CLASS__, 'run_tick' ) );
-		if ( self::enabled() && ! wp_next_scheduled( self::HOOK ) ) {
-			wp_schedule_event( time() + 300, self::SCHEDULE, self::HOOK );
+		if ( self::enabled() ) {
+			if ( ! wp_next_scheduled( self::HOOK ) ) {
+				wp_schedule_event( time() + 300, self::SCHEDULE, self::HOOK );
+			}
+		} elseif ( wp_next_scheduled( self::HOOK ) ) {
+			// Feature turned off (QA L3): stop waking up every 15 minutes.
+			self::unschedule();
 		}
+	}
+
+	/**
+	 * Remove the tick (feature off, or the plugin deactivated).
+	 *
+	 * @return void
+	 */
+	public static function unschedule() {
+		wp_clear_scheduled_hook( self::HOOK );
 	}
 
 	/**
@@ -88,6 +102,7 @@ final class RW_Security_Assessments {
 		}
 		$now           = $now > 0 ? (int) $now : time();
 		$out['queued'] = self::queue_due( $now );
+		self::recover_expired( $now );
 		foreach ( self::claim( self::RUN_MAX, $now ) as $run ) {
 			self::execute( $run, $now );
 			++$out['ran'];
@@ -137,6 +152,10 @@ final class RW_Security_Assessments {
 		}
 		if ( ! RW_Security_Assessment_Policy::can( 'configure', $actor, (array) $site ) ) {
 			return new WP_Error( 'rw_security_forbidden', 'You cannot change security checks for this website.', array( 'status' => 403 ) );
+		}
+		if ( $enabled && ! isset( RW_Security_Assessment_Policy::CADENCES[ (string) $cadence ] ) ) {
+			// QA L2: never save "on" with a cadence nobody chose.
+			return new WP_Error( 'rw_security_cadence', 'Choose how often to run security checks.', array( 'status' => 400 ) );
 		}
 		$ent       = self::entitlement( $site );
 		$plan      = is_array( $ent ) && isset( $ent['maintenance_plan'] ) ? (string) $ent['maintenance_plan'] : 'none';
@@ -259,6 +278,8 @@ final class RW_Security_Assessments {
 	 * @return array<int,array<string,mixed>>
 	 */
 	public static function claim( $limit, $now ) {
+		// The attempt is counted here, in the same UPDATE that takes the lease,
+		// so a worker that dies after claiming still used up an attempt (QA M1).
 		global $wpdb;
 		$t    = RW_DB::table( 'security_runs' );
 		$at   = self::at( $now );
@@ -266,7 +287,7 @@ final class RW_Security_Assessments {
 		$out  = array();
 		foreach ( (array) $rows as $r ) {
 			$token = bin2hex( random_bytes( 16 ) );
-			$won   = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'running', lease_token = %s, lease_until = %s, updated_at = %s WHERE id = %d AND status = 'queued' AND ( lease_until IS NULL OR lease_until < %s )", $token, self::at( $now + self::LEASE_FOR ), $at, (int) $r['id'], $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$won   = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'running', attempt = attempt + 1, lease_token = %s, lease_until = %s, updated_at = %s WHERE id = %d AND status = 'queued' AND ( lease_until IS NULL OR lease_until < %s )", $token, self::at( $now + self::LEASE_FOR ), $at, (int) $r['id'], $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			if ( 1 === (int) $won ) {
 				$run = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", (int) $r['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 				if ( is_array( $run ) ) {
@@ -276,6 +297,47 @@ final class RW_Security_Assessments {
 		}
 
 		return $out;
+	}
+
+	/**
+	 * Take back runs whose worker died (QA M1). A run left 'running' after
+	 * its lease expired is retried with the usual back-off if it has
+	 * attempts left, or failed as lease_expired, which also updates the
+	 * site's schedule. Its attempt was counted when it was claimed. The
+	 * run is re-leased first, so two ticks cannot recover it twice, and a
+	 * late answer from the dead worker cannot write to it (its lease token
+	 * no longer matches).
+	 *
+	 * @param int $now Time.
+	 * @return int Runs recovered.
+	 */
+	public static function recover_expired( $now ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'security_runs' );
+		$at   = self::at( $now );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id FROM {$t} WHERE status = 'running' AND lease_until IS NOT NULL AND lease_until < %s ORDER BY id ASC LIMIT %d", $at, self::RUN_MAX * 4 ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$done = 0;
+		foreach ( (array) $rows as $r ) {
+			$token = bin2hex( random_bytes( 16 ) );
+			$won   = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET lease_token = %s, lease_until = %s, updated_at = %s WHERE id = %d AND status = 'running' AND lease_until IS NOT NULL AND lease_until < %s", $token, self::at( $now + self::LEASE_FOR ), $at, (int) $r['id'], $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( 1 !== (int) $won ) {
+				continue;
+			}
+			$run = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$t} WHERE id = %d", (int) $r['id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( ! is_array( $run ) ) {
+				continue;
+			}
+			$run['attempt'] = max( 1, (int) $run['attempt'] );
+			if ( $run['attempt'] < self::MAX_ATTEMPTS ) {
+				self::retry( $run, 'lease_expired', $now );
+			} else {
+				self::finish( $run, 'failed', 'lease_expired', $now );
+			}
+			RW_Audit::log( 'security_check_lease_expired', array( 'managed_site_id' => (int) $run['managed_site_id'], 'message' => 'attempt=' . (int) $run['attempt'] ) );
+			++$done;
+		}
+
+		return $done;
 	}
 
 	/**
@@ -307,13 +369,11 @@ final class RW_Security_Assessments {
 			array(
 				'request_id' => $request_id,
 				'started_at' => self::at( $requested ),
-				'attempt'    => (int) $run['attempt'] + 1,
 			)
 		);
-		$run['attempt'] = (int) $run['attempt'] + 1;
-		$send           = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
-		$result         = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
-		$received       = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
+		$send     = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
+		$result   = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
+		$received = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
 		// Persist the actual collection times. Runs that reach the site finish
 		// at the time the answer arrived (finished_at, and the received time
 		// handed on for submission), never the earlier tick time, so they never

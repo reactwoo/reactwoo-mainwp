@@ -47,6 +47,19 @@ final class RW_Portal {
 		RW_Portal_Account::activate();
 	}
 
+	/**
+	 * Plugin deactivated: remove scheduled work (security checks tick, QA L3).
+	 *
+	 * @return void
+	 */
+	public static function deactivate() {
+		if ( class_exists( 'RW_Security_Assessments' ) ) {
+			RW_Security_Assessments::unschedule();
+		} else {
+			wp_clear_scheduled_hook( 'rw_security_assessments_tick' );
+		}
+	}
+
 	private static function load_dependencies() {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-db.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-connection-state.php';

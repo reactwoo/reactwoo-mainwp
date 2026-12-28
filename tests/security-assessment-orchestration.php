@@ -335,6 +335,73 @@ rw_test( 'SA a claimed run cannot be claimed again while leased', count( $sa_fir
 $sa_db->pdo->exec( "UPDATE rw_security_runs SET lease_until = '2000-01-01 00:00:00'" );
 rw_test( 'SA an expired lease frees nothing that is not queued (a running run is not re-run)', array() === RW_Security_Assessments::claim( 5, $sa_now + 120 ) );
 
+// QA M1: a run whose worker died is taken back, not left 'running' forever.
+$sa_reset();
+RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+RW_Security_Assessments::queue_due( $sa_now );
+$sa_dead = RW_Security_Assessments::claim( 5, $sa_now ); // The worker dies here, before execute().
+rw_test( 'SA M1 claiming a run counts the attempt in the same update as the lease', 1 === count( $sa_dead ) && 'running' === $sa_dead[0]['status'] && 1 === (int) $sa_dead[0]['attempt'] );
+$sa_t = RW_Security_Assessments::tick( $sa_now + 60 );
+rw_test( 'SA M1 a run inside its lease is left alone', 'running' === $sa_run_status()[0]['status'] && 0 === $sa_t['ran'] && array() === $sa_calls );
+$sa_t = RW_Security_Assessments::tick( $sa_now + RW_Security_Assessments::LEASE_FOR + 1 );
+$sa_r = $sa_run_status();
+rw_test(
+	'SA M1 after the lease expires the run is queued again with the usual back-off, the lost attempt counted and audited',
+	'queued' === $sa_r[0]['status'] && 1 === (int) $sa_r[0]['attempt'] && 'lease_expired' === $sa_r[0]['error_code'] && 0 === $sa_t['ran'] && array() === $sa_calls
+		&& gmdate( 'Y-m-d H:i:s', $sa_now + RW_Security_Assessments::LEASE_FOR + 1 + 300 ) === $sa_q( 'SELECT next_attempt_at FROM rw_security_runs' )
+		&& null === $sa_q( 'SELECT lease_token FROM rw_security_runs' )
+		&& 'security_check_lease_expired' === RW_Audit::$events[ count( RW_Audit::$events ) - 1 ]['event']
+);
+$sa_old = $sa_dead[0];
+$sa_upd = new ReflectionMethod( 'RW_Security_Assessments', 'update_run' );
+$sa_upd->setAccessible( true );
+$sa_upd->invoke( null, $sa_old, array( 'status' => 'succeeded', 'error_code' => 'late' ) );
+rw_test( 'SA M1 a late write from the dead worker is ignored (its lease token no longer matches)', 'queued' === $sa_run_status()[0]['status'] && 'lease_expired' === $sa_run_status()[0]['error_code'] );
+$sa_clock = $sa_now + RW_Security_Assessments::LEASE_FOR + 302;
+$sa_t     = RW_Security_Assessments::tick( $sa_now + RW_Security_Assessments::LEASE_FOR + 302 );
+$sa_r     = $sa_run_status();
+rw_test( 'SA M1 the recovered run then runs normally as attempt 2', 1 === $sa_t['ran'] && 1 === count( $sa_calls ) && 'succeeded' === $sa_r[0]['status'] && 2 === (int) $sa_r[0]['attempt'] );
+
+$sa_reset();
+RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+RW_Security_Assessments::queue_due( $sa_now );
+$sa_db->pdo->exec( "UPDATE rw_security_runs SET attempt = 2 WHERE status = 'queued'" );
+RW_Security_Assessments::claim( 5, $sa_now );
+RW_Security_Assessments::tick( $sa_now + RW_Security_Assessments::LEASE_FOR + 1 );
+$sa_r = $sa_run_status();
+$sa_s = RW_Security_Assessments::settings( 13 );
+rw_test( 'SA M1 a dead worker on the last attempt fails the run as lease_expired and counts a failed scheduled run', 'failed' === $sa_r[0]['status'] && 3 === (int) $sa_r[0]['attempt'] && 'lease_expired' === $sa_r[0]['error_code'] && 1 === (int) $sa_s['consecutive_failures'] && array() === $sa_calls );
+$sa_c1 = RW_Security_Assessments::request_run( 13, $sa_op, $sa_now + 400 );
+rw_test( 'SA M1 once recovered, a new check can be started again', is_int( $sa_c1 ) );
+
+$sa_reset();
+RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
+RW_Security_Assessments::queue_due( $sa_now );
+$sa_db->pdo->exec( "UPDATE rw_security_runs SET status = 'running', attempt = 0, lease_token = 'x', lease_until = '" . gmdate( 'Y-m-d H:i:s', $sa_now - 1 ) . "'" );
+RW_Security_Assessments::recover_expired( $sa_now );
+rw_test( 'SA M1 a run left by an older portal with no attempt counted is still counted once', 'queued' === $sa_run_status()[0]['status'] && 'lease_expired' === $sa_run_status()[0]['error_code'] );
+
+// QA L2: an unknown cadence is refused, not saved as "on" with cadence off.
+$sa_reset();
+$sa_l2 = RW_Security_Assessments::configure( 13, true, 'hourly', $sa_owner, $sa_now );
+rw_test( 'SA L2 a crafted unknown cadence is refused with 400 and nothing is saved', is_wp_error( $sa_l2 ) && 'rw_security_cadence' === $sa_l2->get_error_code() && 400 === $sa_l2->get_error_data()['status'] && 0 === (int) RW_Security_Assessments::settings( 13 )['enabled'] && 0 === (int) $sa_q( 'SELECT COUNT(*) FROM rw_security_sites' ) );
+$sa_l2b = RW_Security_Assessments::configure( 13, false, 'hourly', $sa_owner, $sa_now );
+rw_test( 'SA L2 turning checks off still works whatever cadence is sent', is_array( $sa_l2b ) && 0 === (int) $sa_l2b['enabled'] && 'off' === $sa_l2b['cadence'] );
+
+// QA L3: the tick is removed when the feature is off or the plugin is deactivated.
+$sa_saved_sched = isset( $GLOBALS['rw_scheduled'] ) ? $GLOBALS['rw_scheduled'] : array();
+$GLOBALS['rw_scheduled'] = array( RW_Security_Assessments::HOOK => $sa_now );
+update_option( RW_Security_Assessments::FLAG, '0' );
+RW_Security_Assessments::register();
+$sa_l3_off = false === wp_next_scheduled( RW_Security_Assessments::HOOK );
+update_option( RW_Security_Assessments::FLAG, '1' );
+RW_Security_Assessments::register();
+$sa_l3_on = false !== wp_next_scheduled( RW_Security_Assessments::HOOK );
+RW_Security_Assessments::unschedule(); // What RW_Portal::deactivate() calls.
+$sa_l3_deact = false === wp_next_scheduled( RW_Security_Assessments::HOOK );
+$GLOBALS['rw_scheduled'] = $sa_saved_sched;
+rw_test( 'SA L3 the 15-minute tick is cleared when the feature is off, scheduled when on, and cleared on deactivation', $sa_l3_off && $sa_l3_on && $sa_l3_deact && false !== strpos( $portal_main, "register_deactivation_hook( __FILE__, array( 'RW_Portal', 'deactivate' ) );" ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal.php' ), 'RW_Security_Assessments::unschedule();' ) );
+
 // Repeated scheduled failures pause the site.
 $sa_reset();
 RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );

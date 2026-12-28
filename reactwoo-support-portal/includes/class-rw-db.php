@@ -244,7 +244,7 @@ class RW_DB {
 		dbDelta( $sec_runs_sql );
 		dbDelta( $sec_outbox_sql );
 
-		// Minutes held for an approved quote until the work is done (1.11).
+		// Minutes held for an approved quote until the work is done (1.12).
 		// Settlement writes ordinary usage rows tagged with reservation_id.
 		$reservations_table = self::table( 'support_reservations' );
 		$reservations_sql   = "CREATE TABLE {$reservations_table} (

@@ -116,10 +116,37 @@ RW_Support_Reservations::reserve( $sr_scope, 'q-hhhhhhhh-v1', 80, $sr_exp, 61, $
 $sr_rel = RW_Support_Reservations::release( 'q-hhhhhhhh-v1', 'declined', 61, $sr_now );
 rw_test( 'SR releasing frees the minutes, is audited and is idempotent', true === $sr_rel['ok'] && 0 === RW_Support_Reservations::reserved_on( 61, 'plan.example.com', $sr_now ) && in_array( 'support_minutes_released', array_column( RW_Audit::$events, 'event' ), true ) && 'already_released' === RW_Support_Reservations::release( 'q-hhhhhhhh-v1', 'declined', 61, $sr_now )['state'] );
 rw_test( 'SR only known release reasons are accepted', 'invalid' === RW_Support_Reservations::release( 'q-hhhhhhhh-v1', 'whatever', 61, $sr_now )['state'] );
+
 RW_Support_Reservations::reserve( $sr_scope, 'q-iiiiiiii-v1', 10, '2027-01-16 10:00:00', 61, $sr_now );
 rw_test( 'SR an expired hold is marked expired and cannot be settled', 1 === RW_Support_Reservations::expire( '2027-01-17 00:00:00' ) && 'closed_expired' === RW_Support_Reservations::settle( 'q-iiiiiiii-v1', 5, $sr_period, $sr_plan, 7, '2027-01-17 00:00:00' )['state'] );
 RW_Support_Reservations::reserve( $sr_scope, 'q-jjjjjjjj-v1', 10, '2027-01-16 10:00:00', 61, $sr_now );
 rw_test( 'SR a lapsed but unmarked hold is refused at settlement too', 'expired' === RW_Support_Reservations::settle( 'q-jjjjjjjj-v1', 5, $sr_period, $sr_plan, 7, '2027-01-17 00:00:00' )['state'] && 0 === (int) $sr_q( 'SELECT COUNT(*) FROM rw_support_ledger WHERE credit_type = \'usage\'' ) );
+
+// QA R1: release() and settle() cannot interleave.
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-kkkkkkkk-v1', 30, $sr_exp, 61, $sr_now );
+$sr_locked = true; // A settlement for this customer holds the lock.
+$sr_r1 = RW_Support_Reservations::release( 'q-kkkkkkkk-v1', 'cancelled', 61, $sr_now );
+$sr_locked = false;
+rw_test( 'SR R1 a release while a settlement holds the customer lock is refused as busy and changes nothing', 'busy' === $sr_r1['state'] && false === $sr_r1['ok'] && 'reserved' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-kkkkkkkk-v1'" ) );
+$sr_r1b = RW_Support_Reservations::release( 'q-kkkkkkkk-v1', 'cancelled', 61, $sr_now );
+rw_test( 'SR R1 release takes and frees the lock (released, lock free afterwards)', 'released' === $sr_r1b['state'] && false === $sr_locked );
+
+// The reservation changes while usage is being written (simulated with a trigger on the ledger insert).
+$sr_reset();
+$sr_k = RW_Support_Reservations::reserve( $sr_scope, 'q-llllllll-v1', 30, $sr_exp, 61, $sr_now );
+$sr_db->pdo->exec( "CREATE TRIGGER sr_r1 AFTER INSERT ON rw_support_ledger WHEN NEW.reservation_id IS NOT NULL BEGIN UPDATE rw_support_reservations SET status = 'released' WHERE id = NEW.reservation_id; END" );
+RW_Audit::$events = array();
+$sr_s = RW_Support_Reservations::settle( 'q-llllllll-v1', 20, $sr_period, $sr_plan, 7, $sr_now );
+$sr_db->pdo->exec( 'DROP TRIGGER sr_r1' );
+rw_test( 'SR R1 settle() checks close(): a reservation changed under it is reported as a conflict and audited, never as settled', false === $sr_s['ok'] && 'conflict' === $sr_s['state'] && 20 === $sr_s['settled'] && in_array( 'support_minutes_settle_conflict', array_column( RW_Audit::$events, 'event' ), true ) && ! in_array( 'support_minutes_settled', array_column( RW_Audit::$events, 'event' ), true ) && false === $sr_locked );
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-mmmmmmmm-v1', 30, $sr_exp, 61, $sr_now );
+$sr_db->pdo->exec( "CREATE TRIGGER sr_r1e AFTER INSERT ON rw_support_ledger WHEN NEW.reservation_id IS NOT NULL BEGIN UPDATE rw_support_reservations SET status = 'expired' WHERE id = NEW.reservation_id; END" );
+$sr_s = RW_Support_Reservations::settle( 'q-mmmmmmmm-v1', 20, $sr_period, $sr_plan, 7, $sr_now );
+$sr_db->pdo->exec( 'DROP TRIGGER sr_r1e' );
+rw_test( 'SR R1 an expiry marker set just as usage was written gives way: the usage is settled', 'settled' === $sr_s['state'] && 'settled' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-mmmmmmmm-v1'" ) );
+rw_test( 'SR R4 the DB comment names 1.12 for reservations', false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'until the work is done (1.12).' ) );
 
 // Wiring.
 $sr_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-support-reservations.php' );

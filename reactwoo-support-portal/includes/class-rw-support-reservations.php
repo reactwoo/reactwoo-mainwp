@@ -217,7 +217,16 @@ final class RW_Support_Reservations {
 				$spent       = $written;
 				$unallocated = max( 0, $actual - $written );
 			}
-			self::close( $id, 'settled', (int) $actor, (string) $now, array( 'settled_minutes' => $spent, 'unallocated_minutes' => $unallocated ) );
+			$closing = array( 'settled_minutes' => $spent, 'unallocated_minutes' => $unallocated );
+			// The usage is written, so settle it. expire() can only have marked
+			// it in the moment before the rows were written; that marker gives
+			// way to the settlement. Any other change is a conflict (QA R1).
+			if ( ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing ) && ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing, 'expired' ) ) {
+				$now_res = self::get( $quote_uid );
+				self::audit( 'support_minutes_settle_conflict', array( 'reservation_id' => $id, 'managed_site_id' => (int) $res['managed_site_id'], 'minutes' => $spent, 'status' => null === $now_res ? 'missing' : (string) $now_res['status'] ) );
+
+				return array( 'ok' => false, 'state' => 'conflict', 'settled' => $spent, 'unallocated' => $unallocated );
+			}
 			self::audit( 'support_minutes_settled', array( 'reservation_id' => $id, 'managed_site_id' => (int) $res['managed_site_id'], 'minutes' => $spent, 'unallocated' => $unallocated ) );
 
 			return array( 'ok' => true, 'state' => $unallocated > 0 ? 'settled_short' : 'settled', 'settled' => $spent, 'unallocated' => $unallocated );
@@ -246,19 +255,36 @@ final class RW_Support_Reservations {
 		if ( 'released' === $res['status'] ) {
 			return array( 'ok' => true, 'state' => 'already_released' );
 		}
-		if ( 'reserved' !== $res['status'] ) {
-			return array( 'ok' => false, 'state' => 'closed_' . $res['status'] );
+		$user = (int) $res['user_id'];
+		// Same per-customer lock as settle(), so a release cannot land in the
+		// middle of a settlement that is writing usage (QA R1).
+		if ( ! self::lock( $user ) ) {
+			return array( 'ok' => false, 'state' => 'busy' );
 		}
-		if ( null !== self::spent_for( (int) $res['id'] ) ) {
-			// Usage was written by an interrupted settlement: finish that instead.
-			return array( 'ok' => false, 'state' => 'settlement_pending' );
-		}
-		if ( ! self::close( (int) $res['id'], 'released', (int) $actor, (string) $now, array( 'release_reason' => $reason ) ) ) {
-			return array( 'ok' => false, 'state' => 'changed' );
-		}
-		self::audit( 'support_minutes_released', array( 'reservation_id' => (int) $res['id'], 'managed_site_id' => (int) $res['managed_site_id'], 'reason' => $reason ) );
+		try {
+			$res = self::get( $quote_uid );
+			if ( null === $res ) {
+				return array( 'ok' => false, 'state' => 'not_found' );
+			}
+			if ( 'released' === $res['status'] ) {
+				return array( 'ok' => true, 'state' => 'already_released' );
+			}
+			if ( 'reserved' !== $res['status'] ) {
+				return array( 'ok' => false, 'state' => 'closed_' . $res['status'] );
+			}
+			if ( null !== self::spent_for( (int) $res['id'] ) ) {
+				// Usage was written by an interrupted settlement: finish that instead.
+				return array( 'ok' => false, 'state' => 'settlement_pending' );
+			}
+			if ( ! self::close( (int) $res['id'], 'released', (int) $actor, (string) $now, array( 'release_reason' => $reason ) ) ) {
+				return array( 'ok' => false, 'state' => 'changed' );
+			}
+			self::audit( 'support_minutes_released', array( 'reservation_id' => (int) $res['id'], 'managed_site_id' => (int) $res['managed_site_id'], 'reason' => $reason ) );
 
-		return array( 'ok' => true, 'state' => 'released' );
+			return array( 'ok' => true, 'state' => 'released' );
+		} finally {
+			self::unlock( $user );
+		}
 	}
 
 	/**
@@ -321,20 +347,21 @@ final class RW_Support_Reservations {
 	}
 
 	/**
-	 * Conditional close: only a reservation still 'reserved' changes.
+	 * Conditional close: only a reservation still in $from changes.
 	 *
 	 * @param int                 $id     Reservation.
 	 * @param string              $status settled, released.
 	 * @param int                 $actor  User.
 	 * @param string              $now    Datetime.
 	 * @param array<string,mixed> $extra  Columns.
+	 * @param string              $from   Required current status.
 	 * @return bool
 	 */
-	private static function close( $id, $status, $actor, $now, array $extra ) {
+	private static function close( $id, $status, $actor, $now, array $extra, $from = 'reserved' ) {
 		global $wpdb;
 		$fields = array_merge( array( 'status' => $status, 'closed_at' => $now, 'closed_by' => $actor ), $extra );
 
-		return 1 === (int) $wpdb->update( RW_DB::table( 'support_reservations' ), $fields, array( 'id' => (int) $id, 'status' => 'reserved' ) );
+		return 1 === (int) $wpdb->update( RW_DB::table( 'support_reservations' ), $fields, array( 'id' => (int) $id, 'status' => (string) $from ) );
 	}
 
 	/**

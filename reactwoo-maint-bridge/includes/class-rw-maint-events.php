@@ -855,9 +855,13 @@ class RW_Maint_Events {
 			$state     = 'outage';
 			$reasons[] = sprintf( 'The portal has not acknowledged an event since %s UTC (%s).', gmdate( 'Y-m-d H:i', (int) $m['outage_since'] ), (string) $m['last_failure'] );
 		}
-		if ( $s['dead'] > 0 || $s['held'] > 0 ) {
+		// Dead events for a site the portal no longer has need no one: they are
+		// still listed and counted, but do not raise attention (5bp).
+		$missing = isset( $s['dead_reasons']['site_missing'] ) ? (int) $s['dead_reasons']['site_missing'] : 0;
+		$needy   = max( 0, (int) $s['dead'] - $missing );
+		if ( $needy > 0 || $s['held'] > 0 ) {
 			$state     = 'outage' === $state ? 'outage' : 'attention';
-			$reasons[] = sprintf( '%d dead and %d held event(s) need a person: wp rw-maint events status.', $s['dead'], $s['held'] );
+			$reasons[] = sprintf( '%d dead and %d held event(s) need a person: wp rw-maint events status.', $needy, $s['held'] );
 		}
 		if ( 'ok' === $state && $oldest > 0 && $now - $oldest >= self::DEGRADED_AT ) {
 			$state     = 'degraded';

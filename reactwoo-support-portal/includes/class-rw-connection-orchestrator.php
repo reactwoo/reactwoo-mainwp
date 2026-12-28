@@ -43,9 +43,18 @@ class RW_Connection_Orchestrator {
 		} else {
 			$split = RW_Sites::slot_split_for_subscription( $subscription_id );
 			$site  = null;
+			// G3-2: the same address as a site that already holds a slot (live,
+			// or a setup in progress) is a reconnect of that site, not a new
+			// one, so it needs no free slot even if the plan is over its limit.
+			foreach ( $split['holding'] as $row ) {
+				if ( (int) $row->user_id === (int) $user_id && RW_Site_Url::same_site( $row->site_url, $canonical ) ) {
+					$site = $row;
+					break;
+				}
+			}
 			// The same address as an earlier attempt that never connected: set
 			// that row up again instead of adding a second one.
-			foreach ( $split['abandoned'] as $row ) {
+			foreach ( $site ? array() : $split['abandoned'] as $row ) {
 				if ( (int) $row->user_id === (int) $user_id && RW_Site_Url::same_site( $row->site_url, $canonical ) ) {
 					$site = $row;
 					break;
@@ -72,7 +81,11 @@ class RW_Connection_Orchestrator {
 				}
 				$site = RW_Sites::get_site( $site_id );
 			}
-			self::apply_site_details( $site, $details );
+			// A live site keeps its saved details on reconnect, as with an
+			// existing site id; only new or never-connected rows take them.
+			if ( ! self::was_live( $site ) ) {
+				self::apply_site_details( $site, $details );
+			}
 			$site = RW_Sites::get_site( (int) $site->id );
 
 			// Earlier attempts that never connected no longer show on the account.
@@ -365,7 +378,8 @@ class RW_Connection_Orchestrator {
 			self::finish_redirect( 'This subscription is not a Maintenance plan.', 'error' );
 		}
 
-		$allowed = RW_Maintenance_Entitlements::allows_another_site(
+		// G3-2: a site that was already live keeps its slot when it reconnects.
+		$allowed = self::was_live( $site ) ? true : RW_Maintenance_Entitlements::allows_another_site(
 			$entitlement,
 			RW_Sites::count_other_sites_for_subscription( (int) $attempt->subscription_id, (int) $site->id )
 		);
@@ -818,8 +832,7 @@ class RW_Connection_Orchestrator {
 			if ( 'disconnected' === $status ) {
 				continue;
 			}
-			$live = in_array( $status, array( 'connected', 'suspended', 'error' ), true ) || ! empty( $row->connected_at );
-			if ( $live || in_array( (int) $row->id, $open, true ) ) {
+			if ( self::was_live( $row ) || in_array( (int) $row->id, $open, true ) ) {
 				$split['holding'][] = $row;
 			} else {
 				$split['abandoned'][] = $row;
@@ -827,6 +840,26 @@ class RW_Connection_Orchestrator {
 		}
 
 		return $split;
+	}
+
+	/**
+	 * A site that has been live (connected, paused or in error after
+	 * connecting) and so already holds one of the plan's website slots.
+	 * Disconnected sites do not.
+	 *
+	 * @param object $row Managed site row.
+	 * @return bool
+	 */
+	public static function was_live( $row ) {
+		if ( ! is_object( $row ) ) {
+			return false;
+		}
+		$status = isset( $row->status ) ? (string) $row->status : '';
+		if ( 'disconnected' === $status ) {
+			return false;
+		}
+
+		return in_array( $status, array( 'connected', 'suspended', 'error' ), true ) || ! empty( $row->connected_at );
 	}
 
 	public static function record_is_connected( $site ) {

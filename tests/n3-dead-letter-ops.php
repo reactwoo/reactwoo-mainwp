@@ -167,6 +167,15 @@ $n3_dead( 'd1', 'expired' );
 $n3_h = RW_Maint_Events::evaluate();
 rw_test( 'N3 a dead event puts delivery in "attention" and emails once', 'attention' === $n3_h['state'] && 1 === count( $GLOBALS['rw_mail'] ) && false !== strpos( $GLOBALS['rw_mail'][0]['message'], '1 dead' ) );
 
+// 5bp: a dead event for a site the portal no longer has needs no one.
+$n3_reset();
+$n3_dead( 'gone1', 'site_missing', 'vuln_found', 11 );
+$n3_h = RW_Maint_Events::evaluate();
+rw_test( '5bp a site_missing dead event alone leaves delivery "ok", sends no email, and is still counted', 'ok' === $n3_h['state'] && 0 === count( $GLOBALS['rw_mail'] ) && 1 === $n3_h['dead'] && array( 'site_missing' => 1 ) == $n3_h['dead_reasons'] );
+$n3_dead( 'd2', 'expired' );
+$n3_h = RW_Maint_Events::evaluate();
+rw_test( '5bp with another dead event as well, delivery is "attention" and the email counts only the one that needs a person', 'attention' === $n3_h['state'] && 1 === count( $GLOBALS['rw_mail'] ) && false !== strpos( $GLOBALS['rw_mail'][0]['message'], '1 dead' ) && 2 === $n3_h['dead'] );
+
 // A slow queue is visible but not paged.
 $n3_reset();
 $n3_reply = new WP_Error( 'rw_conflict', 'busy', array( 'status' => 409 ) );

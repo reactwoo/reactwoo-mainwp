@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.46
+Stable tag: 0.5.47
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -15,6 +15,7 @@ Customer maintenance account, support minutes, and the website each plan or pack
 * Strict acknowledgement: security.assessment-response/v1 needs an integer site id, reason_code (nullable) and a date-time processed_at; an accepted answer must carry exactly one full security.finding/v1 for each of the three submitted native controls on this site, with checkpoint state open, resolved or unconfirmed. historical_only answers are kept as history only (nothing accepted, verified or checkpointed).
 * Submissions carry the actual time the site answered (received_at from the run), not the enqueue time.
 * New table rw_security_outbox and runs.submission_result (DB 1.11, so a site already on 1.10 upgrades in sequence).
+* Security Core outbox (QA L1): when Security Core holds a submission although its capabilities still accept the revision, the hold is counted and backs off (1, 5, 15 minutes, 1 hour, 3 hours, then every 6 hours) instead of being sent again on every 15-minute tick.
 
 = 0.5.46 =
 * Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.

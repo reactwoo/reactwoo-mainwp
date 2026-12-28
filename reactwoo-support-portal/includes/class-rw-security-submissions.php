@@ -212,7 +212,10 @@ final class RW_Security_Submissions {
 		}
 		if ( ! is_wp_error( $answer ) && 'held' === $state ) {
 			delete_option( self::CAPS );
-			self::settle( $row, $token, 'held', 'Security Core held it: ' . self::code( $answer ), '', $now, false );
+			// Counted, so a row Security Core keeps holding while its
+			// capabilities still accept the revision backs off (QA L1):
+			// 1 min, 5 min, 15 min, 1 h, 3 h, then every 6 h.
+			self::settle( $row, $token, 'held', 'Security Core held it: ' . self::code( $answer ), '', $now, true );
 			return false;
 		}
 		if ( ! is_wp_error( $answer ) && 'rejected' === $state ) {
@@ -347,7 +350,8 @@ final class RW_Security_Submissions {
 	}
 
 	/**
-	 * Make held rows pending once their revision is accepted.
+	 * Make held rows pending once their revision is accepted and their
+	 * back-off has passed (a row Security Core itself held waits, QA L1).
 	 *
 	 * @param int $now Time.
 	 * @return int Released.
@@ -355,11 +359,12 @@ final class RW_Security_Submissions {
 	public static function release_held( $now ) {
 		global $wpdb;
 		$t    = RW_DB::table( 'security_outbox' );
-		$revs = $wpdb->get_col( "SELECT DISTINCT source_revision FROM {$t} WHERE status = 'held'" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table, no input.
+		$at   = self::at( $now );
+		$revs = $wpdb->get_col( $wpdb->prepare( "SELECT DISTINCT source_revision FROM {$t} WHERE status = 'held' AND next_attempt_at <= %s", $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 		$n    = 0;
 		foreach ( (array) $revs as $rev ) {
 			if ( self::accepts( (string) $rev, $now ) ) {
-				$n += (int) $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'pending', next_attempt_at = %s, last_error = '', updated_at = %s WHERE status = 'held' AND source_revision = %s", self::at( $now ), self::at( $now ), (string) $rev ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+				$n += (int) $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'pending', last_error = '', updated_at = %s WHERE status = 'held' AND source_revision = %s AND next_attempt_at <= %s", $at, (string) $rev, $at ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			}
 		}
 

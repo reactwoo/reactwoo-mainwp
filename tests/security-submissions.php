@@ -280,6 +280,21 @@ RW_Security_Submissions::enqueue( $ss_run(), $ss_result, $ss_now );
 $ss_reply = 'held';
 RW_Security_Submissions::flush( $ss_now );
 rw_test( 'SS a held outcome holds the row; it is not dead', 'held' === $ss_q( 'SELECT status FROM rw_security_outbox' ) && 'held' === $ss_q( 'SELECT submission_state FROM rw_security_runs' ) );
+// QA L1: Security Core holds it while its capabilities still accept the revision.
+$ss_l1 = array();
+foreach ( array( 900, 1800, 2700, 3600, 4500, 5400 ) as $ss_dt ) { // 15-minute ticks.
+	$ss_before = count( $ss_posts );
+	RW_Security_Submissions::flush( $ss_now + $ss_dt );
+	$ss_l1[]   = count( $ss_posts ) - $ss_before;
+}
+rw_test(
+	'SS L1 a row Security Core keeps holding is not resent on every tick: each hold is counted and backs off (1, 5, 15 min, then 1 h ...)',
+	array( 1, 1, 1, 0, 0, 0 ) === $ss_l1 && 4 === (int) $ss_q( 'SELECT attempts FROM rw_security_outbox' ) && 'held' === $ss_q( 'SELECT status FROM rw_security_outbox' )
+		&& gmdate( 'Y-m-d H:i:s', $ss_now + 2700 + 3600 ) === $ss_q( 'SELECT next_attempt_at FROM rw_security_outbox' )
+);
+$ss_reply = 'accept';
+RW_Security_Submissions::flush( $ss_now + 2700 + 3600 );
+rw_test( 'SS L1 once its back-off has passed and Security Core accepts it, the held row is delivered', 0 === (int) $ss_q( 'SELECT COUNT(*) FROM rw_security_outbox' ) && 'accepted' === $ss_q( 'SELECT submission_state FROM rw_security_runs' ) );
 $ss_reset();
 RW_Security_Submissions::enqueue( $ss_run(), $ss_result, $ss_now );
 $ss_reply = 'rejected';

@@ -25,6 +25,7 @@ Customer maintenance account, support minutes, and the website each plan or pack
 * Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.
 * Security checks (QA M1): a check whose worker stopped part-way is taken back once its 5-minute lease runs out. It is retried with the usual back-off, or failed as lease_expired on its last attempt, so My Account no longer shows "A check is in progress" for ever. The attempt is counted when the check is claimed.
 * Security checks (QA L2, L3): an unknown cadence is refused instead of being saved as "on" with no schedule; the 15-minute tick is removed when the feature is turned off or the plugin is deactivated.
+* Security checks (QA N1): a worker whose lease was taken back can no longer finish, retry or start the run, so its late outcome does not count a failure or move the site's schedule.
 
 = 0.5.45 =
 Stable maintenance release candidate (with bridge 0.9.14). No database change (portal DB 1.9, bridge DB 1.8).

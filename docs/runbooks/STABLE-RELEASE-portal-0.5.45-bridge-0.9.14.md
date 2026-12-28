@@ -58,6 +58,29 @@ Each version works with either version of the other: 0.5.44 shows whatever label
 - [ ] Packages built from the exact merge; digests recorded in `react-cloud/docs/status/CURRENT-STATUS.md`.
 - [ ] Paul's explicit approval to deploy. Portal first, then bridge, canary first where possible.
 
+## Production result (27 Dec 2026)
+
+Released as tag `v0.10.2` on `main` `18bea7fc` (tree identical to the QA'd head `fa2f1426`). Recorded in react-cloud `docs/status/CURRENT-STATUS.md` 5bj–5bl.
+
+**Real production baseline.** The baseline above (portal 0.5.44 / bridge 0.9.13, "no migration") was the staging baseline, not production's:
+
+| Component | Where it runs in production | Before | After |
+|---|---|---|---|
+| Support Portal | **reactwoo.com** (not maint.reactwoo.com) | 0.5.37, portal DB 1.9 | 0.5.45, portal DB 1.9 (no migration) |
+| Maint Bridge | **maint.reactwoo.com** (MainWP hub) | 0.9.2, bridge DB **1.6**, no `rw_maint_event_outbox` table | 0.9.14, bridge DB **1.8** (`RW_Maint_DB::maybe_upgrade()` created `rw_maint_event_outbox` and the 1.7/1.8 columns) |
+| Support Connector | customer sites, through the update catalog | 0.10.1 | 0.10.2 published to `stable` by the `Restore connector catalog` workflow on the `main` merge; checked on vancom.net (MainWP site 21) |
+
+So production took 8 portal releases (0.5.38–0.5.45) and 12 bridge releases (0.9.3–0.9.14) in one step, including a bridge schema change. Staging QA had covered only 0.5.44/0.9.13 → 0.5.45/0.9.14. Paul approved deploying straight to production with verified full DB and plugin backups first (Decision 455b).
+
+**Rollback from this production state.** The plain swap in "Rollback" above does not apply, because bridge DB 1.6 → 1.8 is a schema change and 0.9.2 does not know the new table or columns:
+1. Portal: reinstall 0.5.37 from `/home/reactwoo/rw-backups/release-portal-0.5.45-20261227-164321/` (portal DB was not migrated, so no DB restore is needed).
+2. Bridge: put the hub in maintenance mode, restore the plugin archive **and** the DB export from `/home/reactwoom/rw-backups/release-bridge-0.9.14-20261227-164321/`, then check `rw_maint_db_version` is 1.6 and the 9 bridge cron hooks. Anything the hub recorded after 16:45 UTC on 27 Dec is lost by a DB restore; export the bridge tables first if it is needed.
+3. Connector: republish 0.10.1 with `publish-update.yml` and `restore=true` if 0.10.2 must be withdrawn.
+
+**Next time.** Before any stable release, record the production versions and DB versions in the runbook's Scope, and if production is behind the QA baseline either rehearse that exact upgrade on staging from a production copy or get Paul's explicit approval to skip it.
+
+**Follow-ups found in production (fixed after the release, not part of it):** Maintenance product detection looked only at the 20 newest products, so `rw_maintenance_portal_v2` had to be set to `yes` on reactwoo.com; bridge outbox events for a site the portal no longer has (`404 rw_site_missing`) retried for days. Both are fixed in the follow-up PR to `main` (5bn).
+
 ## Version note for the draft stack
 
 The draft security-scan stack (#89 → #90 → #92 → #93) currently uses portal 0.5.45–0.5.48. Once this candidate takes 0.5.45, that stack will be renumbered (0.5.46 onwards) when it is next rebased onto `main`. Its database versions (1.10, 1.11, 1.12) are unaffected.

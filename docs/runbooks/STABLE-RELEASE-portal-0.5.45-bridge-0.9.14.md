@@ -91,7 +91,8 @@ Learned in the Support Connector 0.10.2 rollout (react-cloud status 5bu, 28 Dec 
   2. check the MainWP update log entry for that site and plugin: its state must not be `failed`;
   3. check the homepage answers HTTP 200 (directly or after one redirect) with no critical-error text.
 - **A failed update can drop the offer.** After a failure MainWP may stop listing the update for that site even though the site is still on the old version, and a re-sync may not bring it back, so a MainWP retry is not always possible. Record such sites; do not report them as updated.
-- **Diagnose child-side failures separately.** If the catalog check returns the new version and the package downloads from the hub with HTTP 200 and the expected SHA-256, the failure is on the child site (outbound download, filesystem permissions). Checking a child site needs Paul's approval.
+- **Known cause of "Download failed.": an expired package link** (react-cloud status 5bv). The update API signed package links for 10 minutes, but WordPress reuses the cached link for up to 1 hour from MainWP (12 hours by default). An upgrade more than 10 minutes after the site's last update check then gets R2 `403 ExpiredRequest`. Fix: `reactwoo-api` PR #56 (13-hour links). Until that is deployed, run `wp mainwp sync <id>` immediately before each site's upgrade and upgrade straight away; if a site still fails, check its stored `update_plugins` package link before anything else.
+- **Diagnose other child-side failures separately.** If the catalog check returns the new version and the package downloads from the hub with HTTP 200 and the expected SHA-256, the failure is on the child site (outbound download, filesystem permissions). Checking a child site needs Paul's approval.
 
 ## Version note for the draft stack
 

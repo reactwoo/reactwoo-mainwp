@@ -366,13 +366,17 @@ final class RW_Security_Assessments {
 		}
 		$request_id = bin2hex( random_bytes( 16 ) );
 		$requested  = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
-		self::update_run(
+		$held = self::update_run(
 			$run,
 			array(
 				'request_id' => $request_id,
 				'started_at' => self::at( $requested ),
 			)
 		);
+		if ( 0 === $held ) {
+			// The lease was taken back (QA N1): another worker owns this run now.
+			return 'lease_lost';
+		}
 		$send     = apply_filters( 'rw_security_assessment_transport', array( __CLASS__, 'transport' ) );
 		$result   = call_user_func( $send, (string) $site->site_url, RW_Security_Assessment_Policy::request_body( (int) $site->id, $request_id ), (int) $site->id, $secret );
 		$received = (int) apply_filters( 'rw_security_assessment_now', max( (int) $now, time() ) );
@@ -611,7 +615,7 @@ final class RW_Security_Assessments {
 	 */
 	private static function retry( array $run, $reason, $now ) {
 		$wait = self::BACKOFF[ min( (int) $run['attempt'], count( self::BACKOFF ) ) - 1 ];
-		self::update_run(
+		$held = self::update_run(
 			$run,
 			array(
 				'status'          => 'queued',
@@ -622,7 +626,7 @@ final class RW_Security_Assessments {
 			)
 		);
 
-		return 'queued';
+		return 0 === $held ? 'lease_lost' : 'queued';
 	}
 
 	/**
@@ -649,7 +653,12 @@ final class RW_Security_Assessments {
 			$fields['result']      = (string) wp_json_encode( $result );
 			$fields['observed_at'] = gmdate( 'Y-m-d H:i:s', (int) strtotime( (string) $result['observed_at'] ) );
 		}
-		self::update_run( $run, $fields );
+		if ( 0 === self::update_run( $run, $fields ) ) {
+			// QA N1: this caller no longer holds the lease (the run was
+			// recovered and belongs to another attempt). Its outcome must not
+			// move the site's schedule, failures or pause.
+			return 'lease_lost';
+		}
 		$sid = (int) $run['managed_site_id'];
 		$s   = self::settings( $sid );
 		$set = array(
@@ -692,7 +701,7 @@ final class RW_Security_Assessments {
 	 *
 	 * @param array<string,mixed> $run    Run (id, lease_token).
 	 * @param array<string,mixed> $fields Columns.
-	 * @return void
+	 * @return int Rows changed; 0 when the lease is no longer this caller's.
 	 */
 	private static function update_run( array $run, array $fields ) {
 		global $wpdb;
@@ -701,7 +710,9 @@ final class RW_Security_Assessments {
 		if ( isset( $run['lease_token'] ) && null !== $run['lease_token'] ) {
 			$where['lease_token'] = (string) $run['lease_token'];
 		}
-		$wpdb->update( RW_DB::table( 'security_runs' ), $fields, $where ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+		$n = $wpdb->update( RW_DB::table( 'security_runs' ), $fields, $where ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
+
+		return false === $n ? 0 : (int) $n;
 	}
 
 	/**

@@ -357,6 +357,22 @@ $sa_upd = new ReflectionMethod( 'RW_Security_Assessments', 'update_run' );
 $sa_upd->setAccessible( true );
 $sa_upd->invoke( null, $sa_old, array( 'status' => 'succeeded', 'error_code' => 'late' ) );
 rw_test( 'SA M1 a late write from the dead worker is ignored (its lease token no longer matches)', 'queued' === $sa_run_status()[0]['status'] && 'lease_expired' === $sa_run_status()[0]['error_code'] );
+// QA N1: the dead worker's late outcome must not move the site's schedule either.
+$sa_set_before = RW_Security_Assessments::settings( 13 );
+$sa_fin        = new ReflectionMethod( 'RW_Security_Assessments', 'finish' );
+$sa_fin->setAccessible( true );
+$sa_late = $sa_fin->invoke( null, $sa_old, 'failed', 'late_failure', $sa_now + RW_Security_Assessments::LEASE_FOR + 2 );
+$sa_set_after = RW_Security_Assessments::settings( 13 );
+$sa_rty       = new ReflectionMethod( 'RW_Security_Assessments', 'retry' );
+$sa_rty->setAccessible( true );
+$sa_late2  = $sa_rty->invoke( null, $sa_old, 'late_transient', $sa_now + RW_Security_Assessments::LEASE_FOR + 2 );
+$sa_late3  = RW_Security_Assessments::execute( $sa_old, $sa_now + RW_Security_Assessments::LEASE_FOR + 2 );
+rw_test(
+	'SA N1 a late finish, retry or execute by the dead worker changes nothing: no failure counted, schedule kept, site not contacted',
+	'lease_lost' === $sa_late && 'lease_lost' === $sa_late2 && 'lease_lost' === $sa_late3 && array() === $sa_calls
+		&& (int) $sa_set_before['consecutive_failures'] === (int) $sa_set_after['consecutive_failures'] && $sa_set_before['next_due_at'] === $sa_set_after['next_due_at'] && $sa_set_before['paused_reason'] === $sa_set_after['paused_reason']
+		&& 'queued' === $sa_run_status()[0]['status'] && 'lease_expired' === $sa_run_status()[0]['error_code'] && null === $sa_run_status()[0]['request_id']
+);
 $sa_clock = $sa_now + RW_Security_Assessments::LEASE_FOR + 302;
 $sa_t     = RW_Security_Assessments::tick( $sa_now + RW_Security_Assessments::LEASE_FOR + 302 );
 $sa_r     = $sa_run_status();

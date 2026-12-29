@@ -117,6 +117,12 @@ $needs_attention = ! empty( $rw_view['maintenance'] ) && is_array( $rw_view['mai
 		?>
 	<?php endif; ?>
 
+	<?php if ( $site && class_exists( 'RW_Security_Checks_Panel' ) && RW_Security_Checks_Panel::available() ) : ?>
+		<section class="rw-maint-security-band" aria-label="Security checks">
+			<?php RW_Security_Checks_Panel::render( $site ); ?>
+		</section>
+	<?php endif; ?>
+
 	<section class="rw-maint-reports-band" id="rw-maint-reports" aria-labelledby="rw-maint-reports-title">
 		<h2 id="rw-maint-reports-title">Reports and support</h2>
 		<?php if ( ! empty( $rw_view['monthly_reports'] ) ) : ?>

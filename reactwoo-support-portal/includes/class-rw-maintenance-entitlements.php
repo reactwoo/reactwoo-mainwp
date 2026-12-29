@@ -201,11 +201,24 @@ class RW_Maintenance_Entitlements {
 			return false;
 		}
 
-		$products = wc_get_products(
+		// Ask for products that carry a plan key, rather than scanning the newest
+		// few: on production the Maintenance products are older than the 20
+		// newest products, so a newest-20 scan missed them (5bm/5bn).
+		$products = get_posts(
 			array(
-				'limit'  => 20,
-				'status' => array( 'publish', 'private', 'draft' ),
-				'return' => 'ids',
+				'post_type'        => 'product',
+				'post_status'      => array( 'publish', 'private', 'draft' ),
+				'posts_per_page'   => 5,
+				'fields'           => 'ids',
+				'no_found_rows'    => true,
+				'suppress_filters' => true,
+				'meta_query'       => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- small, indexed meta_key lookup; replaces a full product scan.
+					array(
+						'key'     => RW_Maintenance_Plans::META_KEY,
+						'value'   => array( 'essential', 'standard', 'business' ),
+						'compare' => 'IN',
+					),
+				),
 			)
 		);
 		if ( ! is_array( $products ) ) {

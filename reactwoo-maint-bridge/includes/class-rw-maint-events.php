@@ -36,7 +36,7 @@
  * retrying (6-hourly at most) for OUTAGE_KEEP from when the event was
  * created, so a long portal outage does not dead-letter anything. Other
  * failures still stop after MAX_ATTEMPTS. Each dead row records why
- * (dead_reason: expired, rejected, auth, other, unreadable). A delivery
+ * (dead_reason: expired, rejected, site_missing, auth, other, unreadable). A delivery
  * monitor (rw_maint_event_monitor) tracks the last acknowledgement, the
  * current outage, and pending, held and dead counts; it puts the hub in
  * state ok, degraded, outage or attention, writes an audit row and emails
@@ -558,14 +558,18 @@ class RW_Maint_Events {
 			$err = 'Not acknowledged by the portal.';
 		}
 		$class = self::failure_class( $code, is_wp_error( $result ) ? $result->get_error_code() : 'not_acknowledged' );
-		self::fail( $row, $token, $err, in_array( $code, self::PERMANENT, true ), $class );
-		self::note_failure( $class, $err );
+		self::fail( $row, $token, $err, in_array( $code, self::PERMANENT, true ) || 'site_missing' === $class, $class );
+		if ( 'site_missing' !== $class ) {
+			// The portal answered for a site it no longer has: not a delivery problem.
+			self::note_failure( $class, $err );
+		}
 
 		return false;
 	}
 
 	/**
-	 * outage (the portal is not there or not well), auth, rejected or other.
+	 * outage (the portal is not there or not well), auth, rejected,
+	 * site_missing (the portal answered 404 rw_site_missing) or other.
 	 *
 	 * @param int    $code       HTTP status, 0 when none.
 	 * @param string $error_code WP_Error code.
@@ -575,6 +579,10 @@ class RW_Maint_Events {
 		$code = (int) $code;
 		if ( in_array( $code, self::PERMANENT, true ) ) {
 			return 'rejected';
+		}
+		if ( 404 === $code && 'rw_site_missing' === (string) $error_code ) {
+			// The portal has no such site (removed or a test site): retrying cannot help.
+			return 'site_missing';
 		}
 		if ( 401 === $code || 403 === $code ) {
 			return 'auth';
@@ -604,7 +612,7 @@ class RW_Maint_Events {
 		$created  = isset( $row->created_at ) ? (int) strtotime( (string) $row->created_at . ' UTC' ) : $time;
 		if ( $permanent ) {
 			$dead   = true;
-			$reason = 'rejected';
+			$reason = 'site_missing' === $class ? 'site_missing' : 'rejected';
 		} elseif ( 'outage' === $class ) {
 			// N3: an outage never uses up the attempts; only age ends it.
 			$dead   = $created > 0 && $time - $created >= self::OUTAGE_KEEP;
@@ -847,9 +855,13 @@ class RW_Maint_Events {
 			$state     = 'outage';
 			$reasons[] = sprintf( 'The portal has not acknowledged an event since %s UTC (%s).', gmdate( 'Y-m-d H:i', (int) $m['outage_since'] ), (string) $m['last_failure'] );
 		}
-		if ( $s['dead'] > 0 || $s['held'] > 0 ) {
+		// Dead events for a site the portal no longer has need no one: they are
+		// still listed and counted, but do not raise attention (5bp).
+		$missing = isset( $s['dead_reasons']['site_missing'] ) ? (int) $s['dead_reasons']['site_missing'] : 0;
+		$needy   = max( 0, (int) $s['dead'] - $missing );
+		if ( $needy > 0 || $s['held'] > 0 ) {
 			$state     = 'outage' === $state ? 'outage' : 'attention';
-			$reasons[] = sprintf( '%d dead and %d held event(s) need a person: wp rw-maint events status.', $s['dead'], $s['held'] );
+			$reasons[] = sprintf( '%d dead and %d held event(s) need a person: wp rw-maint events status.', $needy, $s['held'] );
 		}
 		if ( 'ok' === $state && $oldest > 0 && $now - $oldest >= self::DEGRADED_AT ) {
 			$state     = 'degraded';

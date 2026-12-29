@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_DB {
-	const DB_VERSION = '1.9';
+	const DB_VERSION = '1.11'; // 1.11: Security Core outbox + submission_result (#90).
 
 	public static function table( $suffix ) {
 		global $wpdb;
@@ -35,6 +35,9 @@ class RW_DB {
 		$tokens_table        = self::table( 'site_tokens' );
 		$audit_table         = self::table( 'audit_log' );
 		$ledger_table        = self::table( 'support_ledger' );
+		$sec_sites_table     = self::table( 'security_sites' );
+		$sec_runs_table      = self::table( 'security_runs' );
+		$sec_outbox_table    = self::table( 'security_outbox' );
 
 		$managed_sites_sql = "CREATE TABLE {$managed_sites_table} (
 			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -154,11 +157,90 @@ class RW_DB {
 			KEY order_item_id (order_item_id)
 		) {$charset_collate};";
 
+		// Native security assessments (RW_Security_Assessments): per-site
+		// opt-in and cadence, and the run history.
+		$sec_sites_sql = "CREATE TABLE {$sec_sites_table} (
+			managed_site_id BIGINT(20) UNSIGNED NOT NULL,
+			enabled TINYINT(1) NOT NULL DEFAULT 0,
+			consent_user_id BIGINT(20) UNSIGNED DEFAULT NULL,
+			consent_at DATETIME DEFAULT NULL,
+			cadence VARCHAR(16) NOT NULL DEFAULT 'off',
+			next_due_at DATETIME DEFAULT NULL,
+			connector_state VARCHAR(16) NOT NULL DEFAULT 'unknown',
+			last_run_id BIGINT(20) UNSIGNED DEFAULT NULL,
+			last_success_at DATETIME DEFAULT NULL,
+			consecutive_failures INT UNSIGNED NOT NULL DEFAULT 0,
+			paused_reason VARCHAR(190) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (managed_site_id),
+			KEY due (enabled, next_due_at)
+		) {$charset_collate};";
+
+		$sec_runs_sql = "CREATE TABLE {$sec_runs_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			run_uid CHAR(32) NOT NULL,
+			managed_site_id BIGINT(20) UNSIGNED NOT NULL,
+			user_id BIGINT(20) UNSIGNED NOT NULL,
+			subscription_id BIGINT(20) UNSIGNED NOT NULL,
+			kind VARCHAR(32) NOT NULL,
+			run_trigger VARCHAR(16) NOT NULL,
+			slot VARCHAR(40) NOT NULL,
+			status VARCHAR(16) NOT NULL DEFAULT 'queued',
+			attempt INT UNSIGNED NOT NULL DEFAULT 0,
+			next_attempt_at DATETIME NOT NULL,
+			lease_token CHAR(32) DEFAULT NULL,
+			lease_until DATETIME DEFAULT NULL,
+			request_id CHAR(32) DEFAULT NULL,
+			started_at DATETIME DEFAULT NULL,
+			received_at DATETIME DEFAULT NULL,
+			finished_at DATETIME DEFAULT NULL,
+			observed_at DATETIME DEFAULT NULL,
+			result TEXT DEFAULT NULL,
+			response_sha256 CHAR(64) DEFAULT NULL,
+			submission_result TEXT DEFAULT NULL,
+			error_code VARCHAR(64) NOT NULL DEFAULT '',
+			submission_state VARCHAR(16) NOT NULL DEFAULT 'none',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY run_uid (run_uid),
+			UNIQUE KEY site_slot (managed_site_id, kind, slot),
+			KEY due (status, next_attempt_at),
+			KEY site_created (managed_site_id, created_at)
+		) {$charset_collate};";
+
+		// Results waiting for Security Core (RW_Security_Submissions): deleted
+		// only on an acknowledgement; dead rows keep their reason.
+		$sec_outbox_sql = "CREATE TABLE {$sec_outbox_table} (
+			id BIGINT(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+			run_id BIGINT(20) UNSIGNED NOT NULL,
+			run_uid CHAR(32) NOT NULL,
+			managed_site_id BIGINT(20) UNSIGNED NOT NULL,
+			source_revision VARCHAR(40) NOT NULL,
+			payload TEXT NOT NULL,
+			status VARCHAR(12) NOT NULL DEFAULT 'pending',
+			attempts INT UNSIGNED NOT NULL DEFAULT 0,
+			next_attempt_at DATETIME NOT NULL,
+			lease_token CHAR(32) DEFAULT NULL,
+			lease_until DATETIME DEFAULT NULL,
+			last_error VARCHAR(191) NOT NULL DEFAULT '',
+			dead_reason VARCHAR(20) NOT NULL DEFAULT '',
+			created_at DATETIME NOT NULL,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (id),
+			UNIQUE KEY run_id (run_id),
+			KEY status_next (status, next_attempt_at)
+		) {$charset_collate};";
+
 		dbDelta( $managed_sites_sql );
 		dbDelta( $attempts_sql );
 		dbDelta( $tokens_sql );
 		dbDelta( $audit_sql );
 		dbDelta( $ledger_sql );
+		dbDelta( $sec_sites_sql );
+		dbDelta( $sec_runs_sql );
+		dbDelta( $sec_outbox_sql );
 
 		update_option( 'rw_portal_db_version', self::DB_VERSION );
 	}

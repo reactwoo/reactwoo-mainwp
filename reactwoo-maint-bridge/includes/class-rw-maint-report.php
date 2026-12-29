@@ -121,7 +121,7 @@ class RW_Maint_Report {
 		$seen    = isset( $in['checks_seen'] ) && is_array( $in['checks_seen'] ) ? $in['checks_seen'] : array();
 		$sources = array();
 		if ( in_array( 'uptime_check', $seen, true ) ) {
-			$sources[] = 'ReactWoo uptime checks (every 5 minutes)';
+			$sources[] = 'uptime checks (every 5 minutes)'; // No ReactWoo attribution in agency reports (Decision 5).
 		}
 		if ( in_array( 'uptime_mainwp', $seen, true ) || in_array( 'uptime', $seen, true ) ) {
 			$sources[] = 'hub monitoring';

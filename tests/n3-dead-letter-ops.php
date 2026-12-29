@@ -118,6 +118,25 @@ rw_test( 'N3 auth failures stop after MAX_ATTEMPTS ("auth"); a malformed event i
 $n3_st = RW_Maint_Events::stats();
 rw_test( 'N3 status counts dead events by reason', array( 'auth' => 1, 'rejected' => 1 ) == $n3_st['dead_reasons'] );
 
+// 5bn: a site the portal no longer has (404 rw_site_missing) is dead at once, not retried for days.
+rw_test( '5bn a 404 rw_site_missing is classed site_missing; other 404s are not', 'site_missing' === RW_Maint_Events::failure_class( 404, 'rw_site_missing' ) && 'other' === RW_Maint_Events::failure_class( 404, 'rest_no_route' ) && 'other' === RW_Maint_Events::failure_class( 0, 'rw_site_missing' ) );
+$n3_reset();
+$n3_reply = new WP_Error( 'rw_site_missing', 'Managed site not found.', array( 'status' => 404 ) );
+RW_Maint_Events::send( $n3_ev( 'gone', 'vuln_found', 11 ) );
+$n3_gone = $n3_ev( 'gone', 'vuln_found', 11 )['dedupe_key'];
+$n3_mon  = get_option( RW_Maint_Events::MONITOR, array() );
+rw_test( '5bn an event for a missing site is dead after one attempt, marked "site_missing", and is not retried', 'dead' === $n3_q( "SELECT status FROM {$n3_t} WHERE dedupe_key = '{$n3_gone}'" ) && 'site_missing' === $n3_q( "SELECT dead_reason FROM {$n3_t} WHERE dedupe_key = '{$n3_gone}'" ) && 1 === (int) $n3_q( "SELECT attempts FROM {$n3_t} WHERE dedupe_key = '{$n3_gone}'" ) && 1 === count( $n3_audit( 'event_dead_letter' ) ) );
+$n3_posts_before = count( $n3_posts );
+$n3_due();
+RW_Maint_Events::flush();
+rw_test( '5bn a site_missing dead event is not sent again by the next flush', $n3_posts_before === count( $n3_posts ) );
+rw_test( '5bn a missing site does not count as a delivery failure for outage monitoring', empty( $n3_mon['consecutive_failures'] ) );
+rw_test( '5bn status lists site_missing dead events by reason', array( 'site_missing' => 1 ) == RW_Maint_Events::stats()['dead_reasons'] );
+$n3_reset();
+$n3_reply = new WP_Error( 'rest_no_route', 'No route.', array( 'status' => 404 ) );
+RW_Maint_Events::send( $n3_ev( 'noroute' ) );
+rw_test( '5bn a 404 without rw_site_missing (for example a missing route during a deploy) still retries', 'pending' === $n3_q( "SELECT status FROM {$n3_t}" ) && 1 === (int) $n3_q( "SELECT attempts FROM {$n3_t}" ) );
+
 // Monitoring: an outage.
 $n3_reset();
 $n3_reply = new WP_Error( 'rw_maint_portal_unreachable', 'down', array( 'status' => 502 ) );
@@ -147,6 +166,15 @@ $n3_reset();
 $n3_dead( 'd1', 'expired' );
 $n3_h = RW_Maint_Events::evaluate();
 rw_test( 'N3 a dead event puts delivery in "attention" and emails once', 'attention' === $n3_h['state'] && 1 === count( $GLOBALS['rw_mail'] ) && false !== strpos( $GLOBALS['rw_mail'][0]['message'], '1 dead' ) );
+
+// 5bp: a dead event for a site the portal no longer has needs no one.
+$n3_reset();
+$n3_dead( 'gone1', 'site_missing', 'vuln_found', 11 );
+$n3_h = RW_Maint_Events::evaluate();
+rw_test( '5bp a site_missing dead event alone leaves delivery "ok", sends no email, and is still counted', 'ok' === $n3_h['state'] && 0 === count( $GLOBALS['rw_mail'] ) && 1 === $n3_h['dead'] && array( 'site_missing' => 1 ) == $n3_h['dead_reasons'] );
+$n3_dead( 'd2', 'expired' );
+$n3_h = RW_Maint_Events::evaluate();
+rw_test( '5bp with another dead event as well, delivery is "attention" and the email counts only the one that needs a person', 'attention' === $n3_h['state'] && 1 === count( $GLOBALS['rw_mail'] ) && false !== strpos( $GLOBALS['rw_mail'][0]['message'], '1 dead' ) && 2 === $n3_h['dead'] );
 
 // A slow queue is visible but not paged.
 $n3_reset();

@@ -1,5 +1,5 @@
 === ReactWoo Support Connector ===
-Stable tag: 0.10.1
+Stable tag: 0.10.2
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,9 @@ License: GPLv2 or later
 Connects a WordPress website to ReactWoo Maintenance. Updates are delivered from the ReactWoo catalog.
 
 == Changelog ==
+
+= 0.10.2 =
+* Fix (G3-1): offsite backups to ReactWoo's R2 destination are no longer reported as unfinished when the site also has an empty S3-Compatible destination stored (no keys, path or endpoint). While ReactWoo's destination is in use, empty stored S3-Compatible destinations are left out of what UpdraftPlus reads, so UpdraftPlus no longer tries to upload to them. Configured S3-Compatible destinations of the site are kept and still receive backups. An empty stored destination also no longer keeps "S3-Compatible" switched on as if the site had one of its own.
 
 = 0.10.1 =
 * Dormant read-only security assessment foundation: a native collector and control catalogue are included for later use. No active scanning hooks are enabled, and nothing on the site is scanned or changed.

@@ -41,6 +41,12 @@
         "host": {
           "type": "string",
           "maxLength": 253
+        },
+        "path": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^(/[^\\s]*)?$",
+          "description": "Path below the host for a site in a subdirectory (\"/shop\"); empty for a site at the root."
         }
       }
     },

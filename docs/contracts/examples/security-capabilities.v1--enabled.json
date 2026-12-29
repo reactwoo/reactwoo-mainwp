@@ -1,0 +1,31 @@
+{
+  "schema": "security.capabilities/v1",
+  "security_assessments": {
+    "enabled": true,
+    "submission_schemas": [
+      "security.assessment-submission/v1"
+    ],
+    "response_schema": "security.assessment-response/v1",
+    "sources": [
+      {
+        "source": "wp_native_metadata",
+        "result_schema": "security.native-policy-result/v1",
+        "source_revisions": [
+          "native-policy.v1.1"
+        ],
+        "response_authentication": "connector_hmac_v1",
+        "controls": [
+          "wp.debug_display_policy",
+          "wp.file_edit_policy",
+          "wp.admin_https_policy"
+        ]
+      }
+    ],
+    "policy": {
+      "max_request_duration_seconds": 60,
+      "max_clock_skew_seconds": 5,
+      "max_submission_age_seconds": 900,
+      "evidence_ttl_seconds": 86400
+    }
+  }
+}

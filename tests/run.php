@@ -368,8 +368,8 @@ function sanitize_text_field( $text ) {
 function wp_strip_all_tags( $text ) {
 	return trim( strip_tags( (string) $text ) );
 }
-function wp_json_encode( $data, $flags = 0 ) {
-	return json_encode( $data, $flags );
+function wp_json_encode( $data, $options = 0, $depth = 512 ) {
+	return json_encode( $data, $options, $depth );
 }
 function wp_parse_url( $url, $component = -1 ) {
 	$parsed = parse_url( (string) $url );
@@ -1672,7 +1672,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.44' === RW_PORTAL_VERSION
+		&& '0.5.48' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3593,8 +3593,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.13',
-	false !== strpos( $bridge_php, 'Version: 0.9.13' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.13' )" )
+	'bridge version is 0.9.14',
+	false !== strpos( $bridge_php, 'Version: 0.9.14' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.14' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();
@@ -3604,6 +3604,13 @@ foreach ( $hardening_output as $hardening_line ) {
 	echo $hardening_line . "\n";
 }
 rw_test( 'audit log failures and a missing table are reported without SHOW TABLES on every request', 0 === $hardening_status );
+$upgrade_output = array();
+$upgrade_status = 0;
+exec( escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/portal-db-upgrade.php' ), $upgrade_output, $upgrade_status );
+foreach ( $upgrade_output as $upgrade_line ) {
+	echo $upgrade_line . "\n";
+}
+rw_test( 'a site on portal DB 1.10 (#89) upgrades in sequence to the outbox schema (#90)', 0 === $upgrade_status );
 
 
 // --- Customer actions helpers (no WP) ---
@@ -4144,6 +4151,10 @@ require __DIR__ . '/s1-unversioned-components.php';
 require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
+require __DIR__ . '/security-assessment-orchestration.php';
+require __DIR__ . '/security-submissions.php';
+require __DIR__ . '/security-checks-panel.php';
+require __DIR__ . '/css-balance.php';
 require __DIR__ . '/n1-alert-outbox-atomic.php';
 require __DIR__ . '/n2-event-compatibility.php';
 require __DIR__ . '/n3-dead-letter-ops.php';

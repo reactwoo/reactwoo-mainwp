@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.44
+Stable tag: 0.5.48
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,30 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.48 =
+* My Account → Maintenance: "Security checks" panel. Shows the last check in plain language, lets the customer opt in and choose how often (capped by the plan), offers "Run check now" on Standard and Business, and explains why checks are not running. It says plainly that this is a configuration check, not a malware scan. Customer wording names no hub, vendor or brand. Hidden while rw_security_assessments_enabled is off.
+* Security checks panel (QA M1): a check that was left running is released once its lease is recovered, so "Run check now" is no longer disabled for ever; a cadence the form does not offer is refused with a plain message.
+
+= 0.5.47 =
+* Security assessments: durable outbox that submits validated native results to Security Core (security.assessment-submission/v1), signed with a dedicated portal-API credential. Off by default (rw_security_submissions_enabled) and inert until RW_SECURITY_CORE_KEY and RW_SECURITY_INSTALLATION_ID are set in wp-config and an HTTPS Security Core URL is configured.
+* Held until Security Core declares the schema and source revision; acknowledged delivery only for the same run_uid; outage-aware retries (30 days), other failures stop after 20 attempts, rejected submissions are dead-lettered and audited; paced replay.
+* Strict acknowledgement: security.assessment-response/v1 needs an integer site id, reason_code (nullable) and a date-time processed_at; an accepted answer must carry exactly one full security.finding/v1 for each of the three submitted native controls on this site, with checkpoint state open, resolved or unconfirmed. historical_only answers are kept as history only (nothing accepted, verified or checkpointed).
+* Submissions carry the actual time the site answered (received_at from the run), not the enqueue time.
+* New table rw_security_outbox and runs.submission_result (DB 1.11, so a site already on 1.10 upgrades in sequence).
+* Security Core outbox (QA L1): when Security Core holds a submission although its capabilities still accept the revision, the hold is counted and backs off (1, 5, 15 minutes, 1 hour, 3 hours, then every 6 hours) instead of being sent again on every 15-minute tick.
+
+= 0.5.46 =
+* Security checks foundation (off by default): per-site opt-in and cadence capped by plan, scheduled and on-demand native policy checks through the signed connector route, retries by failure class, strict validation of the connector's answer, and a 13-month run history. New tables rw_security_sites and rw_security_runs (DB 1.10). Nothing is shown to customers or sent to Flow yet; turn on with the rw_security_assessments_enabled option only on staging.
+* Security checks (QA M1): a check whose worker stopped part-way is taken back once its 5-minute lease runs out. It is retried with the usual back-off, or failed as lease_expired on its last attempt, so My Account no longer shows "A check is in progress" for ever. The attempt is counted when the check is claimed.
+* Security checks (QA L2, L3): an unknown cadence is refused instead of being saved as "on" with no schedule; the 15-minute tick is removed when the feature is turned off or the plugin is deactivated.
+* Security checks (QA N1): a worker whose lease was taken back can no longer finish, retry or start the run, so its late outcome does not count a failure or move the site's schedule.
+
+= 0.5.45 =
+Stable maintenance release candidate (with bridge 0.9.14). No database change (portal DB 1.9, bridge DB 1.8).
+* Agency reports no longer name ReactWoo in their sources ("uptime checks (every 5 minutes)", "support tickets"), including figures from a hub still on bridge 0.9.13. The Wordfence Intelligence data attribution is kept. (Decision 5.)
+* A report for a site in a subdirectory is titled with its path, for example "November 2026 report for example.com/shop".
+* Monthly report stylesheet: the missing closing brace is restored (#91).
 
 = 0.5.44 =
 * Known vulnerabilities (staging QA S1/S1b): must-use plugins that report no version, or whose filename is not a plugin slug, no longer make the whole check look out of date. The monitoring panel says how many were not checked. Needs bridge 0.9.13 (health.v1 vulnerabilities.unassessed).

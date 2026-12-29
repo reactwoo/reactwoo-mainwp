@@ -131,7 +131,7 @@ final class RW_Support_Reservations {
 					? array( 'ok' => 'reserved' === $existing['status'], 'state' => 'already_reserved', 'reservation_id' => (int) $existing['id'], 'free' => 0, 'shortfall' => 0 )
 					: array_merge( $out, array( 'state' => 'conflict' ) );
 			}
-			$rows = RW_Support_Ledger::rows_for_user( $user );
+			$rows = self::rows_with_holds( $user, $now );
 			if ( ! is_array( $rows ) ) {
 				return array_merge( $out, array( 'state' => 'ledger_unavailable' ) );
 			}
@@ -220,7 +220,7 @@ final class RW_Support_Reservations {
 				if ( $actual > $ceiling ) {
 					return array_merge( $out, array( 'state' => 'exceeds_approval' ) );
 				}
-				$rows = RW_Support_Ledger::rows_for_user( $user );
+				$rows = self::rows_with_holds( $user, $now );
 				if ( ! is_array( $rows ) ) {
 					return array_merge( $out, array( 'state' => 'ledger_unavailable' ) );
 				}
@@ -234,13 +234,31 @@ final class RW_Support_Reservations {
 
 			// Write the planned rows still missing; never anything else.
 			$written = self::written_keys( $id );
-			foreach ( $plan['slices'] as $slice ) {
-				if ( isset( $written[ $slice['slice_key'] ] ) ) {
-					continue;
-				}
+			$missing = array_values(
+				array_filter(
+					$plan['slices'],
+					static function ( $slice ) use ( $written ) {
+						return ! isset( $written[ $slice['slice_key'] ] );
+					}
+				)
+			);
+			// R2-b: each missing row's pool must still cover it, counting real
+			// usage and every other pending plan (not this one). Never below zero.
+			$pool_rows = array() === $missing ? array() : self::rows_with_holds( $user, $now, $id );
+			$need      = array();
+			foreach ( $missing as $slice ) {
 				if ( ! empty( $slice['expires_at'] ) && strtotime( (string) $slice['expires_at'] ) <= strtotime( (string) $now ) ) {
 					return self::reconcile( $res, 'pool_expired', $out );
 				}
+				$ref          = (string) $slice['reference'];
+				$need[ $ref ] = ( $need[ $ref ] ?? 0 ) - (int) $slice['minutes_delta'];
+			}
+			foreach ( $need as $ref => $minutes ) {
+				if ( RW_Support_Balance::pool_left( is_array( $pool_rows ) ? $pool_rows : array(), $now, $ref ) < $minutes ) {
+					return self::reconcile( $res, 'pool_short', $out );
+				}
+			}
+			foreach ( $missing as $slice ) {
 				$row                    = $slice;
 				$row['reservation_id']  = $id;
 				$row['managed_site_id'] = (int) $res['managed_site_id'];
@@ -301,7 +319,7 @@ final class RW_Support_Reservations {
 			if ( empty( $rows ) && (int) $subscription_id > 0 ) {
 				$rows = RW_Support_Ledger::rows_for_subscription( $subscription_id );
 			}
-			$rows     = is_array( $rows ) ? $rows : array();
+			$rows     = array_merge( is_array( $rows ) ? $rows : array(), self::pending_holds( $user_id, $now ) );
 			$key      = RW_Support_Sites::host_key( $host );
 			$reserved = '' === $key ? 0 : self::reserved_on( $user_id, $key, $now );
 			$allowed  = $minutes;
@@ -424,7 +442,7 @@ final class RW_Support_Reservations {
 		global $wpdb;
 		$t = RW_DB::table( 'support_reservations' );
 
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND ( expires_at > %s OR settle_plan IS NOT NULL )", (int) $user_id, RW_Support_Sites::host_key( $host ), (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND expires_at > %s AND settle_plan IS NULL", (int) $user_id, RW_Support_Sites::host_key( $host ), (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 	}
 
 	// ----- Internals --------------------------------------------------
@@ -445,7 +463,10 @@ final class RW_Support_Reservations {
 	private static function make_plan( array $res, array $rows, $actual, array $period, $plan_host, $now ) {
 		$id     = (int) $res['id'];
 		$host   = (string) $res['service_host'];
-		$others = max( 0, self::reserved_on( (int) $res['user_id'], $host, $now ) - (int) $res['minutes'] );
+		// Plain reservations still hold their minutes; pending plans are already
+		// in $rows as holds (R2-b). This reservation has no plan yet, so it is
+		// one of the plain ones: leave it out.
+		$others = max( 0, self::reserved_on( (int) $res['user_id'], $host, $now ) - ( strtotime( (string) $res['expires_at'] ) > strtotime( (string) $now ) ? (int) $res['minutes'] : 0 ) );
 		$free   = self::free_minutes( $rows, $host, $plan_host, (int) $res['subscription_id'], $now, $others );
 		$take   = min( (int) $actual, (int) $free['free'] );
 		$result = RW_Support_Balance::usage_for_site( $rows, $take, $period, $now, $host, $plan_host );
@@ -469,6 +490,66 @@ final class RW_Support_Reservations {
 			'unallocated'  => (int) $actual - $spent,
 			'slices'       => $slices,
 		);
+	}
+
+	/**
+	 * R2-b: the unwritten rows of every pending settlement plan of a customer,
+	 * as usage rows, so the pools they will draw from are held pool by pool
+	 * until they are written (or the settlement is reconciled).
+	 *
+	 * @param int    $user_id Customer.
+	 * @param string $now     Datetime.
+	 * @param int    $except  Reservation whose plan to leave out (its own retry).
+	 * @return array<int,array<string,mixed>>
+	 */
+	private static function pending_holds( $user_id, $now, $except = 0 ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'support_reservations' );
+		$list = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$t} WHERE user_id = %d AND status = 'reserved' AND settle_plan IS NOT NULL", (int) $user_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$out  = array();
+		foreach ( (array) $list as $res ) {
+			if ( (int) $res['id'] === (int) $except ) {
+				continue;
+			}
+			$plan    = self::plan_of( $res );
+			$written = self::written_keys( (int) $res['id'] );
+			foreach ( null === $plan ? array() : $plan['slices'] as $slice ) {
+				if ( isset( $written[ (string) $slice['slice_key'] ] ) ) {
+					continue;
+				}
+				$out[] = array(
+					'user_id'         => (int) $res['user_id'],
+					'subscription_id' => (int) $res['subscription_id'],
+					'minutes_delta'   => (int) $slice['minutes_delta'],
+					'credit_type'     => 'usage',
+					'reference'       => (string) $slice['reference'],
+					'service_host'    => isset( $slice['service_host'] ) ? (string) $slice['service_host'] : '',
+					'expires_at'      => isset( $slice['expires_at'] ) ? $slice['expires_at'] : null,
+					'order_item_id'   => null,
+					'created_at'      => (string) $now,
+					'reservation_id'  => (int) $res['id'],
+				);
+			}
+		}
+
+		return $out;
+	}
+
+	/**
+	 * The customer's ledger plus pending plan holds (R2-b).
+	 *
+	 * @param int    $user_id Customer.
+	 * @param string $now     Datetime.
+	 * @param int    $except  Reservation whose plan to leave out.
+	 * @return array<int,array<string,mixed>>|null
+	 */
+	private static function rows_with_holds( $user_id, $now, $except = 0 ) {
+		$rows = RW_Support_Ledger::rows_for_user( (int) $user_id );
+		if ( ! is_array( $rows ) ) {
+			return null;
+		}
+
+		return array_merge( $rows, self::pending_holds( (int) $user_id, $now, $except ) );
 	}
 
 	/**

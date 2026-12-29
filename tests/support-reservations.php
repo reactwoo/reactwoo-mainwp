@@ -277,6 +277,63 @@ $sr_late = '2027-02-01 00:00:00'; // The reservation's own expiry has passed; it
 $sr_sp   = RW_Support_Ledger::consume_for_site( 61, 9101, 90, 'plan.example.com', $sr_plan, array_merge( $sr_period, array() ), '2027-01-30 00:00:00' );
 rw_test( 'SR R3 a started settlement keeps its minutes held after the reservation expiry, until settled or reconciled', 20 === 0 - array_sum( array_map( 'intval', array_column( $sr_sp['slices'], 'minutes_delta' ) ) ) && 0 === RW_Support_Reservations::expire( $sr_late ) );
 
+// ---- R2-b: pending plans hold their pools; a retry never overspends ----------------
+$sr_b_scope = array( 'user_id' => 61, 'subscription_id' => 9101, 'managed_site_id' => 15, 'host' => 'b.example.com', 'plan_host' => $sr_plan );
+$sr_b_packs = static function ( array $packs ) use ( $sr_reset, $sr_ins ) {
+	$sr_reset();
+	foreach ( $packs as $item => $minutes ) {
+		$sr_ins( array( 'minutes_delta' => $minutes, 'credit_type' => 'purchased', 'order_item_id' => $item, 'service_host' => 'b.example.com', 'expires_at' => '2027-0' . ( $item - 696 ) . '-01 00:00:00' ) );
+	}
+};
+$sr_left = static function ( $item ) use ( $sr_now ) {
+	return RW_Support_Balance::pool_left( RW_Support_Ledger::rows_for_user( 61 ), $sr_now, 'purchased:' . $item );
+};
+$sr_b_usage = static function () use ( $sr_q ) {
+	return (int) $sr_q( "SELECT COALESCE(SUM(minutes_delta), 0) FROM rw_support_ledger WHERE credit_type = 'usage' AND service_host = 'b.example.com'" );
+};
+
+// Repro A: packs X30 (701) and Y30 (702); a 40-minute plan pins X-30, Y-10 and fails at its first row.
+$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2aaaa-v1', 40, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+$sr_fa = RW_Support_Reservations::settle( 'q-b2b2aaaa-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+rw_test( 'SR R2-b (I3) while its plan is pending, a reservation is held by its planned rows only, not counted again in reserved_on', 0 === RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now ) );
+$sr_sp1 = RW_Support_Ledger::consume_for_site( 61, 9101, 20, 'b.example.com', $sr_plan, $sr_period, $sr_now );
+$sr_ra  = RW_Support_Reservations::settle( 'q-b2b2aaaa-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+$sr_sp2 = RW_Support_Ledger::consume_for_site( 61, 9101, 20, 'b.example.com', $sr_plan, $sr_period, $sr_now );
+rw_test(
+	'SR R2-b repro A: usage between a failed settlement row and its retry cannot take the pinned pack; the retry settles and no pack goes below zero',
+	'ledger_write_failed' === $sr_fa['state'] && 20 === 0 - array_sum( array_map( 'intval', array_column( $sr_sp1['slices'], 'minutes_delta' ) ) ) && array( 'purchased:702' ) === array_column( $sr_sp1['slices'], 'reference' )
+		&& 'settled' === $sr_ra['state'] && 40 === $sr_ra['settled'] && 20 === $sr_sp2['unallocated'] && -60 === $sr_b_usage() && 0 === $sr_left( 701 ) && 0 === $sr_left( 702 )
+);
+
+// The same, but something writes usage against the pinned pack outside spend(): the retry holds instead of overspending.
+$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2bbbb-v1', 40, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+RW_Support_Reservations::settle( 'q-b2b2bbbb-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+$sr_ins( array( 'minutes_delta' => -20, 'credit_type' => 'usage', 'reference' => 'purchased:701', 'service_host' => 'b.example.com', 'expires_at' => '2027-05-01 00:00:00' ) );
+$sr_rb = RW_Support_Reservations::settle( 'q-b2b2bbbb-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+rw_test( 'SR R2-b a retry whose pinned pack no longer covers it is held as reconcile/pool_short and writes nothing', 'reconcile' === $sr_rb['state'] && 'pool_short' === $sr_rb['reason'] && 10 === $sr_left( 701 ) && -20 === $sr_b_usage() && 'reserved' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-b2b2bbbb-v1'" ) );
+
+// Repro B: 120 minutes (X30, Y30, Z60); a 50-minute quote re-approved to 100 fails at its first row.
+$sr_b_packs( array( 701 => 30, 702 => 30, 703 => 60 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2cccc-v1', 50, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+$sr_fc = RW_Support_Reservations::settle( 'q-b2b2cccc-v1', 100, $sr_period, $sr_plan, 7, $sr_now, 100 );
+$sr_heal();
+$sr_r40 = RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2dddd-v1', 40, $sr_exp, 61, $sr_now );
+$sr_r20 = RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2eeee-v1', 20, $sr_exp, 61, $sr_now );
+$sr_s20 = RW_Support_Reservations::settle( 'q-b2b2eeee-v1', 20, $sr_period, $sr_plan, 7, $sr_now );
+$sr_rc  = RW_Support_Reservations::settle( 'q-b2b2cccc-v1', 100, $sr_period, $sr_plan, 7, $sr_now, 100 );
+rw_test(
+	'SR R2-b repro B: a pending re-approved plan holds all 100 planned minutes, not the 50 reserved; another quote cannot take them; total usage stays within credit',
+	'ledger_write_failed' === $sr_fc['state'] && 'insufficient' === $sr_r40['state'] && 20 === $sr_r40['free'] && 'reserved' === $sr_r20['state'] && 'settled' === $sr_s20['state']
+		&& 'settled' === $sr_rc['state'] && 100 === $sr_rc['settled'] && -120 === $sr_b_usage() && 0 === $sr_left( 701 ) && 0 === $sr_left( 702 ) && 0 === $sr_left( 703 )
+);
+
 // ---- R1-b: no re-entry from the same request ---------------------------------------
 $sr_reset();
 RW_Support_Reservations::reserve( $sr_scope, 'q-ffff1111-v1', 30, $sr_exp, 61, $sr_now );

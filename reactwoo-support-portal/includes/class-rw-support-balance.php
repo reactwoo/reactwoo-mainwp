@@ -413,6 +413,32 @@ class RW_Support_Balance {
 	}
 
 	/**
+	 * Minutes left in the pool a usage reference draws from
+	 * ("included:<period>" or "purchased:<order item>"); 0 when unknown.
+	 *
+	 * @param array<int,array<string,mixed>> $rows
+	 * @param string                         $now
+	 * @param string                         $reference
+	 * @return int
+	 */
+	public static function pool_left( array $rows, $now, $reference ) {
+		$reference = (string) $reference;
+		if ( 0 === strpos( $reference, 'included:' ) ) {
+			return (int) self::included_remainder( $rows, $now );
+		}
+		if ( 0 === strpos( $reference, 'purchased:' ) ) {
+			$id = (int) substr( $reference, strlen( 'purchased:' ) );
+			foreach ( self::purchased_packs( $rows, $now ) as $pack ) {
+				if ( (int) $pack['order_item_id'] === $id ) {
+					return (int) $pack['left'];
+				}
+			}
+		}
+
+		return 0;
+	}
+
+	/**
 	 * @param array<int,array<string,mixed>> $rows
 	 * @param string|null                    $service_host Null keeps every pack. A string keeps that host, including an empty host.
 	 * @return array<int,array<string,mixed>>

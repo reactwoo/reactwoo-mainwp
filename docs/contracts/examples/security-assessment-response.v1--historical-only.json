@@ -1,0 +1,102 @@
+{
+    "schema": "security.assessment-response/v1",
+    "installation_id": "3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c",
+    "portal_site_id": 13,
+    "run_uid": "cccccccccccccccccccccccccccccccc",
+    "request_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "outcome": "accepted",
+    "reason_code": "historical_only",
+    "processed_at": "2027-01-15T08:00:03Z",
+    "results": [
+        {
+            "finding": {
+                "schema": "security.finding/v1",
+                "portal_site_id": 13,
+                "finding_id": "native:13:wp.admin_https_policy",
+                "control_id": "wp.admin_https_policy",
+                "observed_at": "2027-01-15T08:00:01Z",
+                "valid_until": "2027-01-16T08:00:01Z",
+                "state": "pass",
+                "severity": "medium",
+                "source": "wp_native_metadata",
+                "source_revision": "native-policy.v1.1",
+                "evidence_code": "admin_https_forced"
+            },
+            "projection": {
+                "accepted": false,
+                "decision": "ignore",
+                "checkpoint": {
+                    "state": "resolved",
+                    "lastObservedAt": "2027-01-14T08:00:01Z",
+                    "validUntil": "2027-01-15T08:00:01Z",
+                    "reviewRequired": false
+                }
+            },
+            "finding_revision": 1,
+            "verification": {
+                "verified": false,
+                "reason_code": "stale_submission"
+            }
+        },
+        {
+            "finding": {
+                "schema": "security.finding/v1",
+                "portal_site_id": 13,
+                "finding_id": "native:13:wp.debug_display_policy",
+                "control_id": "wp.debug_display_policy",
+                "observed_at": "2027-01-15T08:00:01Z",
+                "valid_until": "2027-01-16T08:00:01Z",
+                "state": "unknown",
+                "severity": "unrated",
+                "source": "wp_native_metadata",
+                "source_revision": "native-policy.v1.1",
+                "evidence_code": "debug_display_unknown"
+            },
+            "projection": {
+                "accepted": false,
+                "decision": "ignore",
+                "checkpoint": {
+                    "state": "unconfirmed",
+                    "lastObservedAt": "2027-01-14T08:00:01Z",
+                    "validUntil": "2027-01-15T08:00:01Z",
+                    "reviewRequired": false
+                }
+            },
+            "finding_revision": 2,
+            "verification": {
+                "verified": false,
+                "reason_code": "stale_submission"
+            }
+        },
+        {
+            "finding": {
+                "schema": "security.finding/v1",
+                "portal_site_id": 13,
+                "finding_id": "native:13:wp.file_edit_policy",
+                "control_id": "wp.file_edit_policy",
+                "observed_at": "2027-01-15T08:00:01Z",
+                "valid_until": "2027-01-16T08:00:01Z",
+                "state": "fail",
+                "severity": "low",
+                "source": "wp_native_metadata",
+                "source_revision": "native-policy.v1.1",
+                "evidence_code": "file_edit_not_disabled"
+            },
+            "projection": {
+                "accepted": false,
+                "decision": "ignore",
+                "checkpoint": {
+                    "state": "open",
+                    "lastObservedAt": "2027-01-14T08:00:01Z",
+                    "validUntil": "2027-01-15T08:00:01Z",
+                    "reviewRequired": false
+                }
+            },
+            "finding_revision": 3,
+            "verification": {
+                "verified": false,
+                "reason_code": "stale_submission"
+            }
+        }
+    ]
+}

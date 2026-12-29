@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-status": "draft",
+  "type": "object",
+  "additionalProperties": false,
+  "$id": "https://reactwoo.com/schemas/connect/security-native-policy-request/v1",
+  "title": "security.native-policy-request/v1",
+  "description": "Canonical compact JSON signed by existing Connect HMAC; site ID must match enrolled site and site header. Never authenticates itself.",
+  "required": [
+    "schema",
+    "portal_site_id",
+    "request_id"
+  ],
+  "properties": {
+    "schema": {
+      "const": "security.native-policy-request/v1"
+    },
+    "portal_site_id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    }
+  }
+}

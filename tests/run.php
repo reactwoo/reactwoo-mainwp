@@ -102,9 +102,14 @@ class WP_REST_Request {
 class WP_REST_Response {
 	private $data;
 	private $status;
-	public function __construct( $data, $status ) {
+	private $headers;
+	public function __construct( $data, $status, $headers = array() ) {
 		$this->data   = $data;
 		$this->status = (int) $status;
+		$this->headers = $headers;
+	}
+	public function get_headers() {
+		return $this->headers;
 	}
 	public function get_data() {
 		return $this->data;
@@ -4160,6 +4165,7 @@ require __DIR__ . '/maintenance-windows.php';
 require __DIR__ . '/account-health.php';
 require __DIR__ . '/customer-report.php';
 require __DIR__ . '/css-balance.php';
+require __DIR__ . '/security-native-route.php';
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

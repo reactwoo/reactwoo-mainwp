@@ -52,7 +52,9 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z][a-z0-9_.]{1,47}$" },
           "version": { "type": "integer", "minimum": 0 },
-          "state": { "enum": ["enabled", "unsupported", "disabled_by_owner", "disabled_origin_changed", "available_not_enabled", "not_entitled"] }
+          "state": { "enum": ["enabled", "unsupported", "disabled_by_owner", "disabled_origin_changed", "available_not_enabled", "not_entitled"] },
+          "revision": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,39}$", "description": "security.native_policy only: the native-policy result revision this connector produces." },
+          "response_signature": { "enum": ["connector_hmac_v1"], "description": "security.native_policy only: the response-signature scheme this connector applies." }
         },
         "additionalProperties": false
       }

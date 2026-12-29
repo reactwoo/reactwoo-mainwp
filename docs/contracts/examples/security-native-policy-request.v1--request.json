@@ -1,0 +1,5 @@
+{
+  "schema": "security.native-policy-request/v1",
+  "portal_site_id": 42,
+  "request_id": "0123456789abcdef0123456789abcdef"
+}

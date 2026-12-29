@@ -108,6 +108,24 @@ class RW_Connector_Profile {
 				'state'   => $state,
 			);
 		}
+		// Native policy assessment (MainWP #73): opt-in by wp-config constant.
+		// Advertises the result revision and response-signature version. A
+		// capability is not authorisation to scan.
+		if ( class_exists( 'RW_Connector_Native_Assessment_Route' ) ) {
+			$state = RW_Connector_Native_Assessment_Route::enabled() ? 'enabled' : 'available_not_enabled';
+			if ( 'enabled' === $state && $owner_off ) {
+				$state = 'disabled_by_owner';
+			} elseif ( 'enabled' === $state && $origin_changed ) {
+				$state = 'disabled_origin_changed';
+			}
+			$out[] = array(
+				'id'                 => 'security.native_policy',
+				'version'            => 1,
+				'state'              => $state,
+				'revision'           => RW_Connector_Security_Assessment::REVISION,
+				'response_signature' => RW_Connector_Native_Assessment_Route::SIGNATURE_VERSION,
+			);
+		}
 
 		return $out;
 	}

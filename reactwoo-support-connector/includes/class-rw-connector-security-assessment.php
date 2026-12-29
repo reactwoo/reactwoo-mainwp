@@ -27,12 +27,7 @@ class RW_Connector_Security_Assessment {
 		if ( is_multisite() ) {
 			return self::snapshot( true, array(), null, null, null, null, $started );
 		}
-		$flags = array(
-			'debug'         => self::flag( 'WP_DEBUG', null ),
-			'debug_display' => self::flag( 'WP_DEBUG_DISPLAY', true ),
-			'file_edit'     => self::flag( 'DISALLOW_FILE_EDIT', false ),
-			'admin_https'   => force_ssl_admin(),
-		);
+		$flags = self::policy_flags();
 		$core = get_bloginfo( 'version', 'raw' );
 		$plugins = null;
 		try {
@@ -58,6 +53,38 @@ class RW_Connector_Security_Assessment {
 			$themes = null;
 		}
 		return self::snapshot( false, $flags, $core, PHP_VERSION, $plugins, $themes, $started );
+	}
+
+	/**
+	 * Read the three policy flags without enumerating installed software.
+	 *
+	 * @return array<string,mixed>
+	 */
+	private static function policy_flags() {
+		return array(
+			'debug'         => self::flag( 'WP_DEBUG', null ),
+			'debug_display' => self::flag( 'WP_DEBUG_DISPLAY', true ),
+			'file_edit'     => self::flag( 'DISALLOW_FILE_EDIT', false ),
+			'admin_https'   => force_ssl_admin(),
+		);
+	}
+
+	/**
+	 * Minimal response for one authenticated request. The route validates the
+	 * correlation ID and binds site ownership; this helper performs no auth.
+	 * This response deliberately excludes all installed component metadata.
+	 *
+	 * @param string $request_id Correlation ID from the validated signed body.
+	 * @return array<string,mixed>
+	 */
+	public static function collect_policy( $request_id ) {
+		$started = time();
+		$multi = is_multisite();
+		$snapshot = self::snapshot( $multi, $multi ? array() : self::policy_flags(), null, null, null, null, $started );
+		unset( $snapshot['inventory'] );
+		$snapshot['schema'] = 'security.native-policy-result/v1';
+		$snapshot['request_id'] = $request_id;
+		return $snapshot;
 	}
 
 	/**

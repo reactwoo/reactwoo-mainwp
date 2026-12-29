@@ -1,0 +1,28 @@
+{
+  "schema": "security.native-policy-result/v1",
+  "source": "wp_native_metadata",
+  "source_revision": "native-policy.v1.1",
+  "observed_at": "2026-12-20T18:00:00Z",
+  "scope": "single_installation",
+  "request_id": "0123456789abcdef0123456789abcdef",
+  "checks": [
+    {
+      "control_id": "wp.debug_display_policy",
+      "state": "fail",
+      "evidence_code": "debug_display_enabled",
+      "severity": "low"
+    },
+    {
+      "control_id": "wp.file_edit_policy",
+      "state": "pass",
+      "evidence_code": "file_edit_disabled",
+      "severity": "informational"
+    },
+    {
+      "control_id": "wp.admin_https_policy",
+      "state": "unknown",
+      "evidence_code": "policy_unobserved",
+      "severity": "unrated"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "x-status": "draft",
+  "type": "object",
+  "additionalProperties": false,
+  "$id": "https://reactwoo.com/schemas/connect/security-native-policy-result/v1",
+  "title": "security.native-policy-result/v1",
+  "description": "Three read-only control observations from an explicitly opted-in, signed request. Scope, timestamp, identity and evidence-state consistency require trusted consumer validation.",
+  "required": [
+    "schema",
+    "source",
+    "source_revision",
+    "observed_at",
+    "scope",
+    "request_id",
+    "checks"
+  ],
+  "properties": {
+    "schema": {
+      "const": "security.native-policy-result/v1"
+    },
+    "source": {
+      "const": "wp_native_metadata"
+    },
+    "source_revision": {
+      "const": "native-policy.v1.1"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    },
+    "scope": {
+      "enum": [
+        "single_installation",
+        "multisite_unverified"
+      ]
+    },
+    "request_id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{32}$"
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "control_id",
+          "state",
+          "severity",
+          "evidence_code"
+        ],
+        "properties": {
+          "control_id": {
+            "enum": [
+              "wp.debug_display_policy",
+              "wp.file_edit_policy",
+              "wp.admin_https_policy"
+            ]
+          },
+          "state": {
+            "enum": [
+              "pass",
+              "fail",
+              "unknown",
+              "manual_required"
+            ]
+          },
+          "severity": {
+            "enum": [
+              "low",
+              "informational",
+              "unrated"
+            ]
+          },
+          "evidence_code": {
+            "enum": [
+              "debug_display_disabled",
+              "debug_display_enabled",
+              "file_edit_disabled",
+              "file_edit_not_disabled",
+              "admin_https_forced",
+              "admin_https_not_forced",
+              "policy_unobserved",
+              "multisite_scope_unverified"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

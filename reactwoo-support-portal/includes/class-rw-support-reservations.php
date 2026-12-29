@@ -431,7 +431,10 @@ final class RW_Support_Reservations {
 	}
 
 	/**
-	 * Minutes held on one website by active reservations.
+	 * Minutes held on one website by active reservations: plain ones, plus
+	 * (N5-1) the unwritten minutes of any reservation whose stored plan can no
+	 * longer be read. Its pools are unknown, so those minutes are held across
+	 * the website until the settlement is reconciled, whatever its expiry.
 	 *
 	 * @param int    $user_id Customer.
 	 * @param string $host    Website.
@@ -440,9 +443,23 @@ final class RW_Support_Reservations {
 	 */
 	public static function reserved_on( $user_id, $host, $now ) {
 		global $wpdb;
-		$t = RW_DB::table( 'support_reservations' );
+		$t    = RW_DB::table( 'support_reservations' );
+		$host = RW_Support_Sites::host_key( $host );
 
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND expires_at > %s AND settle_plan IS NULL", (int) $user_id, RW_Support_Sites::host_key( $host ), (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$plain = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND expires_at > %s AND settle_plan IS NULL", (int) $user_id, $host, (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+
+		$planned = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND settle_plan IS NOT NULL", (int) $user_id, $host ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$broken  = 0;
+		foreach ( (array) $planned as $res ) {
+			$plan = self::plan_of( $res );
+			if ( null === $plan || empty( $plan['unreadable'] ) ) {
+				continue; // A readable plan is held row by row (pending_holds).
+			}
+			$written = 0 - array_sum( array_map( 'intval', self::written_keys( (int) $res['id'] ) ) );
+			$broken += max( 0, (int) $res['minutes'] - $written );
+		}
+
+		return $plain + $broken;
 	}
 
 	// ----- Internals --------------------------------------------------
@@ -577,7 +594,7 @@ final class RW_Support_Reservations {
 		}
 		$plan = json_decode( (string) $res['settle_plan'], true );
 
-		return is_array( $plan ) && isset( $plan['slices'], $plan['spent'], $plan['unallocated'], $plan['actual'] ) && is_array( $plan['slices'] ) ? $plan : array( 'v' => 0, 'slices' => array(), 'spent' => 0, 'unallocated' => 0, 'actual' => -1 );
+		return is_array( $plan ) && isset( $plan['slices'], $plan['spent'], $plan['unallocated'], $plan['actual'] ) && is_array( $plan['slices'] ) ? $plan : array( 'v' => 0, 'slices' => array(), 'spent' => 0, 'unallocated' => 0, 'actual' => -1, 'unreadable' => true );
 	}
 
 	/**

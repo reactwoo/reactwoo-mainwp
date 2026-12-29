@@ -308,6 +308,35 @@ rw_test(
 		&& 'settled' === $sr_ra['state'] && 40 === $sr_ra['settled'] && 20 === $sr_sp2['unallocated'] && -60 === $sr_b_usage() && 0 === $sr_left( 701 ) && 0 === $sr_left( 702 )
 );
 
+// N5-1: a plan that can no longer be read still holds its unwritten minutes (pools unknown, so across the website).
+$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-n51aaaa-v1', 40, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+RW_Support_Reservations::settle( 'q-n51aaaa-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = '{corrupt' WHERE quote_uid = 'q-n51aaaa-v1'" );
+$sr_n51  = RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now );
+$sr_n51s = RW_Support_Ledger::consume_for_site( 61, 9101, 60, 'b.example.com', $sr_plan, $sr_period, $sr_now );
+rw_test( 'SR N5-1 an unreadable plan with nothing written holds all its minutes; other usage gets only the rest', 40 === $sr_n51 && 20 === 0 - array_sum( array_map( 'intval', array_column( $sr_n51s['slices'], 'minutes_delta' ) ) ) && 40 === $sr_n51s['unallocated'] );
+rw_test( 'SR N5-1 the hold does not lapse at the reservation\'s expiry', 40 === RW_Support_Reservations::reserved_on( 61, 'b.example.com', '2027-12-31 00:00:00' ) );
+rw_test( 'SR N5-1 the unreadable plan is still never re-planned', 'reconcile' === RW_Support_Reservations::settle( 'q-n51aaaa-v1', 40, $sr_period, $sr_plan, 7, $sr_now )['state'] );
+
+$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-n51bbbb-v1', 40, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 2 );
+RW_Support_Reservations::settle( 'q-n51bbbb-v1', 40, $sr_period, $sr_plan, 7, $sr_now ); // Writes 30, fails at the second row.
+$sr_heal();
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = 'null' WHERE quote_uid = 'q-n51bbbb-v1'" );
+rw_test( 'SR N5-1 with part written, only the unwritten minutes are held', -30 === $sr_b_usage() && 10 === RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now ) );
+rw_test( 'SR N5-1 a readable pending plan is still not counted in reserved_on (I3)', 0 === ( function () use ( $sr_b_packs, $sr_b_scope, $sr_exp, $sr_now, $sr_fail_slice, $sr_heal, $sr_period, $sr_plan ) {
+	$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+	RW_Support_Reservations::reserve( $sr_b_scope, 'q-n51cccc-v1', 40, $sr_exp, 61, $sr_now );
+	$sr_fail_slice( 1 );
+	RW_Support_Reservations::settle( 'q-n51cccc-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+	$sr_heal();
+	return RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now );
+} )() );
+
 // The same, but something writes usage against the pinned pack outside spend(): the retry holds instead of overspending.
 $sr_b_packs( array( 701 => 30, 702 => 30 ) );
 RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2bbbb-v1', 40, $sr_exp, 61, $sr_now );

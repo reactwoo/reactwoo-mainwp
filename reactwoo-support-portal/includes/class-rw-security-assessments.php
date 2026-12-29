@@ -481,6 +481,14 @@ final class RW_Security_Assessments {
 				$err  = is_array( $data ) && ! empty( $data['code'] ) ? sanitize_key( (string) $data['code'] ) : 'rw_connector_rejected';
 				if ( 404 === $code ) {
 					$last = new WP_Error( $err, 'Not found.', array( 'status' => 404 ) );
+					if ( 'rest_no_route' === $err ) {
+						// N73-1: WordPress itself answered that the route is not
+						// registered (the check is off on the site). Another REST
+						// address reaches the same WordPress, and on plain-permalink
+						// sites /wp-json/ falls through to the home page (HTTP 200),
+						// so stop here: blocked connector_not_enabled.
+						return $last;
+					}
 					continue;
 				}
 				return new WP_Error( $err, 'The website refused the check.', array( 'status' => $code ) );

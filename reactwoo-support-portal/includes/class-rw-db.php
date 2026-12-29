@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_DB {
-	const DB_VERSION = '1.12'; // 1.11: Security Core outbox (#90); 1.12: support reservations (#93).
+	const DB_VERSION = '1.13'; // 1.11: Security Core outbox (#90); 1.12: support reservations (#93); 1.13: settlement plans and ledger slice keys (#93 R2).
 
 	public static function table( $suffix ) {
 		global $wpdb;
@@ -151,7 +151,9 @@ class RW_DB {
 			created_at DATETIME NOT NULL,
 			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			reservation_id BIGINT(20) UNSIGNED DEFAULT NULL,
+			slice_key VARCHAR(80) DEFAULT NULL,
 			PRIMARY KEY  (id),
+			UNIQUE KEY slice_key (slice_key),
 			KEY user_id (user_id),
 			KEY subscription_id (subscription_id),
 			KEY credit_lookup (subscription_id, credit_type, reference),
@@ -264,6 +266,7 @@ class RW_DB {
 			created_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
 			closed_at DATETIME DEFAULT NULL,
 			closed_by BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			settle_plan LONGTEXT DEFAULT NULL,
 			PRIMARY KEY  (id),
 			UNIQUE KEY quote_uid (quote_uid),
 			KEY owner_status (user_id, status),

@@ -70,7 +70,7 @@ class RW_Support_Ledger {
 
 		$table = RW_DB::table( 'support_ledger' );
 		$now   = current_time( 'mysql' );
-		$wpdb->insert(
+		$ok    = $wpdb->insert(
 			$table,
 			array(
 				'user_id'         => (int) $user_id,
@@ -86,11 +86,14 @@ class RW_Support_Ledger {
 				'created_at'      => $now,
 				'created_by'      => (int) $created_by,
 				'reservation_id'  => isset( $row['reservation_id'] ) ? (int) $row['reservation_id'] : null,
+				'slice_key'       => isset( $row['slice_key'] ) ? (string) $row['slice_key'] : null,
 			),
-			array( '%d', '%d', '%d', '%d', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%d', '%d' )
+			array( '%d', '%d', '%d', '%d', '%d', '%d', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s' )
 		);
 
-		return (int) $wpdb->insert_id;
+		// A failed insert leaves insert_id from an earlier statement: never
+		// report that as this row (R2).
+		return false === $ok || (int) $ok < 1 ? 0 : (int) $wpdb->insert_id;
 	}
 
 	/**
@@ -107,19 +110,13 @@ class RW_Support_Ledger {
 	 * @return array{slices:array<int,array<string,mixed>>,unallocated:int,refused:string}
 	 */
 	public static function consume_for_site( $user_id, $subscription_id, $minutes, $context_host, $plan_host, array $period, $now = '', $rows = null ) {
+		unset( $rows ); // R3: always a fresh read under the customer lock.
 		$now = $now ? $now : current_time( 'mysql' );
-		if ( ! is_array( $rows ) ) {
-			$rows = self::rows_for_user( $user_id );
-			if ( empty( $rows ) && (int) $subscription_id > 0 ) {
-				$rows = self::rows_for_subscription( $subscription_id );
-			}
-		}
-		$result = RW_Support_Balance::usage_for_site( $rows, $minutes, $period, $now, $context_host, $plan_host );
-		foreach ( $result['slices'] as $slice ) {
-			self::append( $user_id, $subscription_id, $slice, 0 );
+		if ( ! class_exists( 'RW_Support_Reservations' ) ) {
+			require_once __DIR__ . '/class-rw-support-reservations.php';
 		}
 
-		return $result;
+		return RW_Support_Reservations::spend( $user_id, $subscription_id, $minutes, $context_host, $plan_host, $period, $now );
 	}
 
 	/**

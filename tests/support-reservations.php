@@ -12,8 +12,8 @@ require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-support-re
 
 $sr_file = sys_get_temp_dir() . '/rw-sr-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
 $sr_db   = new RW_SQLite_Wpdb( $sr_file );
-$sr_db->pdo->exec( "CREATE TABLE rw_support_ledger ( id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL DEFAULT 0, managed_site_id INTEGER, order_id INTEGER, order_item_id INTEGER, minutes_delta INTEGER NOT NULL, credit_type VARCHAR(20) NOT NULL, reference VARCHAR(190) NOT NULL DEFAULT '', service_host VARCHAR(190) NOT NULL DEFAULT '', expires_at DATETIME, created_at DATETIME NOT NULL, created_by INTEGER NOT NULL DEFAULT 0, reservation_id INTEGER )" );
-$sr_db->pdo->exec( "CREATE TABLE rw_support_reservations ( id INTEGER PRIMARY KEY AUTOINCREMENT, quote_uid VARCHAR(64) NOT NULL UNIQUE, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL DEFAULT 0, managed_site_id INTEGER NOT NULL, service_host VARCHAR(190) NOT NULL, minutes INTEGER NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'reserved', settled_minutes INTEGER, unallocated_minutes INTEGER, release_reason VARCHAR(40) NOT NULL DEFAULT '', expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL, created_by INTEGER NOT NULL DEFAULT 0, closed_at DATETIME, closed_by INTEGER NOT NULL DEFAULT 0 )" );
+$sr_db->pdo->exec( "CREATE TABLE rw_support_ledger ( id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL DEFAULT 0, managed_site_id INTEGER, order_id INTEGER, order_item_id INTEGER, minutes_delta INTEGER NOT NULL, credit_type VARCHAR(20) NOT NULL, reference VARCHAR(190) NOT NULL DEFAULT '', service_host VARCHAR(190) NOT NULL DEFAULT '', expires_at DATETIME, created_at DATETIME NOT NULL, created_by INTEGER NOT NULL DEFAULT 0, reservation_id INTEGER, slice_key VARCHAR(80) UNIQUE )" );
+$sr_db->pdo->exec( "CREATE TABLE rw_support_reservations ( id INTEGER PRIMARY KEY AUTOINCREMENT, quote_uid VARCHAR(64) NOT NULL UNIQUE, user_id INTEGER NOT NULL, subscription_id INTEGER NOT NULL DEFAULT 0, managed_site_id INTEGER NOT NULL, service_host VARCHAR(190) NOT NULL, minutes INTEGER NOT NULL, status VARCHAR(12) NOT NULL DEFAULT 'reserved', settled_minutes INTEGER, unallocated_minutes INTEGER, release_reason VARCHAR(40) NOT NULL DEFAULT '', expires_at DATETIME NOT NULL, created_at DATETIME NOT NULL, created_by INTEGER NOT NULL DEFAULT 0, closed_at DATETIME, closed_by INTEGER NOT NULL DEFAULT 0, settle_plan TEXT )" );
 
 $sr_saved_wpdb    = isset( $GLOBALS['wpdb'] ) ? $GLOBALS['wpdb'] : null;
 $sr_saved_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
@@ -102,13 +102,13 @@ rw_test( 'SR using more than was approved is refused unless re-approved', 'excee
 $sr_s = RW_Support_Reservations::settle( 'q-ffffffff-v1', 75, $sr_period, $sr_plan, 7, $sr_now, 75 );
 rw_test( 'SR with a re-approved ceiling it spends included minutes then the website\'s pack', 'settled' === $sr_s['state'] && 75 === $sr_s['settled'] && -60 === (int) $sr_q( 'SELECT SUM(minutes_delta) FROM rw_support_ledger WHERE reference LIKE \'included:%\'' ) && -15 === (int) $sr_q( 'SELECT SUM(minutes_delta) FROM rw_support_ledger WHERE reference = \'purchased:501\'' ) );
 
-// Crash after usage rows were written, before the reservation was closed.
+// Usage rows with no settlement plan (written outside settle()): held, never closed short (R2).
 $sr_reset();
 $sr_c = RW_Support_Reservations::reserve( $sr_scope, 'q-gggggggg-v1', 30, $sr_exp, 61, $sr_now );
 RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -25, 'credit_type' => 'usage', 'reference' => 'included:' . $sr_period['start_date'], 'expires_at' => $sr_period['end'], 'reservation_id' => $sr_c['reservation_id'], 'service_host' => 'plan.example.com' ), 7 );
 rw_test( 'SR an interrupted settlement cannot be released or expired away', 'settlement_pending' === RW_Support_Reservations::release( 'q-gggggggg-v1', 'cancelled', 7, $sr_now )['state'] && 0 === RW_Support_Reservations::expire( '2027-02-01 00:00:00' ) );
 $sr_s = RW_Support_Reservations::settle( 'q-gggggggg-v1', 25, $sr_period, $sr_plan, 7, '2027-02-01 00:00:00' );
-rw_test( 'SR retrying an interrupted settlement finishes it without spending again (even after expiry)', 'settled' === $sr_s['state'] && 25 === $sr_s['settled'] && 1 === (int) $sr_q( 'SELECT COUNT(*) FROM rw_support_ledger WHERE credit_type = \'usage\'' ) );
+rw_test( 'SR R2 usage rows without a settlement plan are held for reconciliation, not closed', 'reconcile' === $sr_s['state'] && 'rows_without_plan' === $sr_s['reason'] && 'reserved' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-gggggggg-v1'" ) && 1 === (int) $sr_q( 'SELECT COUNT(*) FROM rw_support_ledger WHERE credit_type = \'usage\'' ) && in_array( 'support_minutes_settle_reconcile', array_column( RW_Audit::$events, 'event' ), true ) );
 
 // Release and expiry.
 $sr_reset();
@@ -147,6 +147,180 @@ $sr_s = RW_Support_Reservations::settle( 'q-mmmmmmmm-v1', 20, $sr_period, $sr_pl
 $sr_db->pdo->exec( 'DROP TRIGGER sr_r1e' );
 rw_test( 'SR R1 an expiry marker set just as usage was written gives way: the usage is settled', 'settled' === $sr_s['state'] && 'settled' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-mmmmmmmm-v1'" ) );
 rw_test( 'SR R4 the DB comment names 1.12 for reservations', false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'until the work is done (1.12).' ) );
+
+// ---- R2: deterministic settlement recovery ------------------------------------------
+$sr_fail_slice = static function ( $n ) use ( $sr_db ) {
+	$sr_db->pdo->exec( "CREATE TRIGGER sr_fail AFTER INSERT ON rw_support_ledger WHEN NEW.slice_key LIKE 'resv:%:" . (int) $n . "' BEGIN SELECT RAISE(ABORT, 'injected'); END" );
+};
+$sr_heal = static function () use ( $sr_db ) {
+	$sr_db->pdo->exec( 'DROP TRIGGER IF EXISTS sr_fail' );
+};
+$sr_usage = static function ( $uid ) use ( $sr_db ) {
+	return $sr_db->get_results( "SELECT l.slice_key, l.minutes_delta, l.reference FROM rw_support_ledger l JOIN rw_support_reservations r ON r.id = l.reservation_id WHERE r.quote_uid = '" . $uid . "' ORDER BY l.slice_key", ARRAY_A );
+};
+// Three planned rows on the plan site: 60 included, 30 from pack 501, 10 from pack 503.
+$sr_three = static function () use ( $sr_reset, $sr_ins, $sr_scope, $sr_exp, $sr_now ) {
+	$sr_reset();
+	$sr_ins( array( 'minutes_delta' => 20, 'credit_type' => 'purchased', 'order_item_id' => 503, 'service_host' => 'plan.example.com', 'expires_at' => '2027-09-01 00:00:00' ) );
+	return RW_Support_Reservations::reserve( $sr_scope, 'q-r2r2r2r2-v1', 100, $sr_exp, 61, $sr_now );
+};
+foreach ( array( 1 => 'first', 2 => 'middle', 3 => 'last' ) as $sr_n => $sr_where ) {
+	$sr_three();
+	$sr_fail_slice( $sr_n );
+	$sr_f = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+	$sr_heal();
+	$sr_after_fail = $sr_usage( 'q-r2r2r2r2-v1' );
+	$sr_rel        = RW_Support_Reservations::release( 'q-r2r2r2r2-v1', 'cancelled', 7, $sr_now );
+	$sr_g          = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+	$sr_done       = $sr_usage( 'q-r2r2r2r2-v1' );
+	rw_test(
+		"SR R2 a failed {$sr_where} insert is reported (never as spent), the hold stays, and a retry writes only the missing planned rows",
+		false === $sr_f['ok'] && 'ledger_write_failed' === $sr_f['state'] && $sr_n - 1 === count( $sr_after_fail ) && 'settlement_pending' === $sr_rel['state']
+			&& 'settled' === $sr_g['state'] && 100 === $sr_g['settled'] && 3 === count( $sr_done ) && -100 === array_sum( array_map( 'intval', array_column( $sr_done, 'minutes_delta' ) ) )
+			&& array( 'included:' . $sr_period['start_date'], 'purchased:501', 'purchased:503' ) === array_column( $sr_done, 'reference' )
+	);
+}
+
+$sr_three();
+$sr_fail_slice( 2 );
+RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+// Something else changes the ledger before the retry: a recalculation would now allocate differently.
+$sr_ins( array( 'minutes_delta' => -30, 'credit_type' => 'adjustment', 'reference' => 'included:' . $sr_period['start_date'], 'expires_at' => $sr_period['end'] ) );
+$sr_g    = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+$sr_done = $sr_usage( 'q-r2r2r2r2-v1' );
+rw_test( 'SR R2 a retry resumes the stored plan; it never allocates again from a later ledger', 'settled' === $sr_g['state'] && array( -60, -30, -10 ) === array_map( 'intval', array_column( $sr_done, 'minutes_delta' ) ) );
+
+$sr_three();
+$sr_fail_slice( 2 );
+RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+$sr_m1 = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 90, $sr_period, $sr_plan, 7, $sr_now );
+$sr_m2 = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, array_merge( $sr_period, array( 'start_date' => '2027-02-03' ) ), $sr_plan, 7, $sr_now );
+$sr_m3 = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, 'other.example.com', 7, $sr_now );
+rw_test(
+	'SR R2 a retry with other minutes, another service period (rollover) or another plan website is held for reconciliation and writes nothing',
+	'reconcile' === $sr_m1['state'] && 'plan_mismatch' === $sr_m1['reason'] && 'reconcile' === $sr_m2['state'] && 'reconcile' === $sr_m3['state'] && 1 === count( $sr_usage( 'q-r2r2r2r2-v1' ) )
+);
+$sr_m4 = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, '2027-07-01 00:00:00' );
+rw_test( 'SR R2 a planned row whose pool has expired before the retry is held, not written', 'reconcile' === $sr_m4['state'] && 'pool_expired' === $sr_m4['reason'] && 1 === count( $sr_usage( 'q-r2r2r2r2-v1' ) ) );
+RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -5, 'credit_type' => 'usage', 'reference' => 'x', 'reservation_id' => (int) $sr_q( "SELECT id FROM rw_support_reservations WHERE quote_uid = 'q-r2r2r2r2-v1'" ), 'slice_key' => 'stray:1' ), 7 );
+$sr_m5 = RW_Support_Reservations::settle( 'q-r2r2r2r2-v1', 100, $sr_period, $sr_plan, 7, $sr_now );
+rw_test( 'SR R2 ledger rows that do not match the plan hold the settlement for reconciliation', 'reconcile' === $sr_m5['state'] && 'ledger_mismatch' === $sr_m5['reason'] && 'reserved' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-r2r2r2r2-v1'" ) );
+
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-plan0000-v1', 30, $sr_exp, 61, $sr_now );
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = '{broken' WHERE quote_uid = 'q-plan0000-v1'" );
+rw_test( 'SR R2 an unreadable plan is held, never re-planned', 'reconcile' === RW_Support_Reservations::settle( 'q-plan0000-v1', 20, $sr_period, $sr_plan, 7, $sr_now )['state'] && 0 === (int) $sr_q( 'SELECT COUNT(*) FROM rw_support_ledger WHERE credit_type = \'usage\'' ) );
+
+$sr_reset();
+RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -1, 'credit_type' => 'usage', 'reference' => 'ok' ), 7 );
+$sr_fail_slice( 9 );
+$sr_db->pdo->exec( "DROP TRIGGER sr_fail; CREATE TRIGGER sr_fail AFTER INSERT ON rw_support_ledger WHEN NEW.reference = 'boom' BEGIN SELECT RAISE(ABORT, 'injected'); END" );
+$sr_bad = RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -1, 'credit_type' => 'usage', 'reference' => 'boom' ), 7 );
+$sr_heal();
+rw_test( 'SR R2 a failed ledger insert returns 0, not the id of an earlier row', 0 === $sr_bad && 1 === (int) $sr_q( "SELECT COUNT(*) FROM rw_support_ledger WHERE reference IN ('ok','boom')" ) );
+
+$sr_reset();
+$sr_db->pdo->exec( "CREATE TRIGGER sr_dup BEFORE INSERT ON rw_support_ledger WHEN NEW.slice_key = 'dup:1' AND EXISTS ( SELECT 1 FROM rw_support_ledger WHERE slice_key = 'dup:1' ) BEGIN SELECT RAISE(ABORT, 'dup'); END" );
+$sr_d1 = RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -1, 'credit_type' => 'usage', 'slice_key' => 'dup:1' ), 7 );
+$sr_d2 = RW_Support_Ledger::append( 61, 9101, array( 'minutes_delta' => -1, 'credit_type' => 'usage', 'slice_key' => 'dup:1' ), 7 );
+$sr_db->pdo->exec( 'DROP TRIGGER sr_dup' );
+rw_test( 'SR R2 a slice key is written once (unique)', $sr_d1 > 0 && 0 === $sr_d2 && 1 === (int) $sr_q( "SELECT COUNT(*) FROM rw_support_ledger WHERE slice_key = 'dup:1'" ) );
+
+// ---- R3: protected reservations ----------------------------------------------------
+$sr_reset();
+$sr_rows0 = RW_Support_Ledger::rows_for_user( 61 );
+$sr_plain = RW_Support_Balance::usage_for_site( $sr_rows0, 75, $sr_period, $sr_now, 'plan.example.com', $sr_plan );
+$sr_sp    = RW_Support_Ledger::consume_for_site( 61, 9101, 75, 'plan.example.com', $sr_plan, $sr_period, $sr_now );
+rw_test( 'SR R3 with no active reservation, ordinary usage spends exactly as before', $sr_plain['slices'] === $sr_sp['slices'] && $sr_plain['unallocated'] === $sr_sp['unallocated'] && '' === $sr_sp['refused'] && -75 === (int) $sr_q( "SELECT SUM(minutes_delta) FROM rw_support_ledger WHERE credit_type = 'usage'" ) );
+
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-r3r3r3r3-v1', 70, $sr_exp, 61, $sr_now );
+$sr_sp = RW_Support_Ledger::consume_for_site( 61, 9101, 40, 'https://plan.example.com/', $sr_plan, $sr_period, $sr_now );
+rw_test( 'SR R3 ordinary usage cannot take minutes an approved quote holds (only the 20 free are spent)', 20 === 0 - array_sum( array_map( 'intval', array_column( $sr_sp['slices'], 'minutes_delta' ) ) ) && 20 === $sr_sp['unallocated'] && 'reserved_for_quote' === $sr_sp['refused'] );
+$sr_s = RW_Support_Reservations::settle( 'q-r3r3r3r3-v1', 70, $sr_period, $sr_plan, 7, $sr_now );
+rw_test( 'SR R3 the protected quote still settles in full', 'settled' === $sr_s['state'] && 70 === $sr_s['settled'] && 0 === $sr_s['unallocated'] );
+$sr_sp = RW_Support_Ledger::consume_for_site( 61, 9101, 45, 'other.example.com', $sr_plan, $sr_period, $sr_now );
+rw_test( 'SR R3 a reservation on one website does not limit another website', 0 === $sr_sp['unallocated'] && '' === $sr_sp['refused'] );
+
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-aaaa3333-v1', 50, $sr_exp, 61, $sr_now );
+RW_Support_Reservations::reserve( $sr_scope, 'q-bbbb3333-v1', 40, $sr_exp, 61, $sr_now );
+$sr_a = RW_Support_Reservations::settle( 'q-aaaa3333-v1', 80, $sr_period, $sr_plan, 7, $sr_now, 80 );
+$sr_b = RW_Support_Reservations::settle( 'q-bbbb3333-v1', 40, $sr_period, $sr_plan, 7, $sr_now );
+rw_test( 'SR R3 a re-approved larger settlement never takes another quote\'s held minutes; the rest is unallocated', 'settled_short' === $sr_a['state'] && 50 === $sr_a['settled'] && 30 === $sr_a['unallocated'] && 'settled' === $sr_b['state'] && 40 === $sr_b['settled'] );
+
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-cccc3333-v1', 70, $sr_exp, 61, $sr_now );
+$sr_c3 = RW_Support_Reservations::settle( 'q-cccc3333-v1', 100, $sr_period, $sr_plan, 7, $sr_now, 100 );
+rw_test( 'SR R3 genuinely unavailable minutes are reported unallocated, not charged', 'settled_short' === $sr_c3['state'] && 90 === $sr_c3['settled'] && 10 === $sr_c3['unallocated'] && -90 === (int) $sr_q( "SELECT SUM(minutes_delta) FROM rw_support_ledger WHERE credit_type = 'usage'" ) && 'already_settled' === RW_Support_Reservations::settle( 'q-cccc3333-v1', 100, $sr_period, $sr_plan, 7, $sr_now, 100 )['state'] );
+
+$sr_reset();
+$sr_ins( array( 'user_id' => 62, 'subscription_id' => 9102, 'minutes_delta' => 20, 'credit_type' => 'purchased', 'order_item_id' => 601, 'service_host' => 'plan.example.com', 'expires_at' => '2027-06-01 00:00:00' ) );
+RW_Support_Reservations::reserve( $sr_scope, 'q-dddd3333-v1', 90, $sr_exp, 61, $sr_now );
+$sr_sp = RW_Support_Ledger::consume_for_site( 62, 9102, 20, 'plan.example.com', '', $sr_period, $sr_now );
+rw_test( 'SR R3 another customer\'s reservation on the same host does not limit this customer', 0 === $sr_sp['unallocated'] && '' === $sr_sp['refused'] );
+
+$sr_reset();
+$sr_locked = true;
+$sr_sp     = RW_Support_Ledger::consume_for_site( 61, 9101, 10, 'plan.example.com', $sr_plan, $sr_period, $sr_now );
+$sr_locked = false;
+rw_test( 'SR R3 ordinary usage takes the same customer lock: busy while a settlement holds it, nothing written', 'busy' === $sr_sp['refused'] && 10 === $sr_sp['unallocated'] && 0 === (int) $sr_q( "SELECT COUNT(*) FROM rw_support_ledger WHERE credit_type = 'usage'" ) );
+
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-eeee3333-v1', 70, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+RW_Support_Reservations::settle( 'q-eeee3333-v1', 70, $sr_period, $sr_plan, 7, $sr_now );
+$sr_heal();
+$sr_late = '2027-02-01 00:00:00'; // The reservation's own expiry has passed; its plan still holds the minutes.
+$sr_sp   = RW_Support_Ledger::consume_for_site( 61, 9101, 90, 'plan.example.com', $sr_plan, array_merge( $sr_period, array() ), '2027-01-30 00:00:00' );
+rw_test( 'SR R3 a started settlement keeps its minutes held after the reservation expiry, until settled or reconciled', 20 === 0 - array_sum( array_map( 'intval', array_column( $sr_sp['slices'], 'minutes_delta' ) ) ) && 0 === RW_Support_Reservations::expire( $sr_late ) );
+
+// ---- R1-b: no re-entry from the same request ---------------------------------------
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-ffff1111-v1', 30, $sr_exp, 61, $sr_now );
+$sr_reentrant = true; // Like MySQL GET_LOCK on one connection.
+$GLOBALS['rw_filters']['rw_support_reservation_lock'] = static function ( $default, $user, $op ) use ( &$sr_locked, &$sr_lock_ok, &$sr_reentrant ) {
+	unset( $default, $user );
+	if ( 'lock' === $op ) {
+		if ( ! $sr_lock_ok || ( $sr_locked && ! $sr_reentrant ) ) {
+			return false;
+		}
+		$sr_locked = true;
+		return true;
+	}
+	$sr_locked = false;
+	return true;
+};
+$sr_nested = array();
+$sr_proxy  = new class( $sr_db, $sr_nested, $sr_scope, $sr_exp, $sr_now, $sr_period, $sr_plan ) {
+	public $inner; public $hook_done = false; public $out; private $a;
+	public function __construct( $inner, &$out, ...$a ) { $this->inner = $inner; $this->out = &$out; $this->a = $a; }
+	public function __get( $n ) { return $this->inner->$n; }
+	public function __set( $n, $v ) { $this->inner->$n = $v; }
+	public function __call( $m, $args ) { return $this->inner->$m( ...$args ); }
+	public function insert( $table, $data, $formats = array() ) {
+		if ( ! $this->hook_done && 'rw_support_ledger' === $table && ! empty( $data['reservation_id'] ) ) {
+			$this->hook_done = true; // Code inside the settlement's ledger write, same connection.
+			list( $scope, $exp, $now, $period, $plan ) = $this->a;
+			$this->out['release'] = RW_Support_Reservations::release( 'q-ffff1111-v1', 'cancelled', 7, $now );
+			$this->out['reserve'] = RW_Support_Reservations::reserve( $scope, 'q-gggg1111-v1', 10, $exp, 61, $now );
+			$this->out['spend']   = RW_Support_Ledger::consume_for_site( 61, 9101, 10, 'plan.example.com', $plan, $period, $now );
+		}
+		return $this->inner->insert( $table, $data, $formats );
+	}
+};
+$GLOBALS['wpdb'] = $sr_proxy;
+$sr_s = RW_Support_Reservations::settle( 'q-ffff1111-v1', 25, $sr_period, $sr_plan, 7, $sr_now );
+$GLOBALS['wpdb'] = $sr_db;
+$sr_reentrant    = false;
+rw_test(
+	'SR R1-b release, reserve and ordinary usage called from inside a settlement on the same connection are refused as busy; the settlement completes',
+	true === $sr_proxy->hook_done && 'busy' === $sr_nested['release']['state'] && 'busy' === $sr_nested['reserve']['state'] && 'busy' === $sr_nested['spend']['refused']
+		&& 'settled' === $sr_s['state'] && 'settled' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-ffff1111-v1'" ) && null === $sr_q( "SELECT id FROM rw_support_reservations WHERE quote_uid = 'q-gggg1111-v1'" ) && false === $sr_locked
+);
+rw_test( 'SR R2 the DB version is 1.13 with plan and slice key columns', false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), "DB_VERSION = '1.13'" ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'UNIQUE KEY slice_key (slice_key)' ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'settle_plan LONGTEXT DEFAULT NULL' ) );
 
 // Wiring.
 $sr_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-support-reservations.php' );

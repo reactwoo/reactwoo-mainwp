@@ -9,14 +9,25 @@
  *   website (included minutes only for the plan's own website, plus packs
  *   bought for that website, minus every other active reservation on the
  *   same website) and records a reservation. Idempotent on quote_uid.
- * - settle: writes ordinary `usage` rows through the existing spending path
+ * - settle: works out the usage once, through the existing spending path
  *   (RW_Support_Balance::usage_for_site), capped at the reserved minutes
- *   unless more were re-approved, and tags them with reservation_id. A
- *   settlement interrupted after the usage rows were written is finished on
- *   retry without spending twice.
+ *   unless more were re-approved and never taking minutes another active
+ *   reservation holds. It stores that plan on the reservation before writing
+ *   anything (R2). Each planned usage row has its own slice_key, unique in the
+ *   ledger, so a retry writes only the planned rows still missing and never
+ *   allocates again from a later ledger. Every insert is checked. A plan that
+ *   no longer fits (other actual minutes, another period or plan website, a
+ *   pool that has expired, or ledger rows that do not match the plan) is held
+ *   for reconciliation; it is never closed short.
+ * - spend (R3): ordinary usage on a website, under the same lock, cannot use
+ *   minutes held by an active reservation there. With no active reservation
+ *   it spends exactly as before.
  * - release: frees the minutes (declined, cancelled, superseded).
  * - A reservation past expires_at is no longer counted and cannot be
- *   settled; expire() marks such rows.
+ *   settled; expire() marks such rows. A reservation with a settlement plan
+ *   keeps counting until it is settled or reconciled.
+ * - One per-customer lock covers reserve, spend, settle and release, and it is
+ *   never taken twice in one request (R1-b).
  *
  * Not registered with any hook and not reachable from requests. Callers
  * pass facts they have verified themselves (owner, plan, website, period).
@@ -36,6 +47,9 @@ require_once __DIR__ . '/class-rw-support-balance.php';
 final class RW_Support_Reservations {
 
 	const LOCK_TIMEOUT = 5;
+
+	/** @var array<int,true> Customer locks this request holds (R1-b: never re-entered). */
+	private static $held = array();
 	const MAX_MINUTES  = 100000;
 	const UID_RE       = '/^[a-z0-9][a-z0-9:._-]{7,63}$/';
 
@@ -170,7 +184,7 @@ final class RW_Support_Reservations {
 	 */
 	public static function settle( $quote_uid, $actual, array $period, $plan_host, $actor, $now, $approved_minutes = 0 ) {
 		$out = array( 'ok' => false, 'state' => 'invalid', 'settled' => 0, 'unallocated' => 0 );
-		if ( ! self::valid_uid( $quote_uid ) || ! is_int( $actual ) || $actual < 0 || $actual > self::MAX_MINUTES || ! self::valid_time( $now ) ) {
+		if ( ! self::valid_uid( $quote_uid ) || ! is_int( $actual ) || $actual < 0 || $actual > self::MAX_MINUTES || ! self::valid_time( $now ) || empty( $period['start_date'] ) ) {
 			return $out;
 		}
 		$res = self::get( $quote_uid );
@@ -192,10 +206,13 @@ final class RW_Support_Reservations {
 			if ( 'reserved' !== $res['status'] ) {
 				return array_merge( $out, array( 'state' => 'closed_' . $res['status'] ) );
 			}
-			$id      = (int) $res['id'];
-			$written = self::spent_for( $id );
-			if ( null === $written ) {
-				// Not interrupted: check expiry and cap, then spend.
+			$id   = (int) $res['id'];
+			$plan = self::plan_of( $res );
+			if ( null === $plan ) {
+				if ( null !== self::spent_for( $id ) ) {
+					// Usage rows with no plan: nothing says what was meant. Hold.
+					return self::reconcile( $res, 'rows_without_plan', $out );
+				}
 				if ( strtotime( (string) $res['expires_at'] ) <= strtotime( (string) $now ) ) {
 					return array_merge( $out, array( 'state' => 'expired' ) );
 				}
@@ -203,35 +220,115 @@ final class RW_Support_Reservations {
 				if ( $actual > $ceiling ) {
 					return array_merge( $out, array( 'state' => 'exceeds_approval' ) );
 				}
-				$rows   = RW_Support_Ledger::rows_for_user( $user );
-				$result = RW_Support_Balance::usage_for_site( is_array( $rows ) ? $rows : array(), $actual, $period, $now, (string) $res['service_host'], (string) $plan_host );
-				foreach ( $result['slices'] as $slice ) {
-					$slice['reservation_id']  = $id;
-					$slice['managed_site_id'] = (int) $res['managed_site_id'];
-					RW_Support_Ledger::append( $user, (int) $res['subscription_id'], $slice, (int) $actor );
+				$rows = RW_Support_Ledger::rows_for_user( $user );
+				if ( ! is_array( $rows ) ) {
+					return array_merge( $out, array( 'state' => 'ledger_unavailable' ) );
 				}
-				$spent       = $actual - (int) $result['unallocated'];
-				$unallocated = (int) $result['unallocated'];
-			} else {
-				// Interrupted after the usage rows were written: finish, never spend twice.
-				$spent       = $written;
-				$unallocated = max( 0, $actual - $written );
+				$plan = self::make_plan( $res, $rows, $actual, $period, (string) $plan_host, $now );
+				if ( ! self::store_plan( $id, $plan ) ) {
+					return self::conflict( $res, 0, $out );
+				}
+			} elseif ( ! self::plan_fits( $plan, $res, $actual, $period, (string) $plan_host ) ) {
+				return self::reconcile( $res, 'plan_mismatch', $out );
 			}
-			$closing = array( 'settled_minutes' => $spent, 'unallocated_minutes' => $unallocated );
-			// The usage is written, so settle it. expire() can only have marked
-			// it in the moment before the rows were written; that marker gives
-			// way to the settlement. Any other change is a conflict (QA R1).
-			if ( ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing ) && ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing, 'expired' ) ) {
-				$now_res = self::get( $quote_uid );
-				self::audit( 'support_minutes_settle_conflict', array( 'reservation_id' => $id, 'managed_site_id' => (int) $res['managed_site_id'], 'minutes' => $spent, 'status' => null === $now_res ? 'missing' : (string) $now_res['status'] ) );
 
-				return array( 'ok' => false, 'state' => 'conflict', 'settled' => $spent, 'unallocated' => $unallocated );
+			// Write the planned rows still missing; never anything else.
+			$written = self::written_keys( $id );
+			foreach ( $plan['slices'] as $slice ) {
+				if ( isset( $written[ $slice['slice_key'] ] ) ) {
+					continue;
+				}
+				if ( ! empty( $slice['expires_at'] ) && strtotime( (string) $slice['expires_at'] ) <= strtotime( (string) $now ) ) {
+					return self::reconcile( $res, 'pool_expired', $out );
+				}
+				$row                    = $slice;
+				$row['reservation_id']  = $id;
+				$row['managed_site_id'] = (int) $res['managed_site_id'];
+				if ( RW_Support_Ledger::append( $user, (int) $res['subscription_id'], $row, (int) $actor ) <= 0 && ! isset( self::written_keys( $id )[ $slice['slice_key'] ] ) ) {
+					self::audit( 'support_minutes_settle_write_failed', array( 'reservation_id' => $id, 'managed_site_id' => (int) $res['managed_site_id'] ) );
+
+					return array_merge( $out, array( 'state' => 'ledger_write_failed' ) );
+				}
+			}
+			if ( ! self::ledger_matches_plan( $id, $plan ) ) {
+				return self::reconcile( $res, 'ledger_mismatch', $out );
+			}
+
+			$spent       = (int) $plan['spent'];
+			$unallocated = (int) $plan['unallocated'];
+			$closing     = array( 'settled_minutes' => $spent, 'unallocated_minutes' => $unallocated );
+			// expire() may only have marked it in the moment before the plan
+			// was stored; that marker gives way. Any other change is a conflict (R1).
+			if ( ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing ) && ! self::close( $id, 'settled', (int) $actor, (string) $now, $closing, 'expired' ) ) {
+				return self::conflict( $res, $spent, array_merge( $out, array( 'settled' => $spent, 'unallocated' => $unallocated ) ) );
 			}
 			self::audit( 'support_minutes_settled', array( 'reservation_id' => $id, 'managed_site_id' => (int) $res['managed_site_id'], 'minutes' => $spent, 'unallocated' => $unallocated ) );
 
 			return array( 'ok' => true, 'state' => $unallocated > 0 ? 'settled_short' : 'settled', 'settled' => $spent, 'unallocated' => $unallocated );
 		} finally {
 			self::unlock( $user );
+		}
+	}
+
+	/**
+	 * Ordinary support usage on one website (R3). Same per-customer lock as
+	 * reservations, fresh ledger read, and minutes held by active
+	 * reservations on that website are not spent. With no active reservation
+	 * there it spends exactly what RW_Support_Balance::usage_for_site() gives.
+	 * Every insert is checked; only rows actually written count as spent.
+	 *
+	 * @param int                  $user_id         Customer.
+	 * @param int                  $subscription_id Plan (0 for standalone minutes).
+	 * @param int                  $minutes         Minutes used.
+	 * @param mixed                $host            Website.
+	 * @param mixed                $plan_host       Plan website ('' when none).
+	 * @param array<string,string> $period          Service period.
+	 * @param string               $now             Ledger-local datetime.
+	 * @return array{slices:array<int,array<string,mixed>>,unallocated:int,refused:string}
+	 */
+	public static function spend( $user_id, $subscription_id, $minutes, $host, $plan_host, array $period, $now ) {
+		$user_id = (int) $user_id;
+		$minutes = max( 0, (int) $minutes );
+		$none    = array( 'slices' => array(), 'unallocated' => $minutes, 'refused' => '' );
+		if ( $user_id <= 0 || $minutes <= 0 ) {
+			return $none;
+		}
+		if ( ! self::lock( $user_id ) ) {
+			return array_merge( $none, array( 'refused' => 'busy' ) );
+		}
+		try {
+			$rows = RW_Support_Ledger::rows_for_user( $user_id );
+			if ( empty( $rows ) && (int) $subscription_id > 0 ) {
+				$rows = RW_Support_Ledger::rows_for_subscription( $subscription_id );
+			}
+			$rows     = is_array( $rows ) ? $rows : array();
+			$key      = RW_Support_Sites::host_key( $host );
+			$reserved = '' === $key ? 0 : self::reserved_on( $user_id, $key, $now );
+			$allowed  = $minutes;
+			if ( $reserved > 0 ) {
+				$free    = self::free_minutes( $rows, $key, (string) $plan_host, (int) $subscription_id, $now, $reserved );
+				$allowed = min( $minutes, (int) $free['free'] );
+			}
+			$result = RW_Support_Balance::usage_for_site( $rows, $allowed, $period, $now, $host, $plan_host );
+			$done   = array();
+			foreach ( $result['slices'] as $slice ) {
+				if ( RW_Support_Ledger::append( $user_id, (int) $subscription_id, $slice, 0 ) <= 0 ) {
+					self::audit( 'support_minutes_spend_write_failed', array( 'user_id' => $user_id ) );
+					$spent = 0 - array_sum( array_map( 'intval', array_column( $done, 'minutes_delta' ) ) );
+
+					return array( 'slices' => $done, 'unallocated' => $minutes - $spent, 'refused' => 'ledger_write_failed' );
+				}
+				$done[] = $slice;
+			}
+			$spent   = 0 - array_sum( array_map( 'intval', array_column( $done, 'minutes_delta' ) ) );
+			$refused = (string) $result['refused'];
+			if ( '' === $refused && $allowed < $minutes && $spent < $minutes ) {
+				$refused = 'reserved_for_quote';
+			}
+
+			return array( 'slices' => $done, 'unallocated' => $minutes - $spent, 'refused' => $refused );
+		} finally {
+			self::unlock( $user_id );
 		}
 	}
 
@@ -272,8 +369,8 @@ final class RW_Support_Reservations {
 			if ( 'reserved' !== $res['status'] ) {
 				return array( 'ok' => false, 'state' => 'closed_' . $res['status'] );
 			}
-			if ( null !== self::spent_for( (int) $res['id'] ) ) {
-				// Usage was written by an interrupted settlement: finish that instead.
+			if ( null !== self::plan_of( $res ) || null !== self::spent_for( (int) $res['id'] ) ) {
+				// A settlement has started: finish or reconcile that instead.
 				return array( 'ok' => false, 'state' => 'settlement_pending' );
 			}
 			if ( ! self::close( (int) $res['id'], 'released', (int) $actor, (string) $now, array( 'release_reason' => $reason ) ) ) {
@@ -300,7 +397,7 @@ final class RW_Support_Reservations {
 		$t = RW_DB::table( 'support_reservations' );
 		$l = RW_DB::table( 'support_ledger' );
 
-		return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'expired', closed_at = %s WHERE status = 'reserved' AND expires_at <= %s AND id NOT IN ( SELECT reservation_id FROM {$l} WHERE reservation_id IS NOT NULL )", $now, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own tables.
+		return (int) $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET status = 'expired', closed_at = %s WHERE status = 'reserved' AND expires_at <= %s AND settle_plan IS NULL AND id NOT IN ( SELECT reservation_id FROM {$l} WHERE reservation_id IS NOT NULL )", $now, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own tables.
 	}
 
 	/**
@@ -327,10 +424,169 @@ final class RW_Support_Reservations {
 		global $wpdb;
 		$t = RW_DB::table( 'support_reservations' );
 
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND expires_at > %s", (int) $user_id, RW_Support_Sites::host_key( $host ), (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT COALESCE(SUM(minutes), 0) FROM {$t} WHERE user_id = %d AND service_host = %s AND status = 'reserved' AND ( expires_at > %s OR settle_plan IS NOT NULL )", (int) $user_id, RW_Support_Sites::host_key( $host ), (string) $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 	}
 
 	// ----- Internals --------------------------------------------------
+
+	/**
+	 * The plan for this settlement (R2): the usage worked out once, with one
+	 * slice_key per row. Other active reservations on the website keep their
+	 * minutes; what does not fit is unallocated.
+	 *
+	 * @param array<string,mixed>            $res       Reservation.
+	 * @param array<int,array<string,mixed>> $rows      Fresh customer ledger.
+	 * @param int                            $actual    Minutes used.
+	 * @param array<string,string>           $period    Period.
+	 * @param string                         $plan_host Plan website.
+	 * @param string                         $now       Datetime.
+	 * @return array<string,mixed>
+	 */
+	private static function make_plan( array $res, array $rows, $actual, array $period, $plan_host, $now ) {
+		$id     = (int) $res['id'];
+		$host   = (string) $res['service_host'];
+		$others = max( 0, self::reserved_on( (int) $res['user_id'], $host, $now ) - (int) $res['minutes'] );
+		$free   = self::free_minutes( $rows, $host, $plan_host, (int) $res['subscription_id'], $now, $others );
+		$take   = min( (int) $actual, (int) $free['free'] );
+		$result = RW_Support_Balance::usage_for_site( $rows, $take, $period, $now, $host, $plan_host );
+		$slices = array();
+		foreach ( array_values( $result['slices'] ) as $n => $slice ) {
+			$slice['slice_key'] = 'resv:' . $id . ':' . ( $n + 1 );
+			$slices[]           = $slice;
+		}
+		$spent = 0 - array_sum( array_map( 'intval', array_column( $slices, 'minutes_delta' ) ) );
+
+		return array(
+			'v'            => 1,
+			'reservation'  => $id,
+			'user_id'      => (int) $res['user_id'],
+			'site'         => (int) $res['managed_site_id'],
+			'host'         => $host,
+			'plan_host'    => RW_Support_Sites::host_key( $plan_host ),
+			'period_start' => (string) $period['start_date'],
+			'actual'       => (int) $actual,
+			'spent'        => $spent,
+			'unallocated'  => (int) $actual - $spent,
+			'slices'       => $slices,
+		);
+	}
+
+	/**
+	 * Store the plan once, before any usage row is written.
+	 *
+	 * @param int                 $id   Reservation.
+	 * @param array<string,mixed> $plan Plan.
+	 * @return bool
+	 */
+	private static function store_plan( $id, array $plan ) {
+		global $wpdb;
+		$t    = RW_DB::table( 'support_reservations' );
+		$json = wp_json_encode( $plan );
+
+		return is_string( $json ) && 1 === (int) $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET settle_plan = %s WHERE id = %d AND status = 'reserved' AND settle_plan IS NULL", $json, (int) $id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * @param array<string,mixed> $res Reservation.
+	 * @return array<string,mixed>|null
+	 */
+	private static function plan_of( array $res ) {
+		if ( empty( $res['settle_plan'] ) ) {
+			return null;
+		}
+		$plan = json_decode( (string) $res['settle_plan'], true );
+
+		return is_array( $plan ) && isset( $plan['slices'], $plan['spent'], $plan['unallocated'], $plan['actual'] ) && is_array( $plan['slices'] ) ? $plan : array( 'v' => 0, 'slices' => array(), 'spent' => 0, 'unallocated' => 0, 'actual' => -1 );
+	}
+
+	/**
+	 * A stored plan still describes this settlement.
+	 *
+	 * @param array<string,mixed>  $plan      Plan.
+	 * @param array<string,mixed>  $res       Reservation.
+	 * @param int                  $actual    Minutes used (this call).
+	 * @param array<string,string> $period    Period (this call).
+	 * @param string               $plan_host Plan website (this call).
+	 * @return bool
+	 */
+	private static function plan_fits( array $plan, array $res, $actual, array $period, $plan_host ) {
+		return 1 === (int) ( $plan['v'] ?? 0 )
+			&& (int) $plan['actual'] === (int) $actual
+			&& (int) ( $plan['reservation'] ?? 0 ) === (int) $res['id']
+			&& (int) ( $plan['user_id'] ?? 0 ) === (int) $res['user_id']
+			&& (int) ( $plan['site'] ?? 0 ) === (int) $res['managed_site_id']
+			&& (string) ( $plan['host'] ?? '' ) === (string) $res['service_host']
+			&& (string) ( $plan['period_start'] ?? '' ) === (string) $period['start_date']
+			&& (string) ( $plan['plan_host'] ?? '' ) === RW_Support_Sites::host_key( $plan_host );
+	}
+
+	/**
+	 * slice_key => minutes_delta of the rows written for a reservation.
+	 *
+	 * @param int $id Reservation.
+	 * @return array<string,int>
+	 */
+	private static function written_keys( $id ) {
+		global $wpdb;
+		$l    = RW_DB::table( 'support_ledger' );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT slice_key, minutes_delta FROM {$l} WHERE reservation_id = %d", (int) $id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$out  = array();
+		foreach ( (array) $rows as $r ) {
+			$out[ (string) $r['slice_key'] ] = (int) $r['minutes_delta'];
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Exactly the planned rows, with the planned minutes, are in the ledger.
+	 *
+	 * @param int                 $id   Reservation.
+	 * @param array<string,mixed> $plan Plan.
+	 * @return bool
+	 */
+	private static function ledger_matches_plan( $id, array $plan ) {
+		$written = self::written_keys( $id );
+		if ( count( $written ) !== count( $plan['slices'] ) ) {
+			return false;
+		}
+		foreach ( $plan['slices'] as $slice ) {
+			if ( ! array_key_exists( (string) $slice['slice_key'], $written ) || (int) $written[ (string) $slice['slice_key'] ] !== (int) $slice['minutes_delta'] ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Hold a settlement that cannot be finished safely (R2).
+	 *
+	 * @param array<string,mixed>                                      $res    Reservation.
+	 * @param string                                                   $why    Reason.
+	 * @param array{ok:bool,state:string,settled:int,unallocated:int} $out    Result shape.
+	 * @return array{ok:bool,state:string,settled:int,unallocated:int,reason:string}
+	 */
+	private static function reconcile( array $res, $why, array $out ) {
+		self::audit( 'support_minutes_settle_reconcile', array( 'reservation_id' => (int) $res['id'], 'managed_site_id' => (int) $res['managed_site_id'], 'reason' => (string) $why ) );
+
+		return array_merge( $out, array( 'state' => 'reconcile', 'reason' => (string) $why ) );
+	}
+
+	/**
+	 * The reservation changed under the settlement (R1).
+	 *
+	 * @param array<string,mixed>                                      $res   Reservation.
+	 * @param int                                                      $spent Minutes written.
+	 * @param array{ok:bool,state:string,settled:int,unallocated:int} $out   Result shape.
+	 * @return array{ok:bool,state:string,settled:int,unallocated:int}
+	 */
+	private static function conflict( array $res, $spent, array $out ) {
+		$now_res = self::get( (string) $res['quote_uid'] );
+		self::audit( 'support_minutes_settle_conflict', array( 'reservation_id' => (int) $res['id'], 'managed_site_id' => (int) $res['managed_site_id'], 'minutes' => (int) $spent, 'status' => null === $now_res ? 'missing' : (string) $now_res['status'] ) );
+
+		return array_merge( $out, array( 'ok' => false, 'state' => 'conflict' ) );
+	}
 
 	/**
 	 * Minutes already written for a reservation, or null when none.
@@ -384,13 +640,24 @@ final class RW_Support_Reservations {
 	 * @return bool
 	 */
 	private static function lock( $user_id ) {
-		$custom = apply_filters( 'rw_support_reservation_lock', null, (int) $user_id, 'lock' );
-		if ( null !== $custom ) {
-			return (bool) $custom;
+		$user_id = (int) $user_id;
+		if ( isset( self::$held[ $user_id ] ) ) {
+			// R1-b: MySQL GET_LOCK is re-entrant on one connection. A nested
+			// call from inside a settlement (same request) must not proceed.
+			return false;
 		}
-		global $wpdb;
+		$custom = apply_filters( 'rw_support_reservation_lock', null, $user_id, 'lock' );
+		if ( null !== $custom ) {
+			$got = (bool) $custom;
+		} else {
+			global $wpdb;
+			$got = '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::lock_name( $user_id ), self::LOCK_TIMEOUT ) );
+		}
+		if ( $got ) {
+			self::$held[ $user_id ] = true;
+		}
 
-		return '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::lock_name( $user_id ), self::LOCK_TIMEOUT ) );
+		return $got;
 	}
 
 	/**
@@ -398,6 +665,7 @@ final class RW_Support_Reservations {
 	 * @return void
 	 */
 	private static function unlock( $user_id ) {
+		unset( self::$held[ (int) $user_id ] );
 		$custom = apply_filters( 'rw_support_reservation_lock', null, (int) $user_id, 'unlock' );
 		if ( null !== $custom ) {
 			return;

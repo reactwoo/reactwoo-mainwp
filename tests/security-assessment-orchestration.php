@@ -245,6 +245,31 @@ foreach ( array( 60 => 'succeeded', 61 => 'failed' ) as $sa_d => $sa_want ) {
 	$sa_t = $sa_db->get_results( 'SELECT status, error_code, started_at, received_at FROM rw_security_runs', 'ARRAY_A' )[0];
 	rw_test( "SA a {$sa_d} s collection is {$sa_want} (limit 60 s), with both times stored", $sa_want === $sa_t['status'] && strtotime( $sa_t['received_at'] . ' UTC' ) - strtotime( $sa_t['started_at'] . ' UTC' ) === $sa_d && ( 'succeeded' === $sa_want || 0 === strpos( $sa_t['error_code'], 'invalid_response:' ) ) );
 }
+// N73-1: the real transport, plain permalinks behind a front controller: the
+// first address (?rest_route=) gets WordPress's JSON rest_no_route 404, and
+// /wp-json/ falls through to the home page with HTTP 200.
+$sa_n73_calls                  = array();
+$GLOBALS['rw_request_handler'] = static function ( $url ) use ( &$sa_n73_calls ) {
+	$sa_n73_calls[] = $url;
+	if ( false !== strpos( $url, 'rest_route=' ) ) {
+		return array( 'response' => array( 'code' => 404 ), 'body' => '{"code":"rest_no_route","message":"No route was found matching the URL and request method.","data":{"status":404}}' );
+	}
+	return array( 'response' => array( 'code' => 200 ), 'body' => '<!doctype html><html><body>Home</body></html>' );
+};
+$sa_n73 = RW_Security_Assessments::transport( 'https://plain.example.com', '{}', 13, str_repeat( 'k', 64 ) );
+rw_test( 'SA N73-1 a JSON rest_no_route 404 from the first address is final (no fall-through to the home page)', is_wp_error( $sa_n73 ) && 'rest_no_route' === $sa_n73->get_error_code() && 1 === count( $sa_n73_calls ) && 'not_enabled' === RW_Security_Assessment_Policy::classify( $sa_n73 ) );
+$sa_n73_calls                  = array();
+$GLOBALS['rw_request_handler'] = static function ( $url ) use ( &$sa_n73_calls ) {
+	$sa_n73_calls[] = $url;
+	if ( false !== strpos( $url, 'rest_route=' ) ) {
+		return array( 'response' => array( 'code' => 404 ), 'body' => '<html>Not Found</html>' ); // A server 404, not WordPress.
+	}
+	return array( 'response' => array( 'code' => 200 ), 'body' => '{"ok":true}', 'headers' => array( RW_Security_Assessment_Policy::SIGNATURE_HEADER => 'sig' ) );
+};
+$sa_n73b = RW_Security_Assessments::transport( 'https://pretty.example.com', '{}', 13, str_repeat( 'k', 64 ) );
+rw_test( 'SA N73-1 any other 404 still tries the next address', is_array( $sa_n73b ) && 200 === $sa_n73b['status'] && 2 === count( $sa_n73_calls ) );
+unset( $GLOBALS['rw_request_handler'] );
+
 $sa_reset();
 RW_Security_Assessments::configure( 13, true, 'weekly', $sa_owner, $sa_now );
 $sa_reply = new WP_Error( 'rest_no_route', 'No route was found matching the URL and request method.', array( 'status' => 404 ) );

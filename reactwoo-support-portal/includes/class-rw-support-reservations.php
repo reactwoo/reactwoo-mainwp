@@ -92,7 +92,8 @@ final class RW_Support_Reservations {
 	/**
 	 * Minutes that balance screens must take off what they show for one
 	 * website (N5-2): unwritten minutes of pending settlement plans, per pool,
-	 * plus plain and unreadable reservations on the website, taken from its
+	 * plus plain and unreadable reservations on the website (or each website
+	 * when the host is empty), taken from its
 	 * included minutes first and then its purchased minutes, as spending does.
 	 * With no reservations (the dormant default) both are 0.
 	 *
@@ -144,6 +145,28 @@ final class RW_Support_Reservations {
 			$take      = $included ? min( $reserved, $inc_left ) : 0;
 			$out['included']  += $take;
 			$out['purchased'] += min( $reserved - $take, $pur_left );
+		} else {
+			// N102-1: the empty-host fallback shows totals, not a site.
+			// Preserve each website's allocation and don't consume another
+			// website's or unassigned purchased packs to cover its hold.
+			global $wpdb;
+			$t         = RW_DB::table( 'support_reservations' );
+			$sites     = $wpdb->get_results( $wpdb->prepare( "SELECT DISTINCT service_host FROM {$t} WHERE user_id = %d AND status = 'reserved' AND ( expires_at > %s OR settle_plan IS NOT NULL )", $user_id, (string) $now ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$available = array_merge( $rows, $holds );
+			foreach ( (array) $sites as $site ) {
+				$site_host = RW_Support_Sites::host_key( $site['service_host'] );
+				if ( '' === $site_host ) {
+					continue;
+				}
+				$reserved = self::reserved_on( $user_id, $site_host, $now );
+				$take     = '' !== $plan_host && RW_Support_Sites::hosts_match( $site_host, $plan_host ) ? min( $reserved, $inc_left ) : 0;
+				$inc_left -= $take;
+				$out['included'] += $take;
+				$site_left = max( 0, (int) RW_Support_Balance::purchased_remainder_for_host( $available, $now, $site_host ) );
+				$take      = min( $reserved - $take, $site_left, $pur_left );
+				$pur_left -= $take;
+				$out['purchased'] += $take;
+			}
 		}
 
 		return $out;

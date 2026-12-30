@@ -304,14 +304,16 @@ class RW_Portal_Sites_Admin {
 			}
 		}
 		$now       = current_time( 'mysql' );
-		$host      = class_exists( 'RW_Support_Sites' ) ? RW_Support_Sites::host_key( $site_url ) : '';
-		$plan_host = '';
-		if ( '' !== $host && function_exists( 'wcs_get_subscription' ) && class_exists( 'RW_Support_Sites' ) ) {
+		$host           = class_exists( 'RW_Support_Sites' ) ? RW_Support_Sites::host_key( $site_url ) : '';
+		$plan_host      = '';
+		$hold_plan_host = '';
+		if ( function_exists( 'wcs_get_subscription' ) && class_exists( 'RW_Support_Sites' ) ) {
 			$subscription = wcs_get_subscription( $subscription_id );
 			if ( is_object( $subscription ) ) {
-				$plan      = RW_Support_Sites::plan_site( $subscription );
-				$plan_host = $plan['host'];
-				if ( in_array( $plan['status'], array( 'empty', 'disagree' ), true ) ) {
+				$plan           = RW_Support_Sites::plan_site( $subscription );
+				$hold_plan_host = $plan['host'];
+				$plan_host      = '' !== $host ? $hold_plan_host : '';
+				if ( '' !== $host && in_array( $plan['status'], array( 'empty', 'disagree' ), true ) ) {
 					RW_Support_Sites::flag_plan( $subscription_id, $user_id, $plan['status'] );
 				}
 			}
@@ -319,7 +321,7 @@ class RW_Portal_Sites_Admin {
 		$parts = array();
 		$included_here = '' === $plan_host || ( '' !== $host && class_exists( 'RW_Support_Sites' ) && RW_Support_Sites::hosts_match( $host, $plan_host ) );
 		// N5-2: minutes held by reservations and pending settlements are not available.
-		$held = class_exists( 'RW_Support_Reservations' ) && $user_id > 0 ? RW_Support_Reservations::view_holds( (int) $user_id, (int) $subscription_id, $host, $plan_host, $now ) : array( 'included' => 0, 'purchased' => 0 );
+		$held = class_exists( 'RW_Support_Reservations' ) && $user_id > 0 ? RW_Support_Reservations::view_holds( (int) $user_id, (int) $subscription_id, $host, $hold_plan_host, $now ) : array( 'included' => 0, 'purchased' => 0 );
 		$balances['included']  = max( 0, (int) $balances['included'] - $held['included'] );
 		$balances['purchased'] = max( 0, (int) $balances['purchased'] - ( '' === $host ? $held['purchased'] : 0 ) );
 		if ( $included_here && (int) $balances['included'] > 0 ) {

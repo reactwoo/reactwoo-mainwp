@@ -363,6 +363,41 @@ rw_test( 'SR N5-2 shown minutes equal the free minutes spending allows', ( 60 - 
 $sr_ent = RW_Site_Entitlement::support_minutes( (object) array( 'subscription_id' => 9101, 'user_id' => 61, 'site_url' => 'https://plan.example.com/' ), strtotime( $sr_now . ' UTC' ) );
 rw_test( 'SR N5-2 the site entitlement view shows what is left after the hold', array( 'included' => 0, 'purchased' => 20 ) === $sr_ent );
 
+rw_test( 'SR N102-1 empty-host totals subtract plan-site and other-site plain holds once', array( 'included' => 60, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+// Keep the plan-site hold even when its settlement plan is unreadable and expired.
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = '', expires_at = '2027-01-01 00:00:00' WHERE quote_uid = 'q-n52aaaa-v1'" );
+rw_test( 'SR N102-1 unreadable expired plan keeps the customer total hold', array( 'included' => 60, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET expires_at = '2027-01-01 00:00:00' WHERE quote_uid = 'q-n52bbbb-v1'" );
+rw_test( 'SR N102-1 expired plain hold is not subtracted from customer totals', array( 'included' => 60, 'purchased' => 10 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET status = 'released' WHERE quote_uid = 'q-n52aaaa-v1'" );
+rw_test( 'SR N102-1 released damaged fixture does not affect customer totals', array( 'included' => 0, 'purchased' => 0 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_other, 'q-n102aaa-v1', 30, $sr_exp, 61, $sr_now );
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = '0', minutes = 60 WHERE quote_uid = 'q-n102aaa-v1'" );
+$sr_ins( array( 'minutes_delta' => 25, 'credit_type' => 'purchased', 'order_item_id' => 503, 'service_host' => '', 'expires_at' => '2027-06-01 00:00:00' ) );
+rw_test( 'SR N102-1 an oversized damaged hold cannot draw included, unassigned or another site purchased minutes', array( 'included' => 0, 'purchased' => 45 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-n102bbb-v1', 40, $sr_exp, 61, $sr_now );
+$sr_db->pdo->exec( "UPDATE rw_support_reservations SET settle_plan = '0' WHERE quote_uid = 'q-n102bbb-v1'" );
+$sr_n102_id = (int) $sr_q( "SELECT id FROM rw_support_reservations WHERE quote_uid = 'q-n102bbb-v1'" );
+$sr_db->pdo->exec( "INSERT INTO rw_support_ledger (user_id, subscription_id, minutes_delta, credit_type, reference, service_host, expires_at, created_at, reservation_id, slice_key) VALUES (61, 9101, -30, 'usage', 'included:{$sr_period['start_date']}', 'plan.example.com', '{$sr_period['end']}', '{$sr_now}', {$sr_n102_id}, 'resv:n102:1')" );
+rw_test( 'SR N102-1 partially written unreadable plan subtracts only its unwritten minutes', array( 'included' => 10, 'purchased' => 0 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+
+
+// Exercise the actual empty-site admin label and entitlement fallback with a live-clock fixture.
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-sites-admin.php';
+$sr_db->pdo->exec( 'DELETE FROM rw_support_ledger' );
+$sr_db->pdo->exec( 'DELETE FROM rw_support_reservations' );
+$sr_live_now = current_time( 'mysql' );
+$sr_live_exp = gmdate( 'Y-m-d H:i:s', strtotime( $sr_live_now . ' UTC' ) + 86400 * 7 );
+$sr_ins( array( 'minutes_delta' => 60, 'credit_type' => 'purchased', 'order_item_id' => 502, 'service_host' => 'other.example.com', 'expires_at' => $sr_live_exp ) );
+$sr_label = new ReflectionMethod( 'RW_Portal_Sites_Admin', 'support_label' );
+$sr_label->setAccessible( true );
+rw_test( 'SR N102-1 dormant empty-site label stays unchanged', '60 purchased' === $sr_label->invoke( null, 9101, '', 61 ) );
+$sr_r = RW_Support_Reservations::reserve( $sr_other, 'q-n102ddd-v1', 40, $sr_live_exp, 61, $sr_live_now );
+rw_test( 'SR N102-1 empty-site admin label displays only the unreserved purchased minutes', true === $sr_r['ok'] && '20 purchased' === $sr_label->invoke( null, 9101, '', 61 ) );
+rw_test( 'SR N102-1 empty-site entitlement displays only the unreserved purchased minutes', array( 'included' => 0, 'purchased' => 20 ) === RW_Site_Entitlement::support_minutes( (object) array( 'subscription_id' => 9101, 'user_id' => 61, 'site_url' => '' ), strtotime( $sr_live_now . ' UTC' ) ) );
+
 $sr_b_packs( array( 701 => 30, 702 => 30 ) );
 RW_Support_Reservations::reserve( $sr_b_scope, 'q-n52cccc-v1', 40, $sr_exp, 61, $sr_now );
 $sr_fail_slice( 1 );
@@ -370,8 +405,11 @@ RW_Support_Reservations::settle( 'q-n52cccc-v1', 40, $sr_period, $sr_plan, 7, $s
 $sr_heal();
 rw_test( 'SR N5-2 a pending settlement plan is taken off per pool, without double counting', array( 'included' => 0, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, 'b.example.com', $sr_plan, $sr_now ) && 0 === RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now ) );
 rw_test( 'SR N5-2 the customer-wide total also takes off pending holds', 40 === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now )['purchased'] );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-n102ccc-v1', 10, $sr_exp, 61, $sr_now );
+rw_test( 'SR N102-1 aggregate combines a pending plan and plain hold without counting plan twice', array( 'included' => 0, 'purchased' => 50 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
 $sr_src_acc = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-account.php' );
 $sr_src_adm = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-sites-admin.php' );
+rw_test( 'SR N102-1 the empty-URL admin and entitlement resolve the plan host for holds without changing label context', false !== strpos( $sr_src_adm, '$host, $hold_plan_host, $now' ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-entitlement.php' ), '$host, $hold_plan_host, $mysql' ) );
 rw_test( 'SR N5-2 the account page and the sites admin also take holds off', false !== strpos( $sr_src_acc, 'RW_Support_Reservations::view_holds(' ) && false !== strpos( $sr_src_acc, '$purchased_remaining = max( 0, (int) $purchased_remaining - $held[\'purchased\'] );' ) && false !== strpos( $sr_src_adm, 'RW_Support_Reservations::view_holds(' ) && false !== strpos( $sr_src_adm, "purchased_remainder_for_host( \$rows, \$now, \$host ) - \$held['purchased'] )" ) );
 
 // The same, but something writes usage against the pinned pack outside spend(): the retry holds instead of overspending.

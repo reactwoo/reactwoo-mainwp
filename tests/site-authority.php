@@ -54,7 +54,7 @@ $sa2_ok     = static function ( $stamp, $id = 81, $sub = null ) use ( $sa2_site,
 
 // ---- The snapshot ----
 $sa2_a = $sa2_cur();
-rw_contract_sample( 'security-authority.v1', 'writes-allowed', $sa2_a );
+// No contract sample yet: the security-authority/v1 schema is published once ChatGPT reconciles the contract.
 rw_test( 'AUTH a site gets a connect.security-authority/v1 snapshot bound to installation, site, tenant, subscription, epochs and credential generation', is_array( $sa2_a ) && 'connect.security-authority/v1' === $sa2_a['schema'] && RW_SECURITY_INSTALLATION_ID === $sa2_a['installation_id'] && 81 === $sa2_a['portal_site_id'] && 12 === $sa2_a['tenant_id'] && 900 === $sa2_a['subscription_id'] && 1 === $sa2_a['site_epoch'] && 1 === $sa2_a['portal_epoch'] && false === $sa2_a['portal_paused'] && str_repeat( 'a1', 16 ) === $sa2_a['credential_generation'] && true === $sa2_a['writes_allowed'] && array() === $sa2_a['reasons'] );
 rw_test( 'AUTH the snapshot carries no secret, host, URL or minutes', false === strpos( (string) wp_json_encode( $sa2_a ), 'example.com' ) && ! array_key_exists( 'site_url', $sa2_a ) && ! array_key_exists( 'allowances', $sa2_a ) );
 rw_test( 'AUTH repeated reads are stable and the stamp passes', $sa2_a === $sa2_cur() && true === $sa2_ok( $sa2_stamp( $sa2_a ) ) );

@@ -14,6 +14,7 @@ final class RW_Portal {
 	public static function init() {
 		self::load_dependencies();
 		RW_DB::maybe_upgrade();
+		RW_Site_Authority::register(); // Dormant: records authority epochs only.
 		RW_Tokens::register();
 		RW_Subscriptions::register();
 		RW_Support_Allowance::register();
@@ -97,7 +98,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-email-sender.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-backup-destination.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-entitlement.php';
-		require_once RW_PORTAL_DIR . 'includes/class-rw-site-authority.php'; // Dormant: nothing calls it yet.
+		require_once RW_PORTAL_DIR . 'includes/class-rw-site-authority.php'; // Dormant: records epochs; no route or fence uses it.
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-security.php';

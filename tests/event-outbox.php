@@ -45,6 +45,7 @@ if ( ! class_exists( 'RW_SQLite_Wpdb' ) ) {
 			);
 		}
 		public function query( $sql ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			try {
 				return $this->pdo->exec( $sql );
 			} catch ( PDOException $e ) {
@@ -58,17 +59,21 @@ if ( ! class_exists( 'RW_SQLite_Wpdb' ) ) {
 			return false;
 		}
 		public function get_results( $sql, $output = 'OBJECT' ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			return $this->pdo->query( $sql )->fetchAll( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
 		}
 		public function get_row( $sql, $output = 'OBJECT' ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			$r = $this->pdo->query( $sql )->fetch( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
 			return false === $r ? null : $r;
 		}
 		public function get_var( $sql ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			$r = $this->pdo->query( $sql )->fetchColumn();
 			return false === $r ? null : $r;
 		}
 		public function get_col( $sql ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_COLUMN, 0 );
 		}
 		public function insert( $table, $data, $formats = array() ) {

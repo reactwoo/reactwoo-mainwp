@@ -280,11 +280,13 @@ class RW_DB {
 		$authority_sql   = "CREATE TABLE {$authority_table} (
 			site_id BIGINT(20) UNSIGNED NOT NULL,
 			epoch BIGINT(20) UNSIGNED NOT NULL DEFAULT 1,
-			fingerprint CHAR(64) NOT NULL,
+			fingerprint VARCHAR(64) NOT NULL DEFAULT '',
 			updated_at DATETIME NOT NULL,
 			PRIMARY KEY  (site_id)
 		) {$charset_collate};";
 		dbDelta( $authority_sql );
+		// Writes missed before the table existed can't matter (no stamp was ever issued).
+		delete_option( 'rw_site_authority_degraded' );
 
 		update_option( 'rw_portal_db_version', self::DB_VERSION );
 	}

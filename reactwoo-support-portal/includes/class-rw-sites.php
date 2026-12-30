@@ -128,7 +128,16 @@ class RW_Sites {
 			(int) $subscription_id
 		);
 
-		return (int) $wpdb->query( $query );
+		$authority = class_exists( 'RW_Site_Authority' );
+		if ( $authority ) {
+			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // Before (dormant fence).
+		}
+		$changed = (int) $wpdb->query( $query );
+		if ( $authority ) {
+			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // And after.
+		}
+
+		return $changed;
 	}
 
 	public static function get_stale_sites( $max_age_seconds ) {
@@ -191,17 +200,27 @@ class RW_Sites {
 		global $wpdb;
 
 		$table = RW_DB::table( 'managed_sites' );
+		// Authority epochs advance before and after an authority change (dormant fence).
+		$authority = class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::touches_authority( $data );
+		if ( $authority ) {
+			RW_Site_Authority::advance_site( (int) $site_id );
+		}
 
 		$data['updated_at'] = current_time( 'mysql', true );
 		$formats            = self::build_formats( $data );
 
-		return (bool) $wpdb->update(
+		$ok = (bool) $wpdb->update(
 			$table,
 			$data,
 			array( 'id' => $site_id ),
 			$formats,
 			array( '%d' )
 		);
+		if ( $authority ) {
+			RW_Site_Authority::advance_site( (int) $site_id );
+		}
+
+		return $ok;
 	}
 
 	public static function update_status_by_subscription( $subscription_id, $status, array $exclude_statuses = array( 'disconnected' ) ) {
@@ -232,7 +251,16 @@ class RW_Sites {
 			$values
 		);
 
-		return (int) $wpdb->query( $query );
+		$authority = class_exists( 'RW_Site_Authority' );
+		if ( $authority ) {
+			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // Before (dormant fence).
+		}
+		$changed = (int) $wpdb->query( $query );
+		if ( $authority ) {
+			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // And after.
+		}
+
+		return $changed;
 	}
 
 	public static function update_identity( $site_id, array $identity ) {

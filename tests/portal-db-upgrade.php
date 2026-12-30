@@ -31,6 +31,10 @@ function update_option( $k, $v ) {
 	$GLOBALS['rw_options'][ $k ] = $v;
 	return true;
 }
+function delete_option( $k ) {
+	unset( $GLOBALS['rw_options'][ $k ] );
+	return true;
+}
 
 final class RW_Upgrade_Wpdb {
 	public $prefix  = 'wp_';
@@ -85,8 +89,10 @@ if ( version_compare( RW_DB::DB_VERSION, '1.11', '>' ) ) {
 if ( version_compare( RW_DB::DB_VERSION, '1.13', '>' ) ) {
 	$GLOBALS['rw_delta_sql']                       = array();
 	$GLOBALS['rw_options']['rw_portal_db_version'] = '1.13';
+	$GLOBALS['rw_options']['rw_site_authority_degraded'] = '2026-12-30T00:00:00+00:00';
 	RW_DB::maybe_upgrade();
 	rw_upgrade_test( 'upgrading from 1.13 creates the site authority table', 1 === preg_match( '/CREATE TABLE wp_rw_site_authority \([^;]*epoch BIGINT\(20\) UNSIGNED NOT NULL DEFAULT 1[^;]*PRIMARY KEY  \(site_id\)/s', $delta() ) && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
+	rw_upgrade_test( 'creating the authority table clears a degraded flag from before it existed', false === get_option( 'rw_site_authority_degraded' ) );
 }
 
 // Once upgraded, nothing runs again.

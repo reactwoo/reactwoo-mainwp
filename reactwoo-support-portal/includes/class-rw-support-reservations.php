@@ -90,6 +90,66 @@ final class RW_Support_Reservations {
 	}
 
 	/**
+	 * Minutes that balance screens must take off what they show for one
+	 * website (N5-2): unwritten minutes of pending settlement plans, per pool,
+	 * plus plain and unreadable reservations on the website, taken from its
+	 * included minutes first and then its purchased minutes, as spending does.
+	 * With no reservations (the dormant default) both are 0.
+	 *
+	 * @param int    $user_id         Customer.
+	 * @param int    $subscription_id Plan.
+	 * @param string $host            Website ('' for the customer's totals).
+	 * @param string $plan_host       Plan website ('' when none).
+	 * @param string $now             Ledger-local datetime.
+	 * @return array{included:int,purchased:int}
+	 */
+	public static function view_holds( $user_id, $subscription_id, $host, $plan_host, $now ) {
+		$out     = array( 'included' => 0, 'purchased' => 0 );
+		$user_id = (int) $user_id;
+		if ( $user_id <= 0 || ! class_exists( 'RW_Support_Ledger' ) || ! class_exists( 'RW_Support_Balance' ) ) {
+			return $out;
+		}
+		$rows = RW_Support_Ledger::rows_for_user( $user_id );
+		if ( ! is_array( $rows ) ) {
+			return $out;
+		}
+		$holds     = self::pending_holds( $user_id, $now );
+		$host      = RW_Support_Sites::host_key( $host );
+		$plan_host = RW_Support_Sites::host_key( $plan_host );
+		$mine      = static function ( array $list ) use ( $subscription_id ) {
+			return array_values(
+				array_filter(
+					$list,
+					static function ( $r ) use ( $subscription_id ) {
+						return (int) ( $r['subscription_id'] ?? 0 ) === (int) $subscription_id;
+					}
+				)
+			);
+		};
+		$plan_rows = $mine( $rows );
+		$inc_now   = max( 0, (int) RW_Support_Balance::included_remainder( $plan_rows, $now ) );
+		$inc_left  = max( 0, (int) RW_Support_Balance::included_remainder( array_merge( $plan_rows, $mine( $holds ) ), $now ) );
+		if ( '' === $host ) {
+			$pur_now  = max( 0, (int) RW_Support_Balance::purchased_remainder( $rows, $now ) );
+			$pur_left = max( 0, (int) RW_Support_Balance::purchased_remainder( array_merge( $rows, $holds ), $now ) );
+		} else {
+			$pur_now  = max( 0, (int) RW_Support_Balance::purchased_remainder_for_host( $rows, $now, $host ) );
+			$pur_left = max( 0, (int) RW_Support_Balance::purchased_remainder_for_host( array_merge( $rows, $holds ), $now, $host ) );
+		}
+		$out['included']  = $inc_now - $inc_left;
+		$out['purchased'] = $pur_now - $pur_left;
+		if ( '' !== $host ) {
+			$reserved  = self::reserved_on( $user_id, $host, $now );
+			$included  = '' === $plan_host || RW_Support_Sites::hosts_match( $host, $plan_host );
+			$take      = $included ? min( $reserved, $inc_left ) : 0;
+			$out['included']  += $take;
+			$out['purchased'] += min( $reserved - $take, $pur_left );
+		}
+
+		return $out;
+	}
+
+	/**
 	 * Hold minutes for a quote.
 	 *
 	 * @param array<string,mixed> $scope  user_id, subscription_id, managed_site_id, host, plan_host (verified by the caller).
@@ -589,7 +649,10 @@ final class RW_Support_Reservations {
 	 * @return array<string,mixed>|null
 	 */
 	private static function plan_of( array $res ) {
-		if ( empty( $res['settle_plan'] ) ) {
+		// Only NULL means "no plan" (N101-1): store_plan() always writes JSON, so
+		// '' or '0' is damage, not absence. It is unreadable, keeps its hold and
+		// cannot be released, like the SQL (settle_plan IS NULL) already treats it.
+		if ( ! isset( $res['settle_plan'] ) ) {
 			return null;
 		}
 		$plan = json_decode( (string) $res['settle_plan'], true );

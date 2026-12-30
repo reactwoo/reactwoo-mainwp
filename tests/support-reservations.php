@@ -337,6 +337,43 @@ rw_test( 'SR N5-1 a readable pending plan is still not counted in reserved_on (I
 	return RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now );
 } )() );
 
+// N101-1: a present but empty plan ('' or '0') is damage, not "no plan": it keeps its hold and cannot be released.
+foreach ( array( '', '0' ) as $sr_n101 ) {
+	$sr_reset();
+	RW_Support_Reservations::reserve( $sr_scope, 'q-n101aaa-v1', 40, $sr_exp, 61, $sr_now );
+	$sr_db->pdo->prepare( "UPDATE rw_support_reservations SET settle_plan = ? WHERE quote_uid = 'q-n101aaa-v1'" )->execute( array( $sr_n101 ) );
+	$sr_n101r = RW_Support_Reservations::release( 'q-n101aaa-v1', 'cancelled', 7, $sr_now );
+	rw_test( "SR N101-1 settle_plan '{$sr_n101}' holds its minutes and cannot be released", 40 === RW_Support_Reservations::reserved_on( 61, 'plan.example.com', $sr_now ) && true !== $sr_n101r['ok'] && 'reserved' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-n101aaa-v1'" ) && 'reconcile' === RW_Support_Reservations::settle( 'q-n101aaa-v1', 40, $sr_period, $sr_plan, 7, $sr_now )['state'] );
+	rw_test( "SR N101-1 settle_plan '{$sr_n101}' is not expired away", 0 === RW_Support_Reservations::expire( '2027-12-31 00:00:00' ) );
+}
+
+// N5-2: balance screens take off reservations and pending holds, so what they show is what spending allows.
+$sr_reset();
+rw_test( 'SR N5-2 with no reservations (dormant) nothing is taken off', array( 'included' => 0, 'purchased' => 0 ) === RW_Support_Reservations::view_holds( 61, 9101, 'plan.example.com', $sr_plan, $sr_now ) && array( 'included' => 0, 'purchased' => 0 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+RW_Support_Reservations::reserve( $sr_scope, 'q-n52aaaa-v1', 70, $sr_exp, 61, $sr_now );
+RW_Support_Reservations::reserve( $sr_other, 'q-n52bbbb-v1', 30, $sr_exp, 61, $sr_now );
+$sr_v1   = RW_Support_Reservations::view_holds( 61, 9101, 'plan.example.com', $sr_plan, $sr_now );
+$sr_v2   = RW_Support_Reservations::view_holds( 61, 9101, 'other.example.com', $sr_plan, $sr_now );
+$sr_rows = RW_Support_Ledger::rows_for_user( 61 );
+$sr_ff1  = RW_Support_Reservations::free_minutes( $sr_rows, 'plan.example.com', $sr_plan, 9101, $sr_now, RW_Support_Reservations::reserved_on( 61, 'plan.example.com', $sr_now ) );
+$sr_ff2  = RW_Support_Reservations::free_minutes( $sr_rows, 'other.example.com', $sr_plan, 9101, $sr_now, RW_Support_Reservations::reserved_on( 61, 'other.example.com', $sr_now ) );
+rw_test( 'SR N5-2 a plain reservation is taken from included minutes first, then purchased (plan site)', array( 'included' => 60, 'purchased' => 10 ) === $sr_v1 );
+rw_test( 'SR N5-2 on another site it comes from that site\'s purchased minutes only', array( 'included' => 0, 'purchased' => 30 ) === $sr_v2 );
+rw_test( 'SR N5-2 shown minutes equal the free minutes spending allows', ( 60 - $sr_v1['included'] ) + ( 30 - $sr_v1['purchased'] ) === $sr_ff1['free'] && ( 45 - $sr_v2['purchased'] ) === $sr_ff2['free'] );
+$sr_ent = RW_Site_Entitlement::support_minutes( (object) array( 'subscription_id' => 9101, 'user_id' => 61, 'site_url' => 'https://plan.example.com/' ), strtotime( $sr_now . ' UTC' ) );
+rw_test( 'SR N5-2 the site entitlement view shows what is left after the hold', array( 'included' => 0, 'purchased' => 20 ) === $sr_ent );
+
+$sr_b_packs( array( 701 => 30, 702 => 30 ) );
+RW_Support_Reservations::reserve( $sr_b_scope, 'q-n52cccc-v1', 40, $sr_exp, 61, $sr_now );
+$sr_fail_slice( 1 );
+RW_Support_Reservations::settle( 'q-n52cccc-v1', 40, $sr_period, $sr_plan, 7, $sr_now ); // Plan pins 701 -30 and 702 -10, nothing written.
+$sr_heal();
+rw_test( 'SR N5-2 a pending settlement plan is taken off per pool, without double counting', array( 'included' => 0, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, 'b.example.com', $sr_plan, $sr_now ) && 0 === RW_Support_Reservations::reserved_on( 61, 'b.example.com', $sr_now ) );
+rw_test( 'SR N5-2 the customer-wide total also takes off pending holds', 40 === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now )['purchased'] );
+$sr_src_acc = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-account.php' );
+$sr_src_adm = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-sites-admin.php' );
+rw_test( 'SR N5-2 the account page and the sites admin also take holds off', false !== strpos( $sr_src_acc, 'RW_Support_Reservations::view_holds(' ) && false !== strpos( $sr_src_acc, '$purchased_remaining = max( 0, (int) $purchased_remaining - $held[\'purchased\'] );' ) && false !== strpos( $sr_src_adm, 'RW_Support_Reservations::view_holds(' ) && false !== strpos( $sr_src_adm, "purchased_remainder_for_host( \$rows, \$now, \$host ) - \$held['purchased'] )" ) );
+
 // The same, but something writes usage against the pinned pack outside spend(): the retry holds instead of overspending.
 $sr_b_packs( array( 701 => 30, 702 => 30 ) );
 RW_Support_Reservations::reserve( $sr_b_scope, 'q-b2b2bbbb-v1', 40, $sr_exp, 61, $sr_now );

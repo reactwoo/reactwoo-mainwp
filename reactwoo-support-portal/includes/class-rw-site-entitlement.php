@@ -145,6 +145,12 @@ class RW_Site_Entitlement {
 
 		$out['included']  = $included_here ? max( 0, (int) $balances['included'] ) : 0;
 		$out['purchased'] = '' !== $host ? max( 0, (int) RW_Support_Balance::purchased_remainder_for_host( $rows, $mysql, $host ) ) : max( 0, (int) $balances['purchased'] );
+		// N5-2: minutes held by reservations and pending settlements are not available.
+		if ( class_exists( 'RW_Support_Reservations' ) ) {
+			$held             = RW_Support_Reservations::view_holds( (int) $site->user_id, (int) $site->subscription_id, $host, $plan_host, $mysql );
+			$out['included']  = max( 0, $out['included'] - ( $included_here ? $held['included'] : 0 ) );
+			$out['purchased'] = max( 0, $out['purchased'] - $held['purchased'] );
+		}
 
 		return $out;
 	}

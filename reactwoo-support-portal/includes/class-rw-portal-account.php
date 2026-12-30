@@ -1217,6 +1217,12 @@ class RW_Portal_Account {
 			} else {
 				$purchased_remaining = (int) $balances['purchased'];
 			}
+			// N5-2: minutes held by reservations and pending settlements are not available.
+			if ( class_exists( 'RW_Support_Reservations' ) ) {
+				$held                = RW_Support_Reservations::view_holds( (int) $user_id, (int) $subscription_id, isset( $context_host ) ? (string) $context_host : '', $plan_host, $now );
+				$included_remaining  = max( 0, $included_remaining - $held['included'] );
+				$purchased_remaining = max( 0, (int) $purchased_remaining - $held['purchased'] );
+			}
 		}
 
 		$report_data = ( 'connected' === $state && $site && class_exists( 'RW_Portal_Reports' ) ) ? RW_Portal_Reports::requested( $site, $user_id ) : null;

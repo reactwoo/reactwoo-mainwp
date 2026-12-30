@@ -318,6 +318,10 @@ class RW_Portal_Sites_Admin {
 		}
 		$parts = array();
 		$included_here = '' === $plan_host || ( '' !== $host && class_exists( 'RW_Support_Sites' ) && RW_Support_Sites::hosts_match( $host, $plan_host ) );
+		// N5-2: minutes held by reservations and pending settlements are not available.
+		$held = class_exists( 'RW_Support_Reservations' ) && $user_id > 0 ? RW_Support_Reservations::view_holds( (int) $user_id, (int) $subscription_id, $host, $plan_host, $now ) : array( 'included' => 0, 'purchased' => 0 );
+		$balances['included']  = max( 0, (int) $balances['included'] - $held['included'] );
+		$balances['purchased'] = max( 0, (int) $balances['purchased'] - ( '' === $host ? $held['purchased'] : 0 ) );
 		if ( $included_here && (int) $balances['included'] > 0 ) {
 			$label = (int) $balances['included'] . ' included';
 			if ( '' !== $plan_host ) {
@@ -326,7 +330,7 @@ class RW_Portal_Sites_Admin {
 			$parts[] = $label;
 		}
 		if ( '' !== $host && class_exists( 'RW_Support_Balance' ) ) {
-			$purchased = RW_Support_Balance::purchased_remainder_for_host( $rows, $now, $host );
+			$purchased = max( 0, RW_Support_Balance::purchased_remainder_for_host( $rows, $now, $host ) - $held['purchased'] );
 			if ( $purchased > 0 ) {
 				$parts[] = $purchased . ' purchased for ' . $host;
 			}

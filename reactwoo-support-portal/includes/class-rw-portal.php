@@ -97,6 +97,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-email-sender.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-backup-destination.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-entitlement.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-site-authority.php'; // Dormant: nothing calls it yet.
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-security.php';

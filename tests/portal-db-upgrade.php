@@ -82,6 +82,13 @@ if ( version_compare( RW_DB::DB_VERSION, '1.11', '>' ) ) {
 	rw_upgrade_test( 'upgrading from 1.11 creates the support reservations table and ledger column', false !== strpos( $delta(), 'CREATE TABLE wp_rw_support_reservations' ) && 1 === preg_match( '/CREATE TABLE wp_rw_support_ledger \([^;]*reservation_id/s', $delta() ) && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
 }
 
+if ( version_compare( RW_DB::DB_VERSION, '1.13', '>' ) ) {
+	$GLOBALS['rw_delta_sql']                       = array();
+	$GLOBALS['rw_options']['rw_portal_db_version'] = '1.13';
+	RW_DB::maybe_upgrade();
+	rw_upgrade_test( 'upgrading from 1.13 creates the site authority table', 1 === preg_match( '/CREATE TABLE wp_rw_site_authority \([^;]*epoch BIGINT\(20\) UNSIGNED NOT NULL DEFAULT 1[^;]*PRIMARY KEY  \(site_id\)/s', $delta() ) && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
+}
+
 // Once upgraded, nothing runs again.
 $GLOBALS['rw_delta_sql'] = array();
 RW_DB::maybe_upgrade();

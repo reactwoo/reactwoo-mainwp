@@ -4151,6 +4151,7 @@ require __DIR__ . '/s1-unversioned-components.php';
 require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
+require __DIR__ . '/site-authority.php'; // After event-outbox.php (RW_SQLite_Wpdb).
 require __DIR__ . '/security-assessment-orchestration.php';
 require __DIR__ . '/security-submissions.php';
 require __DIR__ . '/security-checks-panel.php';

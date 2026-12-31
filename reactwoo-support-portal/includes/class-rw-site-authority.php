@@ -231,6 +231,19 @@ final class RW_Site_Authority {
 	// ------------------------------------------------------------------
 
 	/**
+	 * Fenced writers switch (decision RW-AUTH-2026-12-31-01 D1, dormant).
+	 * Off unless RW_AUTHORITY_FENCED_WRITERS is defined true in wp-config.
+	 * When on, RW_Sites and security settings authority writes go through
+	 * RW_Authority_Publisher (deny-first on the shared rows) and are refused
+	 * if it is not loaded.
+	 *
+	 * @return bool
+	 */
+	public static function fenced_writers() {
+		return defined( 'RW_AUTHORITY_FENCED_WRITERS' ) && true === constant( 'RW_AUTHORITY_FENCED_WRITERS' );
+	}
+
+	/**
 	 * Whether an RW_Sites update changes authority.
 	 *
 	 * @param array<string,mixed> $data Columns being written.

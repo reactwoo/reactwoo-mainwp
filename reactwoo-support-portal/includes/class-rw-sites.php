@@ -128,6 +128,12 @@ class RW_Sites {
 			(int) $subscription_id
 		);
 
+		// Fenced writers (dormant, off by default): one deny-first run per site.
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() ) {
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$table} WHERE subscription_id = %d", (int) $subscription_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			return class_exists( 'RW_Authority_Publisher' ) && is_array( $ids ) ? RW_Authority_Publisher::update_sites( $ids, array( 'user_id' => (int) $user_id, 'updated_at' => $now ) ) : 0;
+		}
+
 		// Authority transitions for every site of the subscription (dormant fence).
 		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();
 		if ( false === $opened ) {
@@ -201,6 +207,13 @@ class RW_Sites {
 		global $wpdb;
 
 		$table = RW_DB::table( 'managed_sites' );
+		// Fenced writers (dormant, off by default): the whole update runs
+		// deny-first on the shared authority rows, or is refused.
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() && RW_Site_Authority::touches_authority( $data ) ) {
+			$data['updated_at'] = current_time( 'mysql', true );
+			return class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::update_site( (int) $site_id, $data );
+		}
+
 		// Authority transition around an authority change (dormant fence):
 		// denial committed before the write, cleared only after it.
 		$authority = class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::touches_authority( $data );
@@ -253,6 +266,14 @@ class RW_Sites {
 			"UPDATE {$table} SET status = %s, updated_at = %s WHERE {$where_sql}",
 			$values
 		);
+
+		// Fenced writers (dormant, off by default): one deny-first run per
+		// matching site. (A site whose status changes between this selection
+		// and its own fenced write is still updated; its denial covers it.)
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() ) {
+			$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$table} WHERE {$where_sql}", $params ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table; placeholders built above.
+			return class_exists( 'RW_Authority_Publisher' ) && is_array( $ids ) ? RW_Authority_Publisher::update_sites( $ids, array( 'status' => (string) $status, 'updated_at' => $now ) ) : 0;
+		}
 
 		// Authority transitions for every site of the subscription (dormant fence).
 		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();

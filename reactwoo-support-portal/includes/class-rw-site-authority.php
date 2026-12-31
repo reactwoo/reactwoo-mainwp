@@ -109,6 +109,11 @@ final class RW_Site_Authority {
 		// the end of the request. Nothing is scheduled: no cron, no automatic
 		// recovery.
 		add_action( 'shutdown', array( __CLASS__, 'close_finished_options' ), 0, 0 );
+		// An earlier draft (caab3cf) scheduled automatic recovery; drop any
+		// leftover event so nothing ever fires it (QA Round 4 note).
+		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_clear_scheduled_hook' ) && false !== wp_next_scheduled( 'rw_site_authority_recover' ) ) {
+			wp_clear_scheduled_hook( 'rw_site_authority_recover' );
+		}
 	}
 
 	/**
@@ -777,25 +782,27 @@ final class RW_Site_Authority {
 	}
 
 	/**
-	 * Next value of the portal-wide counter (compare-and-swap).
+	 * Next value of the portal-wide counter: one atomic increment (the
+	 * row lock serialises concurrent writers, so none gives up; QA residual
+	 * M1), then the value read back. A concurrent writer may increment again
+	 * before the read, so two writers can read the same value; that value is
+	 * still above every epoch issued before this writer's increment, which is
+	 * all raise() needs (it treats a row already at or above it as raised).
 	 *
 	 * @return int|false
 	 */
 	private static function next_epoch() {
 		global $wpdb;
 		$t = RW_DB::table( 'site_authority' );
-		for ( $i = 0; $i < self::TRIES; $i++ ) {
-			$issued = $wpdb->get_var( "SELECT issued FROM {$t} WHERE site_id = 0" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-			if ( null === $issued || ! is_numeric( $issued ) || (float) $issued >= self::MAX_EPOCH || (float) $issued < 0 ) {
-				return false; // Unprovisioned, unreadable or exhausted.
-			}
-			$next = (int) $issued + 1;
-			$n    = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET issued = %d WHERE site_id = 0 AND issued = %d", $next, (int) $issued ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-			if ( 1 === (int) $n ) {
-				return $next;
-			}
+		$n = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET issued = issued + 1 WHERE site_id = 0 AND issued < %d", self::MAX_EPOCH ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( 1 !== (int) $n ) {
+			return false; // Unprovisioned, unreadable or exhausted.
 		}
-		return false;
+		$issued = $wpdb->get_var( "SELECT issued FROM {$t} WHERE site_id = 0" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( null === $issued || 1 !== preg_match( '/^[1-9][0-9]{0,15}$/', (string) $issued ) || (int) $issued > self::MAX_EPOCH ) {
+			return false;
+		}
+		return (int) $issued;
 	}
 
 	/**

@@ -229,6 +229,27 @@ $au_unproxy();
 RW_Site_Authority::end( 81, $au_tok );
 rw_test( 'AUTH an out-of-order epoch landing from a concurrent writer is a successful raise, not a degradation (QA M1)', $au_raced && is_string( $au_tok ) && '' !== $au_tok && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && 0 === $au_open() && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
 
+// QA residual M1: many writers increment the counter at once; none gives up.
+$au_s     = $au_stamp( $au_cur() );
+$au_burst = 0;
+$au_proxy(
+	static function ( $m, $a ) use ( &$au_burst, $au_t, $au_db ) {
+		if ( 'query' === $m && false !== strpos( (string) $a[0], 'SET issued' ) && $au_burst < 8 ) {
+			++$au_burst; // Another writer increments the counter just before each of our first eight counter updates.
+			$au_db->pdo->exec( "UPDATE {$au_t} SET issued = issued + 1 WHERE site_id = 0" );
+		}
+	}
+);
+$au_toks = array();
+for ( $au_i = 0; $au_i < 8; $au_i++ ) {
+	$au_toks[] = RW_Site_Authority::begin( 81 );
+}
+$au_unproxy();
+foreach ( $au_toks as $au_tok ) {
+	RW_Site_Authority::end( 81, $au_tok );
+}
+rw_test( 'AUTH 8 overlapping writers under counter contention all succeed: no degradation, all closed, old stamp dead (QA residual M1)', 8 === $au_burst && 8 === count( array_filter( $au_toks, 'is_string' ) ) && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && 0 === $au_open() && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+
 // QA M2: update_option() returned early (row already current), so updated_option never fired.
 $au_s = $au_stamp( $au_cur() );
 RW_Site_Authority::before_update_option( $au_caps( 'enabled' ) + array( 'x' => 1 ), 'rw_site_profile_81', $au_caps() );
@@ -562,6 +583,7 @@ RW_Site_Authority::$subscription_loader = $au_l;
 rw_test( 'AUTH the default subscription loader clears those caches before loading', in_array( 901, $GLOBALS['au_container']['Automattic\\WooCommerce\\Caches\\OrderCache']->removed, true ) );
 
 // ---- Registration ----
+$GLOBALS['rw_scheduled']['rw_site_authority_recover'] = time() + 60; // Left behind by the caab3cf draft.
 $au_before = count( $GLOBALS['rw_actions'] ?? array() );
 RW_Site_Authority::register();
 $au_hooks = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $au_before );

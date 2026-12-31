@@ -164,7 +164,7 @@ class RW_Portal_Settings {
 			self::OPTION_REMOTE_PAUSED,
 			array(
 				'type'              => 'integer',
-				'sanitize_callback' => array( __CLASS__, 'sanitize_flag' ),
+				'sanitize_callback' => array( __CLASS__, 'sanitize_remote_paused' ),
 				'default'           => 0,
 			)
 		);
@@ -330,6 +330,34 @@ class RW_Portal_Settings {
 
 	public static function sanitize_flag( $value ) {
 		return (int) (bool) $value;
+	}
+
+	/**
+	 * The remote-actions pause is portal-wide authority. With fenced writers
+	 * on (dormant switch, decision RW-AUTH-2026-12-31-01 D1) a change is
+	 * written through the shared deny-first protocol; update_option() then
+	 * finds the stored value already current and writes nothing itself. If
+	 * the fenced write fails, the old value is kept and an error shown.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return int
+	 */
+	public static function sanitize_remote_paused( $value ) {
+		$value = (int) (bool) $value;
+		if ( ! class_exists( 'RW_Site_Authority' ) || ! RW_Site_Authority::fenced_writers() ) {
+			return $value;
+		}
+		$old = (int) get_option( self::OPTION_REMOTE_PAUSED, 0 );
+		if ( $value === $old ) {
+			return $value;
+		}
+		if ( class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::set_option( self::OPTION_REMOTE_PAUSED, $value ) ) {
+			return $value;
+		}
+		if ( function_exists( 'add_settings_error' ) ) {
+			add_settings_error( self::OPTION_REMOTE_PAUSED, 'rw_pause_not_saved', 'The remote-actions pause was not changed: the authority store could not be updated safely. Please try again.' );
+		}
+		return $old;
 	}
 
 	private static function is_sha256( $value ) {

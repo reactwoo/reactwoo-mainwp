@@ -4166,6 +4166,7 @@ require __DIR__ . '/account-health.php';
 require __DIR__ . '/customer-report.php';
 require __DIR__ . '/css-balance.php';
 require __DIR__ . '/security-native-route.php';
+require __DIR__ . '/authority-writer-inventory.php';
 require __DIR__ . '/site-authority.php'; // Last: once loaded, real writers open authority transitions (their tables exist only in this suite's database).
 
 if ( $failures > 0 ) {

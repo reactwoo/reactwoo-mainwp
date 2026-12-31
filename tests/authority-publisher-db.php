@@ -60,7 +60,13 @@ final class PD_Wpdb {
 		$v = $this->pdo->query( $q )->fetchColumn();
 		return false === $v ? null : $v;
 	}
+	public function get_col( $q ) {
+		return $this->pdo->query( $q )->fetchAll( PDO::FETCH_COLUMN );
+	}
 	public function prepare( $q, ...$a ) {
+		if ( 1 === count( $a ) && is_array( $a[0] ) ) {
+			$a = $a[0];
+		}
 		foreach ( $a as $v ) {
 			$q = preg_replace( '/%[sd]/', is_int( $v ) ? (string) $v : $this->pdo->quote( (string) $v ), $q, 1 );
 		}
@@ -69,18 +75,24 @@ final class PD_Wpdb {
 }
 
 $admin = pd_connect();
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
-	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
+if ( isset( $argv[1] ) && '--release' === $argv[1] ) {
+	// Child process: only the release, on its own connections (D2 starvation test).
+	$GLOBALS['pd_child'] = true;
 }
-foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
-	$admin->exec( $ddl );
+if ( empty( $GLOBALS['pd_child'] ) ) {
+	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
+		$admin->exec( "DROP TABLE IF EXISTS {$t}" );
+	}
+	foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
+		$admin->exec( $ddl );
+	}
+	$admin->exec( 'CREATE TABLE wp_rw_managed_sites (id bigint unsigned NOT NULL, user_id bigint unsigned NOT NULL, subscription_id bigint unsigned NOT NULL, status varchar(20) NOT NULL, site_name varchar(100) NOT NULL DEFAULT \'\', updated_at datetime NULL, PRIMARY KEY (id)) ENGINE=InnoDB' );
+	$admin->exec( 'CREATE TABLE wp_rw_security_sites (managed_site_id bigint unsigned NOT NULL, enabled tinyint NOT NULL DEFAULT 0, connector_state varchar(16) NOT NULL DEFAULT \'unknown\', PRIMARY KEY (managed_site_id)) ENGINE=InnoDB' );
+	$admin->exec( 'CREATE TABLE wp_options (option_id bigint unsigned NOT NULL AUTO_INCREMENT, option_name varchar(191) NOT NULL, option_value longtext NOT NULL, autoload varchar(20) NOT NULL DEFAULT \'yes\', PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name)) ENGINE=InnoDB' );
+	$admin->exec( "INSERT INTO wp_rw_managed_sites (id, user_id, subscription_id, status) VALUES (81, 12, 900, 'connected'), (82, 12, 900, 'connected'), (83, 14, 901, 'connected')" );
+	$admin->exec( "INSERT INTO wp_rw_security_sites (managed_site_id, enabled, connector_state) VALUES (81, 1, 'available'), (82, 1, 'available'), (83, 1, 'available')" );
+	$admin->exec( "INSERT INTO wp_options (option_name, option_value) VALUES ('rw_portal_remote_actions_paused', '0')" );
 }
-$admin->exec( 'CREATE TABLE wp_rw_managed_sites (id bigint unsigned NOT NULL, user_id bigint unsigned NOT NULL, subscription_id bigint unsigned NOT NULL, status varchar(20) NOT NULL, site_name varchar(100) NOT NULL DEFAULT \'\', PRIMARY KEY (id)) ENGINE=InnoDB' );
-$admin->exec( 'CREATE TABLE wp_rw_security_sites (managed_site_id bigint unsigned NOT NULL, enabled tinyint NOT NULL DEFAULT 0, connector_state varchar(16) NOT NULL DEFAULT \'unknown\', PRIMARY KEY (managed_site_id)) ENGINE=InnoDB' );
-$admin->exec( 'CREATE TABLE wp_options (option_id bigint unsigned NOT NULL AUTO_INCREMENT, option_name varchar(191) NOT NULL, option_value longtext NOT NULL, autoload varchar(20) NOT NULL DEFAULT \'yes\', PRIMARY KEY (option_id), UNIQUE KEY option_name (option_name)) ENGINE=InnoDB' );
-$admin->exec( "INSERT INTO wp_rw_managed_sites (id, user_id, subscription_id, status) VALUES (81, 12, 900, 'connected'), (82, 12, 900, 'connected'), (83, 14, 901, 'connected')" );
-$admin->exec( "INSERT INTO wp_rw_security_sites (managed_site_id, enabled, connector_state) VALUES (81, 1, 'available'), (82, 1, 'available'), (83, 1, 'available')" );
-$admin->exec( "INSERT INTO wp_options (option_name, option_value) VALUES ('rw_portal_remote_actions_paused', '0')" );
 
 $GLOBALS['wpdb'] = new PD_Wpdb();
 const PD_INSTALL = '3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c';
@@ -116,6 +128,18 @@ RW_Authority_Publisher::$facts_loader = static function ( $id ) {
 	);
 };
 
+if ( ! empty( $GLOBALS['pd_child'] ) ) {
+	$GLOBALS['pd_gen'] = (string) $argv[3];
+	RW_Authority_Publisher::$pdo_factory = static function () {
+		$c = pd_connect();
+		$c->exec( 'SET SESSION innodb_lock_wait_timeout = 10' ); // Waits for the writer's T2 to finish.
+		return $c;
+	};
+	$ok = RW_Authority_Publisher::release( (string) $argv[2] );
+	echo ( $ok ? 'released' : 'refused:' . RW_Authority_Publisher::$last_error ) . "\n";
+	exit( 0 );
+}
+
 /** Flow #15's lock_and_match checks, on a separate connection. */
 function pd_admit( $stamp ) {
 	$c = pd_connect();
@@ -146,6 +170,12 @@ function pd_val( $sql ) {
 	global $admin;
 	return $admin->query( $sql )->fetchColumn();
 }
+/** mutate() is private (typed writers only); tests reach it directly. */
+function pd_mutate( $scope, $source ) {
+	$m = new ReflectionMethod( 'RW_Authority_Publisher', 'mutate' );
+	$m->setAccessible( true );
+	return $m->invoke( null, $scope, $source, 'test' );
+}
 function pd_noop() {
 	return static function () {};
 }
@@ -161,7 +191,7 @@ pd_test( 'before provisioning, key adoption is refused and nothing is recorded',
 pd_test( 'provision() creates the portal and installation rows and records the generation', true === RW_Authority_Publisher::provision() && '1' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && $GLOBALS['pd_gen'] === pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' ) && '1' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_generations' ) );
 pd_test( 'provision() refuses a second run', false === RW_Authority_Publisher::provision() );
 foreach ( array( 81, 82, 83 ) as $pd_id ) {
-	RW_Authority_Publisher::mutate( array( 'type' => 'site', 'site_id' => $pd_id ), pd_noop() );
+	pd_mutate( array( 'type' => 'site', 'site_id' => $pd_id ), pd_noop() );
 }
 $pd_s = pd_stamp( 81 );
 pd_test( 'a site with current facts gets a grant Flow admits', true === pd_admit( $pd_s ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && '0' === (string) pd_val( 'SELECT open_transitions FROM wp_rwf_sec_authority_site WHERE site_id = 81' ) );
@@ -243,7 +273,7 @@ pd_test( 'releasing it twice does nothing (no double count)', false === RW_Autho
 
 // ---- T2 failures ----
 $pd_s = pd_stamp( 82 );
-$pd_r = RW_Authority_Publisher::mutate(
+$pd_r = pd_mutate(
 	array( 'type' => 'site', 'site_id' => 82 ),
 	static function ( PDO $db ) {
 		$db->exec( "UPDATE wp_rw_managed_sites SET status = 'suspended' WHERE id = 82" );
@@ -251,7 +281,7 @@ $pd_r = RW_Authority_Publisher::mutate(
 	}
 );
 pd_test( 'a source write that throws is rolled back, the transition closes and the grant is republished', false === $pd_r && 'connected' === pd_val( 'SELECT status FROM wp_rw_managed_sites WHERE id = 82' ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 82 ) ) && false === pd_admit( $pd_s ) );
-$pd_r = RW_Authority_Publisher::mutate(
+$pd_r = pd_mutate(
 	array( 'type' => 'site', 'site_id' => 82 ),
 	static function ( PDO $db ) {
 		$db->exec( "UPDATE wp_rw_managed_sites SET status = 'suspended' WHERE id = 82" );
@@ -274,7 +304,7 @@ RW_Authority_Publisher::set_security( 84, array( 'enabled' => 1 ) );
 pd_test( 'a security row for a site without one is inserted under the fence', '1' === (string) pd_val( 'SELECT enabled FROM wp_rw_security_sites WHERE managed_site_id = 84' ) );
 $pd_s = pd_stamp( 81 );
 pd_test( 'a profile option write is a site transition: stored, and the old stamp refused', true === RW_Authority_Publisher::set_option( 'rw_site_profile_81', array( 'profile' => 1 ) ) && false !== pd_val( "SELECT option_id FROM wp_options WHERE option_name = 'rw_site_profile_81'" ) && false === pd_admit( $pd_s ) && true === pd_admit( pd_stamp( 81 ) ) );
-pd_test( 'unknown options and bad column names are refused before any fence', false === RW_Authority_Publisher::set_option( 'blogname', 'x' ) && false === RW_Authority_Publisher::update_site( 81, array( 'status; DROP' => 'x' ) ) && false === RW_Authority_Publisher::mutate( array( 'type' => 'site', 'site_id' => '81' ), pd_noop() ) );
+pd_test( 'unknown options and bad column names are refused before any fence', false === RW_Authority_Publisher::set_option( 'blogname', 'x' ) && false === RW_Authority_Publisher::update_site( 81, array( 'status; DROP' => 'x' ) ) && false === pd_mutate( array( 'type' => 'site', 'site_id' => '81' ), pd_noop() ) );
 
 // ---- Key rotation: no historical reuse ----
 $pd_s  = pd_stamp( 81 );
@@ -328,10 +358,73 @@ $GLOBALS['pd_gen'] = str_repeat( 'f6', 16 );
 pd_test( 'L1 a new key is adopted', true === RW_Authority_Publisher::adopt_rotated_key() && true === pd_admit( pd_stamp( 81 ) ) );
 pd_test( 'L1 error codes are bounded (no driver text)', in_array( RW_Authority_Publisher::$last_error, array_merge( array( '' ), RW_Authority_Publisher::ERRORS ), true ) );
 
+// ---- D2: two-phase release (decision RW-AUTH-2026-12-31-01) ----
+// A release waiting for a writer inside T2 holds only that token: another site's writer is not blocked.
+$pd_s = pd_stamp( 81 );
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 't2_locked' !== $step || isset( $GLOBALS['pd_child_proc'] ) ) {
+		return;
+	}
+	$token                    = (string) pd_val( "SELECT token FROM wp_rw_authority_transitions WHERE site_id = 81 AND phase = 'active'" );
+	$GLOBALS['pd_child_proc'] = proc_open( array( PHP_BINARY, __FILE__, '--release', $token, $GLOBALS['pd_gen'] ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $GLOBALS['pd_child_pipes'] );
+	usleep( 700000 ); // The child is now waiting on the token lock.
+	$outer                           = RW_Authority_Publisher::$barrier;
+	RW_Authority_Publisher::$barrier = null;
+	$t0                              = microtime( true );
+	$GLOBALS['pd_b_ok']              = RW_Authority_Publisher::update_site( 82, array( 'site_name' => 'not starved' ) );
+	$GLOBALS['pd_b_time']            = microtime( true ) - $t0;
+	RW_Authority_Publisher::$barrier = $outer;
+};
+$pd_r                            = RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'writer A' ) );
+RW_Authority_Publisher::$barrier = null;
+$pd_out                          = trim( (string) stream_get_contents( $GLOBALS['pd_child_pipes'][1] ) );
+$pd_err                          = trim( (string) stream_get_contents( $GLOBALS['pd_child_pipes'][2] ) );
+proc_close( $GLOBALS['pd_child_proc'] );
+unset( $GLOBALS['pd_child_proc'] );
+pd_test( 'D2 while a release waits on site 81\'s writer, a site 82 writer completes without waiting', true === $GLOBALS['pd_b_ok'] && $GLOBALS['pd_b_time'] < 1.5 && 'not starved' === pd_val( 'SELECT site_name FROM wp_rw_managed_sites WHERE id = 82' ) );
+pd_test( 'D2 the waiting release proceeds once the writer\'s T2 commits; exactly one of them closes the transition', in_array( $pd_out, array( 'released', 'refused:already_closed' ), true ) && '' === $pd_err && true === $pd_r && 'writer A' === pd_val( 'SELECT site_name FROM wp_rw_managed_sites WHERE id = 81' ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && '0' === (string) pd_val( 'SELECT open_transitions FROM wp_rwf_sec_authority_site WHERE site_id = 81' ) && true === pd_admit( pd_stamp( 81 ) ) && false === pd_admit( $pd_s ) );
+
+// A cancelled token never enters T2; a crash between the phases stays denied until release() is run again.
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 'after_t1' === $step ) {
+		$GLOBALS['admin']->exec( "UPDATE wp_rw_authority_transitions SET phase = 'cancelled' WHERE site_id = 81" ); // Phase 1 done, then the releaser crashed.
+	}
+};
+$pd_r                            = RW_Authority_Publisher::update_site( 81, array( 'status' => 'suspended' ) );
+RW_Authority_Publisher::$barrier = null;
+pd_test( 'D2 a writer whose token was cancelled does not write the source', false === $pd_r && 'released' === RW_Authority_Publisher::$last_error && 'connected' === pd_val( 'SELECT status FROM wp_rw_managed_sites WHERE id = 81' ) );
+pd_test( 'D2 a crash between the release phases leaves the site denied (no age cleanup)', '1' === (string) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_transitions WHERE phase = 'cancelled'" ) && false === pd_admit( pd_stamp( 81 ) ) );
+$pd_tok = (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions' );
+pd_test( 'D2 running release() again finishes phase 2 and republishes', true === RW_Authority_Publisher::release( $pd_tok ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'D2 a second release of the same token does nothing', false === RW_Authority_Publisher::release( $pd_tok ) && 'already_closed' === RW_Authority_Publisher::$last_error && '0' === (string) pd_val( 'SELECT open_transitions FROM wp_rwf_sec_authority_site WHERE site_id = 81' ) );
+pd_test( 'D2 a malformed token is refused before any lock', false === RW_Authority_Publisher::release( 'x' ) );
+
+// ---- D1: typed writers and the RW_Sites switch ----
+pd_test( 'D1 mutate() is not public: only the typed writers are', ! ( new ReflectionMethod( 'RW_Authority_Publisher', 'mutate' ) )->isPublic() );
+pd_test( 'D1 typed writers refuse columns outside their fixed lists', false === RW_Authority_Publisher::update_site( 81, array( 'id' => 9 ) ) && false === RW_Authority_Publisher::set_security( 81, array( 'managed_site_id' => 9 ) ) && false === RW_Authority_Publisher::update_site( 81, array( 'option_value' => 'x' ) ) );
+define( 'RW_AUTHORITY_FENCED_WRITERS', true );
+function current_time( $type, $gmt = false ) {
+	unset( $type, $gmt );
+	return gmdate( 'Y-m-d H:i:s' );
+}
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php';
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-sites.php';
+$pd_s = pd_stamp( 83 );
+pd_test( 'D1 with the switch on, RW_Sites::update_site() on an authority column runs fenced through the publisher', true === RW_Site_Authority::fenced_writers() && true === RW_Sites::update_site( 83, array( 'status' => 'suspended' ) ) && 'suspended' === pd_val( 'SELECT status FROM wp_rw_managed_sites WHERE id = 83' ) && false === pd_admit( pd_stamp( 83 ) ) && false === pd_admit( $pd_s ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+pd_test( 'D1 RW_Sites::update_user_by_subscription() runs one fenced write per site', 1 === RW_Sites::update_user_by_subscription( 901, 14 ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+pd_test( 'D1 RW_Sites::update_status_by_subscription() runs fenced too', 1 === RW_Sites::update_status_by_subscription( 901, 'suspended', array( 'disconnected' ) ) );
+RW_Sites::update_site( 83, array( 'status' => 'connected' ) );
+pd_test( 'D1 and reconnecting through RW_Sites republishes an allowing grant', true === pd_admit( pd_stamp( 83 ) ) );
+RW_Authority_Publisher::$pdo_factory = static function () {
+	return null; // The publisher cannot connect.
+};
+pd_test( 'D1 with the switch on and no publisher connection, RW_Sites refuses the authority change', false === RW_Sites::update_site( 83, array( 'status' => 'suspended' ) ) && 'connected' === pd_val( 'SELECT status FROM wp_rw_managed_sites WHERE id = 83' ) );
+RW_Authority_Publisher::$pdo_factory = 'pd_connect';
+
 // ---- Epochs never reused ----
 $pd_s = pd_stamp( 81 );
 $admin->exec( 'DELETE FROM wp_rwf_sec_authority_site WHERE site_id = 81' );
-RW_Authority_Publisher::mutate( array( 'type' => 'site', 'site_id' => 81 ), pd_noop() );
+pd_mutate( array( 'type' => 'site', 'site_id' => 81 ), pd_noop() );
 pd_test( 'a deleted site row comes back above every epoch issued; the old stamp is refused', (int) pd_stamp( 81 )['site_epoch'] > $pd_s['site_epoch'] && false === pd_admit( $pd_s ) && true === pd_admit( pd_stamp( 81 ) ) );
 
 // ---- Connection and schema checks (fail closed) ----

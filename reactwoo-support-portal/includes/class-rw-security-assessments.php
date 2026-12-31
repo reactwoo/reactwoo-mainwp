@@ -764,6 +764,19 @@ final class RW_Security_Assessments {
 				$authority = $authority || ( array_key_exists( $col, $row ) && (string) $row[ $col ] !== $was );
 			}
 		}
+		// Fenced writers (dormant, off by default): authority changes go
+		// through the shared deny-first protocol, or are refused.
+		if ( $authority && RW_Site_Authority::fenced_writers() ) {
+			$data = $row;
+			unset( $data['managed_site_id'] );
+			if ( ! is_array( $current ) ) {
+				$data += array( 'created_at' => self::at( $now ) );
+			}
+			if ( class_exists( 'RW_Authority_Publisher' ) ) {
+				RW_Authority_Publisher::set_security( (int) $row['managed_site_id'], $data );
+			}
+			return;
+		}
 		$token = $authority ? RW_Site_Authority::begin( (int) $row['managed_site_id'] ) : '';
 		if ( false === $token ) {
 			return; // Could not fence: leave the settings unchanged.

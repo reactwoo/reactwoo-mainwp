@@ -54,9 +54,13 @@ final class RW_Authority_Publisher {
 		'portal'       => array( 'id', 'portal_epoch', 'paused', 'ready', 'issued', 'fingerprint' ),
 		'installation' => array( 'installation_id', 'credential_generation', 'enabled' ),
 		'site'         => array( 'site_id', 'installation_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'credential_generation', 'security_enabled', 'writes_allowed', 'fingerprint', 'open_transitions' ),
-		'transitions'  => array( 'token', 'scope', 'site_id', 'owner', 'started_at' ),
+		'transitions'  => array( 'token', 'scope', 'site_id', 'owner', 'phase', 'started_at' ),
 		'generations'  => array( 'generation', 'first_used' ),
 	);
+
+	/** Writable columns per typed writer (D1: fixed, typed T2 implementations). */
+	const SITE_COLUMNS     = array( 'user_id', 'subscription_id', 'site_url', 'site_name', 'status', 'fingerprint', 'maint_site_id', 'connector_version', 'wp_version', 'php_version', 'timezone_string', 'last_seen', 'last_check_at', 'last_sync_at', 'last_reconnect_at', 'enroll_url_override', 'client_name', 'client_email', 'client_company', 'client_phone', 'client_locale', 'report_email', 'report_enabled', 'connection_state', 'connection_method', 'connected_at', 'last_connection_attempt_at', 'connection_error_code', 'connection_error_message', 'connector_protocol', 'mainwp_child_version', 'last_bootstrap_at', 'updated_at' );
+	const SECURITY_COLUMNS = array( 'enabled', 'consent_user_id', 'consent_at', 'cadence', 'next_due_at', 'connector_state', 'last_run_id', 'last_success_at', 'consecutive_failures', 'paused_reason', 'created_at', 'updated_at' );
 
 	/** @var callable|null fn(): PDO. Tests only; default connection() builds one from wp-config. */
 	public static $pdo_factory = null;
@@ -102,7 +106,7 @@ final class RW_Authority_Publisher {
 			"CREATE TABLE {$prefix}rwf_sec_authority_portal (id tinyint unsigned NOT NULL, portal_epoch bigint unsigned NOT NULL, paused tinyint unsigned NOT NULL, ready tinyint unsigned NOT NULL, issued bigint unsigned NOT NULL, fingerprint char(64) {$a} NOT NULL DEFAULT '', PRIMARY KEY (id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rwf_sec_authority_installation (installation_id varchar(36) {$a} NOT NULL, credential_generation varchar(32) {$a} NOT NULL, enabled tinyint unsigned NOT NULL, PRIMARY KEY (installation_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rwf_sec_authority_site (site_id bigint unsigned NOT NULL, installation_id varchar(36) {$a} NOT NULL, tenant_id bigint unsigned NOT NULL, subscription_id bigint unsigned NOT NULL, site_epoch bigint unsigned NOT NULL, portal_epoch bigint unsigned NOT NULL, credential_generation varchar(32) {$a} NOT NULL, security_enabled tinyint unsigned NOT NULL, writes_allowed tinyint unsigned NOT NULL, fingerprint char(64) {$a} NOT NULL DEFAULT '', open_transitions int unsigned NOT NULL DEFAULT 0, PRIMARY KEY (site_id)) ENGINE=InnoDB",
-			"CREATE TABLE {$prefix}rw_authority_transitions (token char(32) {$a} NOT NULL, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, owner varchar(64) {$a} NOT NULL DEFAULT '', started_at datetime NOT NULL, PRIMARY KEY (token), KEY scope_site (scope, site_id)) ENGINE=InnoDB",
+			"CREATE TABLE {$prefix}rw_authority_transitions (token char(32) {$a} NOT NULL, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, owner varchar(64) {$a} NOT NULL DEFAULT '', phase varchar(10) {$a} NOT NULL DEFAULT 'active', started_at datetime NOT NULL, PRIMARY KEY (token), KEY scope_site (scope, site_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_generations (generation char(32) {$a} NOT NULL, first_used datetime NOT NULL, PRIMARY KEY (generation)) ENGINE=InnoDB",
 		);
 	}
@@ -118,8 +122,11 @@ final class RW_Authority_Publisher {
 	 * @param callable            $source fn( PDO $db ): void. Must write ONLY through $db, without DDL or commits.
 	 * @param string              $owner  Request id for diagnostics (no authority).
 	 * @return bool True only when the source change committed.
+	 *
+	 * Private (D1): callers use the fixed, typed writers below, never an
+	 * arbitrary callback.
 	 */
-	public static function mutate( array $scope, callable $source, $owner = '' ) {
+	private static function mutate( array $scope, callable $source, $owner = '' ) {
 		$r = self::run( $scope, $source, (string) $owner );
 		return true === $r['source'];
 	}
@@ -174,8 +181,30 @@ final class RW_Authority_Publisher {
 	 */
 	public static function update_site( $site_id, array $data ) {
 		$site_id = (int) $site_id;
-		$table   = self::wp_table( 'managed_sites' );
+		if ( array() !== array_diff( array_keys( $data ), self::SITE_COLUMNS ) ) {
+			self::fail( 'storage' );
+			return false; // Only known managed-site columns.
+		}
+		$table = self::wp_table( 'managed_sites' );
 		return self::fenced_update( array( 'type' => 'site', 'site_id' => $site_id ), $table, $data, 'id', $site_id, false );
+	}
+
+	/**
+	 * Fenced update of several sites (the RW_Sites subscription-wide
+	 * writers): one complete deny-first run per site, in id order.
+	 *
+	 * @param int[]               $site_ids Sites.
+	 * @param array<string,mixed> $data     Columns.
+	 * @return int Sites whose change committed.
+	 */
+	public static function update_sites( array $site_ids, array $data ) {
+		$ids = array_values( array_unique( array_map( 'intval', $site_ids ) ) );
+		sort( $ids );
+		$n = 0;
+		foreach ( $ids as $id ) {
+			$n += self::update_site( $id, $data ) ? 1 : 0;
+		}
+		return $n;
 	}
 
 	/**
@@ -187,6 +216,10 @@ final class RW_Authority_Publisher {
 	 */
 	public static function set_security( $site_id, array $data ) {
 		$site_id = (int) $site_id;
+		if ( array() !== array_diff( array_keys( $data ), self::SECURITY_COLUMNS ) ) {
+			self::fail( 'storage' );
+			return false; // Only known security settings columns.
+		}
 		$table   = self::wp_table( 'security_sites' );
 		return self::fenced_update( array( 'type' => 'site', 'site_id' => $site_id ), $table, $data, 'managed_site_id', $site_id, true );
 	}
@@ -270,29 +303,51 @@ final class RW_Authority_Publisher {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Release a writer's token. Locks portal -> installation -> site -> token
-	 * (the order T3 uses, so no inversion); the token lock waits for a writer
-	 * inside T2. After release, a resumed writer cannot commit its source
-	 * write (its T2 finds no token). Then closes the transition like T3.
+	 * Release a writer's token in two phases (decision RW-AUTH-2026-12-31-01
+	 * D2), never holding a global lock while waiting:
+	 *  1. On its own transaction, lock ONLY the token (this waits for a writer
+	 *     inside T2, which holds it), and mark it cancelled. A cancelled token
+	 *     can never enter T2 again, and the writer's own T3 cannot close it.
+	 *  2. Take portal -> installation -> site -> token in the canonical order
+	 *     and close the cancelled token, publishing from fresh facts.
+	 * A crash or timeout between the phases leaves the token (denied); run
+	 * release() again to finish. Nothing is deleted by age.
 	 *
 	 * @param string $token Token.
-	 * @return bool Whether the token was released.
+	 * @return bool Whether this call closed the token.
 	 */
 	public static function release( $token ) {
+		self::$last_error = '';
 		if ( ! is_string( $token ) || 1 !== preg_match( self::GENERATION, $token ) ) {
+			self::fail( 'storage' );
 			return false;
 		}
 		$db = self::connection();
 		if ( null === $db ) {
+			self::fail( 'connection' );
 			return false;
 		}
-		$t   = self::table( 'transitions' );
-		$row = self::stmt( $db, "SELECT scope, site_id FROM {$t} WHERE token = ?", array( $token ) )->fetch( PDO::FETCH_ASSOC );
-		if ( ! is_array( $row ) ) {
-			return false;
+		$t = self::table( 'transitions' );
+		try {
+			$db->beginTransaction();
+			$row = self::stmt( $db, "SELECT scope, site_id, phase FROM {$t} WHERE token = ? FOR UPDATE", array( $token ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! is_array( $row ) || ! in_array( $row['phase'], array( 'active', 'cancelled' ), true ) || ! in_array( $row['scope'], self::SCOPES, true ) ) {
+				$db->rollBack();
+				self::fail( 'already_closed' );
+				return false;
+			}
+			if ( 'active' === $row['phase'] ) {
+				self::stmt( $db, "UPDATE {$t} SET phase = 'cancelled' WHERE token = ? AND phase = 'active'", array( $token ) );
+			}
+			$db->commit();
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			self::rollback( $db );
+			return false; // Still active: the writer may finish normally.
 		}
+		self::pause( 'release_cancelled' );
 		$scope = 'site' === $row['scope'] ? array( 'type' => 'site', 'site_id' => (int) $row['site_id'] ) : array( 'type' => (string) $row['scope'] );
-		return self::t3( $db, $scope, $token );
+		return self::t3( $db, $scope, $token, 'cancelled' );
 	}
 
 	/**
@@ -382,7 +437,7 @@ final class RW_Authority_Publisher {
 			} else {
 				self::stmt( $db, 'UPDATE ' . self::table( 'installation' ) . ' SET enabled = 0 WHERE installation_id = ?', array( self::installation() ) );
 			}
-			self::stmt( $db, 'INSERT INTO ' . self::table( 'transitions' ) . ' (token, scope, site_id, owner, started_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())', array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0, substr( preg_replace( '/[^A-Za-z0-9._:-]/', '', $owner ), 0, 64 ) ) );
+			self::stmt( $db, 'INSERT INTO ' . self::table( 'transitions' ) . ' (token, scope, site_id, owner, phase, started_at) VALUES (?, ?, ?, ?, \'active\', UTC_TIMESTAMP())', array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0, substr( preg_replace( '/[^A-Za-z0-9._:-]/', '', $owner ), 0, 64 ) ) );
 			$db->commit();
 			return $token;
 		} catch ( Throwable $e ) {
@@ -403,8 +458,8 @@ final class RW_Authority_Publisher {
 	private static function t2( PDO $db, $token, callable $source ) {
 		try {
 			$db->beginTransaction();
-			$held = self::stmt( $db, 'SELECT token FROM ' . self::table( 'transitions' ) . ' WHERE token = ? FOR UPDATE', array( $token ) )->fetchColumn();
-			if ( false === $held ) {
+			$held = self::stmt( $db, 'SELECT phase FROM ' . self::table( 'transitions' ) . ' WHERE token = ? FOR UPDATE', array( $token ) )->fetchColumn();
+			if ( 'active' !== $held ) { // Gone, or cancelled by release(): never write.
 				$db->rollBack();
 				return 'released';
 			}
@@ -437,7 +492,7 @@ final class RW_Authority_Publisher {
 	 * @param string              $token Token.
 	 * @return bool Whether this call closed the token.
 	 */
-	private static function t3( PDO $db, array $scope, $token ) {
+	private static function t3( PDO $db, array $scope, $token, $phase = 'active' ) {
 		$republish = false;
 		try {
 			$db->beginTransaction();
@@ -446,7 +501,9 @@ final class RW_Authority_Publisher {
 				throw new RuntimeException( 'unprovisioned' );
 			}
 			$t   = self::table( 'transitions' );
-			$del = self::stmt( $db, "DELETE FROM {$t} WHERE token = ? AND scope = ? AND site_id = ?", array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0 ) );
+			// The writer closes only an active token; release() only a token
+			// it cancelled. Whoever closes first wins; the other finds nothing.
+			$del = self::stmt( $db, "DELETE FROM {$t} WHERE token = ? AND scope = ? AND site_id = ? AND phase = ?", array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0, $phase ) );
 			if ( 1 !== $del->rowCount() ) {
 				$db->rollBack();
 				self::fail( 'already_closed' );

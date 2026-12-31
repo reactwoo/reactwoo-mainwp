@@ -109,6 +109,9 @@ final class RW_Site_Authority {
 		// the end of the request. Nothing is scheduled: no cron, no automatic
 		// recovery.
 		add_action( 'shutdown', array( __CLASS__, 'close_finished_options' ), 0, 0 );
+		if ( self::fenced_writers() && class_exists( 'RW_Authority_Publisher' ) ) {
+			add_action( 'shutdown', array( 'RW_Authority_Publisher', 'woo_shutdown' ), 0, 0 );
+		}
 		// An earlier draft (caab3cf) scheduled automatic recovery; drop any
 		// leftover event so nothing ever fires it (QA Round 4 note).
 		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_clear_scheduled_hook' ) && false !== wp_next_scheduled( 'rw_site_authority_recover' ) ) {
@@ -206,6 +209,15 @@ final class RW_Site_Authority {
 	 */
 	public static function before_subscription_save( $subscription ) {
 		$id = self::subscription_id_of( $subscription );
+		if ( $id > 0 && self::fenced_writers() ) {
+			// Decision RW-AUTH-2026-12-31-02 (dormant switch): shared deny and a
+			// live-request lease, or the save is aborted (throws).
+			if ( ! class_exists( 'RW_Authority_Publisher' ) ) {
+				throw new Exception( 'rw_authority_unavailable' );
+			}
+			RW_Authority_Publisher::woo_before_save( $id, $subscription );
+			return;
+		}
 		if ( $id > 0 ) {
 			foreach ( self::sites_of_subscription( $id ) as $site_id ) {
 				if ( false === self::open( 'subscription:' . $id, $site_id ) ) {
@@ -221,6 +233,12 @@ final class RW_Site_Authority {
 	 */
 	public static function after_subscription_save( $subscription ) {
 		$id = self::subscription_id_of( $subscription );
+		if ( $id > 0 && self::fenced_writers() ) {
+			if ( class_exists( 'RW_Authority_Publisher' ) ) {
+				RW_Authority_Publisher::woo_after_save( $id );
+			}
+			return;
+		}
 		if ( $id > 0 ) {
 			self::close( 'subscription:' . $id );
 		}

@@ -19,11 +19,23 @@ class RW_DB {
 			return;
 		}
 
-		self::create_tables();
+		$upgrade = static function () use ( $installed ) {
+			self::create_tables();
 
-		if ( '' === $installed || version_compare( $installed, '1.4', '<' ) ) {
-			self::backfill_connection_state();
+			if ( '' === $installed || version_compare( $installed, '1.4', '<' ) ) {
+				self::backfill_connection_state();
+			}
+		};
+		// Fenced writers (dormant switch, off by default): a schema upgrade
+		// and its backfill change authority data outside the fenced writers,
+		// so they run inside a maintenance window (every site denied, then
+		// republished from fresh facts). If the window cannot be opened the
+		// upgrade waits for a later request.
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() && class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::connection() ) {
+			RW_Authority_Publisher::maintenance( 'db-upgrade', $upgrade );
+			return;
 		}
+		$upgrade();
 	}
 
 	public static function create_tables() {

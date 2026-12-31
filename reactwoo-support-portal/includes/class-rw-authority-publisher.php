@@ -90,6 +90,9 @@ final class RW_Authority_Publisher {
 	/** Owner prefix of tokens held by a WooCommerce save (an unfenced writer). */
 	const WOO_OWNER = 'woo-save:';
 
+	/** Owner prefix of a maintenance window (migrations, direct SQL: unfenced). */
+	const MAINTENANCE_OWNER = 'maintenance:';
+
 	/** @var string Last error code from ERRORS ('' after success). */
 	public static $last_error = '';
 
@@ -328,6 +331,66 @@ final class RW_Authority_Publisher {
 		return self::release_token( $token, false );
 	}
 
+	/**
+	 * Open a maintenance window: a portal transition (ready = 0) that denies
+	 * every site before a migration, a direct-SQL fix or any other change
+	 * that bypasses the fenced writers. Tokens are unfenced (release()
+	 * refuses them); close with maintenance_end() once the work is done.
+	 *
+	 * @param string $reason Short label (stored as the owner, bounded).
+	 * @return string|false Token, or false when the deny could not be committed.
+	 */
+	public static function maintenance_begin( $reason = 'manual' ) {
+		self::$last_error = '';
+		$db = self::connection();
+		if ( null === $db ) {
+			self::fail( 'connection' );
+			return false;
+		}
+		$label = substr( preg_replace( '/[^a-z0-9_-]/', '', strtolower( (string) $reason ) ), 0, 40 );
+		return self::t1( $db, array( 'type' => 'portal' ), self::MAINTENANCE_OWNER . ( '' === $label ? 'manual' : $label ) );
+	}
+
+	/**
+	 * Close a maintenance window: when it is the last open portal
+	 * transition, the portal is ready again and every site is republished
+	 * from fresh facts (so anything the work changed is picked up).
+	 *
+	 * @param string $token From maintenance_begin().
+	 * @return bool Whether this call closed it.
+	 */
+	public static function maintenance_end( $token ) {
+		self::$last_error = '';
+		$db = self::connection();
+		if ( null === $db || ! is_string( $token ) || 1 !== preg_match( self::GENERATION, $token ) ) {
+			self::fail( null === $db ? 'connection' : 'storage' );
+			return false;
+		}
+		return self::t3( $db, array( 'type' => 'portal' ), $token );
+	}
+
+	/**
+	 * Run unfenced work (a migration) inside a maintenance window. The work
+	 * does not run if the window cannot be opened. If the window cannot be
+	 * closed afterwards the portal stays denied (fail closed).
+	 *
+	 * @param string   $reason Label.
+	 * @param callable $work   fn(): mixed.
+	 * @return bool Whether the work ran.
+	 */
+	public static function maintenance( $reason, callable $work ) {
+		$token = self::maintenance_begin( $reason );
+		if ( false === $token ) {
+			return false;
+		}
+		try {
+			call_user_func( $work );
+		} finally {
+			self::maintenance_end( $token );
+		}
+		return true;
+	}
+
 	/** @var array<int,array{depth:int,lease:PDO|null,tokens:array<int,array{0:int,1:string}>}> Live Woo saves, by subscription. */
 	private static $woo = array();
 
@@ -529,7 +592,7 @@ final class RW_Authority_Publisher {
 		try {
 			$db->beginTransaction();
 			$row = self::stmt( $db, "SELECT scope, site_id, phase, owner FROM {$t} WHERE token = ? FOR UPDATE", array( $token ) )->fetch( PDO::FETCH_ASSOC );
-			if ( is_array( $row ) && 0 === strpos( (string) $row['owner'], self::WOO_OWNER ) && ! $operator ) {
+			if ( is_array( $row ) && ( 0 === strpos( (string) $row['owner'], self::WOO_OWNER ) || 0 === strpos( (string) $row['owner'], self::MAINTENANCE_OWNER ) ) && ! $operator ) {
 				// A WooCommerce save writes through $wpdb, outside our source
 				// fence. A lost or released lease does not prove that writer
 				// has stopped (decision RW-AUTH-2026-12-31-02 gate), so no

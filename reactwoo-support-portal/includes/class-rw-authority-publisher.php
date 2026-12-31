@@ -155,7 +155,7 @@ final class RW_Authority_Publisher {
 			self::fail( 'released' );
 			return $out; // Recovery took over this writer's transition and closed it.
 		}
-		$error = self::$last_error;
+		$error = self::error_code(); // Set by t2() on failure.
 		self::pause( 'before_t3' );
 		$out['source'] = true === $done;
 		$out['closed'] = self::t3( $db, $scope, $token );
@@ -245,7 +245,7 @@ final class RW_Authority_Publisher {
 		if ( true !== $r['source'] || true !== $r['closed'] ) {
 			return false;
 		}
-		$code = self::$last_error;
+		$code = self::error_code();
 		$db   = self::connection();
 		if ( null === $db ) {
 			self::fail( 'connection' );
@@ -741,6 +741,16 @@ final class RW_Authority_Publisher {
 		$st = $db->prepare( $sql );
 		$st->execute( $values );
 		return $st;
+	}
+
+	/**
+	 * The current error code (re-read: callees set it).
+	 *
+	 * @phpstan-impure
+	 * @return string
+	 */
+	private static function error_code() {
+		return self::$last_error;
 	}
 
 	/**

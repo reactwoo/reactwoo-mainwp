@@ -56,6 +56,7 @@ final class RW_Authority_Publisher {
 		'site'         => array( 'site_id', 'installation_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'credential_generation', 'security_enabled', 'writes_allowed', 'fingerprint', 'open_transitions' ),
 		'transitions'  => array( 'token', 'scope', 'site_id', 'owner', 'phase', 'started_at' ),
 		'generations'  => array( 'generation', 'first_used' ),
+		'events'       => array( 'id', 'subscription_id', 'site_id', 'code', 'created_at' ),
 	);
 
 	/** Writable columns per typed writer (D1: fixed, typed T2 implementations). */
@@ -81,7 +82,13 @@ final class RW_Authority_Publisher {
 	public static $prefix = null;
 
 	/** Bounded error codes for $last_error (never raw driver messages). */
-	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage' );
+	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer' );
+
+	/** Bounded codes recorded in rw_authority_events for Woo saves. */
+	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished' );
+
+	/** Owner prefix of tokens held by a WooCommerce save (an unfenced writer). */
+	const WOO_OWNER = 'woo-save:';
 
 	/** @var string Last error code from ERRORS ('' after success). */
 	public static $last_error = '';
@@ -108,6 +115,7 @@ final class RW_Authority_Publisher {
 			"CREATE TABLE {$prefix}rwf_sec_authority_site (site_id bigint unsigned NOT NULL, installation_id varchar(36) {$a} NOT NULL, tenant_id bigint unsigned NOT NULL, subscription_id bigint unsigned NOT NULL, site_epoch bigint unsigned NOT NULL, portal_epoch bigint unsigned NOT NULL, credential_generation varchar(32) {$a} NOT NULL, security_enabled tinyint unsigned NOT NULL, writes_allowed tinyint unsigned NOT NULL, fingerprint char(64) {$a} NOT NULL DEFAULT '', open_transitions int unsigned NOT NULL DEFAULT 0, PRIMARY KEY (site_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_transitions (token char(32) {$a} NOT NULL, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, owner varchar(64) {$a} NOT NULL DEFAULT '', phase varchar(10) {$a} NOT NULL DEFAULT 'active', started_at datetime NOT NULL, PRIMARY KEY (token), KEY scope_site (scope, site_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_generations (generation char(32) {$a} NOT NULL, first_used datetime NOT NULL, PRIMARY KEY (generation)) ENGINE=InnoDB",
+			"CREATE TABLE {$prefix}rw_authority_events (id bigint unsigned NOT NULL AUTO_INCREMENT, subscription_id bigint unsigned NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, code varchar(32) {$a} NOT NULL, created_at datetime NOT NULL, PRIMARY KEY (id), KEY subscription_id (subscription_id)) ENGINE=InnoDB",
 		);
 	}
 
@@ -317,6 +325,196 @@ final class RW_Authority_Publisher {
 	 * @return bool Whether this call closed the token.
 	 */
 	public static function release( $token ) {
+		return self::release_token( $token, false );
+	}
+
+	/** @var array<int,array{depth:int,lease:PDO|null,tokens:array<int,array{0:int,1:string}>}> Live Woo saves, by subscription. */
+	private static $woo = array();
+
+	/**
+	 * Before a WooCommerce subscription save (decision RW-AUTH-2026-12-31-02,
+	 * option A). For the outermost save of a subscription in this request:
+	 * T1 for each of its sites (shared deny + owned token), then a lease: a
+	 * transaction on a NEW connection (never the cached one, never used by
+	 * the save) holding each token row FOR UPDATE after re-checking it is
+	 * still active. A nested save of the same subscription only counts depth.
+	 *
+	 * Throws when the deny or the lease cannot be established, so
+	 * WC_Abstract_Order::save() skips the datastore write. WooCommerce
+	 * swallows that exception and callers may still report success, so every
+	 * abort is first recorded in rw_authority_events (bounded code, site and
+	 * subscription) and announced with the rw_authority_woo_save_aborted
+	 * action for operators or retries. Tokens already committed stay denied.
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @return void
+	 * @throws Exception When the save must not run.
+	 */
+	public static function woo_before_save( $subscription_id ) {
+		$sub = (int) $subscription_id;
+		if ( $sub <= 0 ) {
+			return;
+		}
+		if ( isset( self::$woo[ $sub ] ) ) {
+			++self::$woo[ $sub ]['depth']; // Nested: the outermost save holds the lease.
+			return;
+		}
+		$db = self::connection();
+		if ( null === $db ) {
+			self::woo_abort( $sub, 0, 't1_failed' );
+		}
+		$sites  = self::stmt( $db, 'SELECT id FROM ' . self::wp_table( 'managed_sites' ) . ' WHERE subscription_id = ? ORDER BY id', array( $sub ) )->fetchAll( PDO::FETCH_COLUMN );
+		$tokens = array();
+		foreach ( $sites as $site ) {
+			$scope = self::scope( array( 'type' => 'site', 'site_id' => (int) $site ) );
+			$token = null === $scope ? false : self::t1( $db, $scope, self::WOO_OWNER . $sub );
+			if ( false === $token ) {
+				self::woo_abort( $sub, (int) $site, 't1_failed' ); // Earlier tokens stay committed and denied.
+			}
+			$tokens[] = array( (int) $site, $token );
+		}
+		self::pause( 'woo_after_t1' );
+		$lease = self::build();
+		if ( null === $lease ) {
+			self::woo_abort( $sub, 0, 'lease_failed' );
+		}
+		try {
+			$lease->beginTransaction();
+			foreach ( $tokens as $t ) {
+				$phase = self::stmt( $lease, 'SELECT phase FROM ' . self::table( 'transitions' ) . ' WHERE token = ? FOR UPDATE', array( $t[1] ) )->fetchColumn();
+				if ( 'active' !== $phase ) {
+					throw new RuntimeException( 'token_cancelled' ); // Cancelled between T1 and the lease.
+				}
+			}
+		} catch ( Throwable $e ) {
+			self::rollback( $lease );
+			self::woo_abort( $sub, 0, 'token_cancelled' === $e->getMessage() ? 'token_cancelled' : 'lease_failed' );
+		}
+		self::$woo[ $sub ] = array( 'depth' => 1, 'lease' => $lease, 'tokens' => $tokens );
+	}
+
+	/**
+	 * After a WooCommerce subscription save: for the outermost save, end the
+	 * lease, then close each token (T3) from fresh committed facts. The save
+	 * returned, so this request's writes are finished; that, not the lease,
+	 * is what allows the close. A lease that was lost meanwhile is recorded
+	 * (lease_lost); tokens that cannot be closed stay denied (close_failed).
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @return void
+	 */
+	public static function woo_after_save( $subscription_id ) {
+		$sub = (int) $subscription_id;
+		if ( ! isset( self::$woo[ $sub ] ) ) {
+			return;
+		}
+		if ( --self::$woo[ $sub ]['depth'] > 0 ) {
+			return; // An inner save: the outer one is still writing.
+		}
+		$live = self::$woo[ $sub ];
+		unset( self::$woo[ $sub ] );
+		try {
+			$live['lease']->commit();
+		} catch ( Throwable $e ) {
+			self::event( $sub, 0, 'lease_lost' );
+		}
+		$db = self::connection();
+		foreach ( $live['tokens'] as $t ) {
+			if ( null === $db || ! self::t3( $db, array( 'type' => 'site', 'site_id' => $t[0] ), $t[1] ) ) {
+				self::event( $sub, $t[0], 'close_failed' );
+			}
+		}
+	}
+
+	/**
+	 * At shutdown: a save that never reached its after-hook (an exception or
+	 * fatal in WooCommerce) keeps its tokens denied; record it. The lease
+	 * connection closes with the request.
+	 *
+	 * @return void
+	 */
+	public static function woo_shutdown() {
+		foreach ( array_keys( self::$woo ) as $sub ) {
+			foreach ( self::$woo[ $sub ]['tokens'] as $t ) {
+				self::event( (int) $sub, $t[0], 'save_unfinished' );
+			}
+			unset( self::$woo[ $sub ] );
+		}
+	}
+
+	/**
+	 * Record an aborted save and stop it.
+	 *
+	 * @param int    $sub  Subscription.
+	 * @param int    $site Site (0 for all).
+	 * @param string $code Code from EVENTS.
+	 * @return never
+	 * @throws Exception Always.
+	 */
+	private static function woo_abort( $sub, $site, $code ) {
+		self::event( $sub, $site, $code );
+		if ( function_exists( 'do_action' ) ) {
+			do_action( 'rw_authority_woo_save_aborted', $sub, $site, $code );
+		}
+		throw new Exception( 'rw_authority_' . $code ); // Caught by WC_Abstract_Order::save(): the datastore write is skipped.
+	}
+
+	/**
+	 * Durable, bounded event (no driver text). Best effort.
+	 *
+	 * @param int    $sub  Subscription.
+	 * @param int    $site Site.
+	 * @param string $code Code.
+	 * @return void
+	 */
+	private static function event( $sub, $site, $code ) {
+		$db = self::connection();
+		if ( null === $db || ! in_array( $code, self::EVENTS, true ) ) {
+			return;
+		}
+		try {
+			self::stmt( $db, 'INSERT INTO ' . self::table( 'events' ) . ' (subscription_id, site_id, code, created_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', array( (int) $sub, (int) $site, $code ) );
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+		}
+	}
+
+	/**
+	 * Recent Woo save events (aborts, lost leases, unfinished saves) for
+	 * operators: a dropped downgrade is visible here even when WooCommerce
+	 * reported success.
+	 *
+	 * @param int $subscription_id Subscription (0 for all).
+	 * @return array<int,array<string,mixed>>
+	 */
+	public static function woo_events( $subscription_id = 0 ) {
+		$db = self::connection();
+		if ( null === $db ) {
+			return array();
+		}
+		$sql = 'SELECT subscription_id, site_id, code, created_at FROM ' . self::table( 'events' ) . ( $subscription_id > 0 ? ' WHERE subscription_id = ?' : '' ) . ' ORDER BY id DESC LIMIT 100';
+		return self::stmt( $db, $sql, $subscription_id > 0 ? array( (int) $subscription_id ) : array() )->fetchAll( PDO::FETCH_ASSOC );
+	}
+
+	/**
+	 * Operator recovery for a token held by an unfenced writer (a WooCommerce
+	 * save). Call only after independently confirming that the request which
+	 * took it has ended (for example PHP-FPM was restarted after the token's
+	 * started_at). Same two phases and lock order as release().
+	 *
+	 * @param string $token Token.
+	 * @return bool
+	 */
+	public static function operator_release( $token ) {
+		return self::release_token( $token, true );
+	}
+
+	/**
+	 * @param string $token    Token.
+	 * @param bool   $operator Operator confirmed the writer ended.
+	 * @return bool
+	 */
+	private static function release_token( $token, $operator ) {
 		self::$last_error = '';
 		if ( ! is_string( $token ) || 1 !== preg_match( self::GENERATION, $token ) ) {
 			self::fail( 'storage' );
@@ -330,7 +528,16 @@ final class RW_Authority_Publisher {
 		$t = self::table( 'transitions' );
 		try {
 			$db->beginTransaction();
-			$row = self::stmt( $db, "SELECT scope, site_id, phase FROM {$t} WHERE token = ? FOR UPDATE", array( $token ) )->fetch( PDO::FETCH_ASSOC );
+			$row = self::stmt( $db, "SELECT scope, site_id, phase, owner FROM {$t} WHERE token = ? FOR UPDATE", array( $token ) )->fetch( PDO::FETCH_ASSOC );
+			if ( is_array( $row ) && 0 === strpos( (string) $row['owner'], self::WOO_OWNER ) && ! $operator ) {
+				// A WooCommerce save writes through $wpdb, outside our source
+				// fence. A lost or released lease does not prove that writer
+				// has stopped (decision RW-AUTH-2026-12-31-02 gate), so no
+				// automatic release: the denial stays until operator_release().
+				$db->rollBack();
+				self::fail( 'unfenced_writer' );
+				return false;
+			}
 			if ( ! is_array( $row ) || ! in_array( $row['phase'], array( 'active', 'cancelled' ), true ) || ! in_array( $row['scope'], self::SCOPES, true ) ) {
 				$db->rollBack();
 				self::fail( 'already_closed' );
@@ -702,6 +909,20 @@ final class RW_Authority_Publisher {
 		if ( null !== $db && null === self::$pdo_factory ) {
 			return $db;
 		}
+		$pdo = self::build();
+		if ( null !== $pdo ) {
+			$db = $pdo;
+		}
+		return $pdo;
+	}
+
+	/**
+	 * A new, uncached, validated connection (the Woo save lease uses its own,
+	 * never the cached connection()).
+	 *
+	 * @return PDO|null
+	 */
+	private static function build() {
 		try {
 			if ( is_callable( self::$pdo_factory ) ) {
 				$pdo = call_user_func( self::$pdo_factory );
@@ -728,7 +949,6 @@ final class RW_Authority_Publisher {
 		} catch ( Throwable $e ) {
 			return null;
 		}
-		$db = $pdo;
 		return $pdo;
 	}
 
@@ -859,7 +1079,7 @@ final class RW_Authority_Publisher {
 	 */
 	private static function table( $kind ) {
 		$prefix = self::prefix();
-		return in_array( $kind, array( 'transitions', 'generations' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
+		return in_array( $kind, array( 'transitions', 'generations', 'events' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
 	}
 
 	/**

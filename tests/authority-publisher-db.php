@@ -75,12 +75,12 @@ final class PD_Wpdb {
 }
 
 $admin = pd_connect();
-if ( isset( $argv[1] ) && '--release' === $argv[1] ) {
+if ( isset( $argv[1] ) && in_array( $argv[1], array( '--release', '--operator-release', '--woo-crash', '--woo-save' ), true ) ) {
 	// Child process: only the release, on its own connections (D2 starvation test).
 	$GLOBALS['pd_child'] = true;
 }
 if ( empty( $GLOBALS['pd_child'] ) ) {
-	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
+	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events' ) as $t ) {
 		$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 	}
 	foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
@@ -92,6 +92,11 @@ if ( empty( $GLOBALS['pd_child'] ) ) {
 	$admin->exec( "INSERT INTO wp_rw_managed_sites (id, user_id, subscription_id, status) VALUES (81, 12, 900, 'connected'), (82, 12, 900, 'connected'), (83, 14, 901, 'connected')" );
 	$admin->exec( "INSERT INTO wp_rw_security_sites (managed_site_id, enabled, connector_state) VALUES (81, 1, 'available'), (82, 1, 'available'), (83, 1, 'available')" );
 	$admin->exec( "INSERT INTO wp_options (option_name, option_value) VALUES ('rw_portal_remote_actions_paused', '0')" );
+	$admin->exec( 'DROP TABLE IF EXISTS pd_subs' );
+	$admin->exec( 'CREATE TABLE pd_subs (id bigint unsigned NOT NULL, status varchar(20) NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB' );
+	$admin->exec( "INSERT INTO pd_subs (id, status) VALUES (900, 'active'), (901, 'active'), (905, 'active')" );
+	$admin->exec( "INSERT INTO wp_rw_managed_sites (id, user_id, subscription_id, status) VALUES (91, 20, 905, 'connected'), (92, 20, 905, 'connected'), (93, 20, 905, 'connected')" );
+	$admin->exec( "INSERT INTO wp_rw_security_sites (managed_site_id, enabled, connector_state) VALUES (91, 1, 'available'), (92, 1, 'available'), (93, 1, 'available')" );
 }
 
 $GLOBALS['wpdb'] = new PD_Wpdb();
@@ -122,7 +127,7 @@ RW_Authority_Publisher::$facts_loader = static function ( $id ) {
 		'subscription_id'  => (int) $s['subscription_id'],
 		'installation_id'  => PD_INSTALL,
 		'security_enabled' => $sec,
-		'writes_allowed'   => 'connected' === $s['status'] && $sec,
+		'writes_allowed'   => 'connected' === $s['status'] && $sec && 'active' === $w->query( 'SELECT status FROM pd_subs WHERE id = ' . (int) $s['subscription_id'] )->fetchColumn(),
 		'paused'           => false,
 		'fingerprint'      => hash( 'sha256', serialize( array( $s, $c ) ) ),
 	);
@@ -135,9 +140,60 @@ if ( ! empty( $GLOBALS['pd_child'] ) ) {
 		$c->exec( 'SET SESSION innodb_lock_wait_timeout = 10' ); // Waits for the writer's T2 to finish.
 		return $c;
 	};
-	$ok = RW_Authority_Publisher::release( (string) $argv[2] );
+	if ( '--woo-crash' === $argv[1] ) {
+		RW_Authority_Publisher::woo_before_save( (int) $argv[2] ); // T1 + lease, then the PHP process dies mid-save.
+		echo "leased\n";
+		exit( 1 );
+	}
+	if ( '--woo-save' === $argv[1] ) {
+		$GLOBALS['wpdb'] = new PD_Wpdb();
+		echo pd_woo_save( (int) $argv[2], static function () {} ) ? "saved\n" : "aborted\n";
+		exit( 0 );
+	}
+	$ok = '--operator-release' === $argv[1] ? RW_Authority_Publisher::operator_release( (string) $argv[2] ) : RW_Authority_Publisher::release( (string) $argv[2] );
 	echo ( $ok ? 'released' : 'refused:' . RW_Authority_Publisher::$last_error ) . "\n";
 	exit( 0 );
+}
+
+/**
+ * WC_Abstract_Order::save() as WooCommerce 11.3 runs it: the before-save
+ * action inside try; an Exception is caught and logged, the datastore write
+ * and the after-save action are skipped, and the id is still returned.
+ */
+function pd_woo_save( $sub, callable $datastore_write ) {
+	try {
+		RW_Authority_Publisher::woo_before_save( $sub );
+		$datastore_write();
+		RW_Authority_Publisher::woo_after_save( $sub );
+	} catch ( Exception $e ) {
+		$GLOBALS['pd_woo_logged'][] = $e->getMessage();
+		return false;
+	}
+	return true;
+}
+function do_action( $hook, ...$args ) {
+	$GLOBALS['pd_actions'][] = array( $hook, $args );
+}
+function pd_set_sub( $id, $status ) {
+	$GLOBALS['wpdb']->pdo->exec( "UPDATE pd_subs SET status = '" . $status . "' WHERE id = " . (int) $id ); // Woo's datastore write, on WordPress's connection.
+}
+function pd_events( $code ) {
+	return (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_events WHERE code = '" . $code . "'" );
+}
+function pd_reset_tokens() {
+	foreach ( $GLOBALS['admin']->query( 'SELECT token FROM wp_rw_authority_transitions' )->fetchAll( PDO::FETCH_COLUMN ) as $tok ) {
+		RW_Authority_Publisher::operator_release( (string) $tok );
+	}
+}
+function pd_child( $mode, $arg ) {
+	$p = proc_open( array( PHP_BINARY, __FILE__, $mode, (string) $arg, $GLOBALS['pd_gen'] ), array( 1 => array( 'pipe', 'w' ), 2 => array( 'pipe', 'w' ) ), $pipes );
+	return array( $p, $pipes );
+}
+function pd_child_end( $c ) {
+	$out = trim( (string) stream_get_contents( $c[1][1] ) );
+	stream_get_contents( $c[1][2] );
+	proc_close( $c[0] );
+	return $out;
 }
 
 /** Flow #15's lock_and_match checks, on a separate connection. */
@@ -445,6 +501,135 @@ $pd_s    = pd_stamp( 81 );
 pd_test( 'D1 a capability change in a profile is stored through the fence (site transition), not by a raw write', true === $pd_m->invoke( null, 81, $pd_caps ) && array() === $GLOBALS['pd_raw_writes'] && false !== pd_val( "SELECT option_id FROM wp_options WHERE option_name = 'rw_site_profile_81'" ) && false === pd_admit( $pd_s ) && true === pd_admit( pd_stamp( 81 ) ) );
 $pd_caps['fetched_at'] = 2;
 pd_test( 'D1 bookkeeping that leaves the capabilities unchanged is a normal write (no transition, grant unchanged)', true === $pd_m->invoke( null, 81, $pd_caps ) && array( 'rw_site_profile_81' ) === $GLOBALS['pd_raw_writes'] && true === pd_admit( pd_stamp( 81 ) ) );
+// ---- RW-AUTH-2026-12-31-02: WooCommerce subscription saves (lease, abort, fence gate) ----
+foreach ( array( 81, 82, 83, 91, 92, 93 ) as $pd_id ) {
+	pd_mutate( array( 'type' => 'site', 'site_id' => $pd_id ), pd_noop() );
+}
+$pd_s   = pd_stamp( 81 );
+$pd_mid = array();
+$pd_r   = pd_woo_save(
+	900,
+	static function () use ( &$pd_mid, $pd_s ) {
+		$pd_mid = array( pd_admit( $pd_s ), pd_val( 'SELECT writes_allowed FROM wp_rwf_sec_authority_site WHERE site_id = 82' ), (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+		pd_set_sub( 900, 'on-hold' );
+	}
+);
+pd_test( 'W during a leased Woo save, Flow refuses the old stamp and every site of the subscription denies', true === $pd_r && false === $pd_mid[0] && '0' === (string) $pd_mid[1] && 2 === $pd_mid[2] );
+pd_test( 'W after the save the tokens close and the grants follow the fresh facts (on-hold denies)', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_woo_save(
+	900,
+	static function () {
+		pd_set_sub( 900, 'active' );
+	}
+);
+pd_test( 'W reactivating grants again at a new epoch; the old stamp stays refused', true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 82 ) ) && false === pd_admit( $pd_s ) );
+
+// Nesting: an inner save of the same subscription neither takes a second lease nor closes.
+$pd_mid = null;
+pd_woo_save(
+	900,
+	static function () use ( &$pd_mid ) {
+		pd_woo_save( 900, static function () {} );
+		$pd_mid = array( (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ), pd_admit( pd_stamp( 81 ) ) );
+	}
+);
+pd_test( 'W a nested save of the same subscription takes no second lease; tokens stay open until the outermost save ends', array( 2, false ) === $pd_mid && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+
+// Abort when T1 fails, on the first, a middle and the last site; silent to Woo, recorded for operators.
+foreach ( array( 91 => 'first', 92 => 'middle', 93 => 'last' ) as $pd_block => $pd_where ) {
+	$GLOBALS['pd_actions']    = array();
+	$GLOBALS['pd_woo_logged'] = array();
+	$pd_hold                  = pd_connect();
+	$pd_hold->beginTransaction();
+	$pd_hold->query( 'SELECT site_id FROM wp_rwf_sec_authority_site WHERE site_id = ' . $pd_block . ' FOR UPDATE' )->fetchAll();
+	$pd_before = (int) pd_events( 't1_failed' );
+	$pd_wrote  = false;
+	$pd_r      = pd_woo_save(
+		905,
+		static function () use ( &$pd_wrote ) {
+			$pd_wrote = true;
+			pd_set_sub( 905, 'cancelled' );
+		}
+	);
+	$pd_hold->rollBack();
+	$pd_open  = array_map( 'intval', $admin->query( 'SELECT site_id FROM wp_rw_authority_transitions ORDER BY site_id' )->fetchAll( PDO::FETCH_COLUMN ) );
+	$pd_ok    = $pd_block > 91 ? range( 91, $pd_block - 1 ) : array(); // Sites before the blocked one.
+	pd_test( "W a T1 failure on the {$pd_where} site aborts the save: no datastore write, the subscription is unchanged", false === $pd_r && false === $pd_wrote && 'active' === pd_val( 'SELECT status FROM pd_subs WHERE id = 905' ) && array( 'rw_authority_t1_failed' ) === $GLOBALS['pd_woo_logged'] );
+	pd_test( "W and the abort is recorded (site-scoped, bounded) and announced, so a dropped downgrade is visible", $pd_before + 1 === pd_events( 't1_failed' ) && (string) $pd_block === (string) pd_val( "SELECT site_id FROM wp_rw_authority_events WHERE code = 't1_failed' ORDER BY id DESC LIMIT 1" ) && array( 'rw_authority_woo_save_aborted', array( 905, $pd_block, 't1_failed' ) ) === end( $GLOBALS['pd_actions'] ) );
+	pd_test( "W tokens committed before the {$pd_where}-site failure stay open and denied", $pd_ok === $pd_open && ( array() === $pd_ok || false === pd_admit( pd_stamp( 91 ) ) ) );
+	pd_reset_tokens();
+}
+pd_test( 'W an operator release of those tokens republishes them', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 91 ) ) && true === pd_admit( pd_stamp( 92 ) ) );
+
+// A token cancelled between T1 and the lease: re-checked under the lease lock, the save aborts.
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 'woo_after_t1' === $step ) {
+		$GLOBALS['admin']->exec( "UPDATE wp_rw_authority_transitions SET phase = 'cancelled' WHERE site_id = 82" );
+	}
+};
+$pd_wrote                        = false;
+$pd_r                            = pd_woo_save(
+	900,
+	static function () use ( &$pd_wrote ) {
+		$pd_wrote = true;
+	}
+);
+RW_Authority_Publisher::$barrier = null;
+pd_test( 'W a token cancelled between T1 and the lease is caught under the lock: save aborted (token_cancelled), tokens stay denied', false === $pd_r && false === $pd_wrote && 1 === pd_events( 'token_cancelled' ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_reset_tokens();
+
+// Fence gate: losing the lease while PHP is alive never lets release() republish.
+$pd_mid = array();
+pd_woo_save(
+	900,
+	static function () use ( &$pd_mid ) {
+		usleep( 200000 ); // INNODB_TRX is refreshed at most every 0.1 s.
+		$tid = $GLOBALS['admin']->query( 'SELECT trx_mysql_thread_id FROM information_schema.INNODB_TRX WHERE trx_rows_locked > 0 AND trx_mysql_thread_id <> CONNECTION_ID() ORDER BY trx_started DESC LIMIT 1' )->fetchColumn();
+		$GLOBALS['admin']->exec( 'KILL CONNECTION ' . (int) $tid ); // Lease lost (partition, KILL, restart).
+		usleep( 200000 );
+		$tok      = (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions WHERE site_id = 81' );
+		$pd_mid[] = RW_Authority_Publisher::release( $tok );
+		$pd_mid[] = RW_Authority_Publisher::$last_error;
+		$pd_mid[] = pd_admit( pd_stamp( 81 ) );
+		$pd_mid[] = (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' );
+		pd_set_sub( 900, 'active' );
+	}
+);
+pd_test( 'W gate: with the lease connection killed but the PHP writer alive, release() refuses (unfenced_writer) and the site stays denied', array( false, 'unfenced_writer', false, 2 ) === $pd_mid );
+pd_test( 'W the writer\'s own after-save closes it (its save returned) and records lease_lost', 1 === pd_events( 'lease_lost' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+
+// PHP killed mid-save: the lease drops with the connection, the tokens stay denied, no automatic release.
+$pd_c   = pd_child( '--woo-crash', 900 );
+$pd_out = pd_child_end( $pd_c );
+$pd_tok = (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions WHERE site_id = 81' );
+pd_test( 'W a PHP process killed mid-save leaves its tokens active and every site denied', 'leased' === $pd_out && 2 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_transitions WHERE phase = 'active'" ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'W release() still refuses (no termination proof from a dropped lock); nothing is deleted by age', false === RW_Authority_Publisher::release( $pd_tok ) && 'unfenced_writer' === RW_Authority_Publisher::$last_error && array() === RW_Authority_Publisher::abandoned( 900 ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+pd_reset_tokens();
+pd_test( 'W operator recovery closes them and republishes from fresh facts', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+
+// No starvation, and concurrent saves of the same subscription.
+$pd_mid = array();
+pd_woo_save(
+	900,
+	static function () use ( &$pd_mid ) {
+		$tok      = (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions WHERE site_id = 81' );
+		$rel      = pd_child( '--operator-release', $tok ); // Waits on the live lease.
+		usleep( 700000 );
+		$t0       = microtime( true );
+		$pd_mid[] = RW_Authority_Publisher::update_site( 83, array( 'site_name' => 'unrelated site' ) );
+		$pd_mid[] = microtime( true ) - $t0;
+		$other    = pd_child( '--woo-save', 900 ); // A concurrent save of the same subscription.
+		$pd_mid[] = pd_child_end( $other );
+		$pd_mid[] = pd_admit( pd_stamp( 82 ) );
+		$GLOBALS['pd_rel'] = $rel;
+	}
+);
+$pd_rel_out = pd_child_end( $GLOBALS['pd_rel'] );
+pd_test( 'W while an operator release waits on site 81\'s live lease, an unrelated site\'s writer completes promptly', true === $pd_mid[0] && $pd_mid[1] < 1.5 );
+pd_test( 'W a concurrent save of the same subscription uses its own tokens and does not publish while this save is open', 'saved' === $pd_mid[2] && false === $pd_mid[3] );
+pd_test( 'W after both, exactly one closer per token: nothing left open, the grants republished', in_array( $pd_rel_out, array( 'released', 'refused:already_closed' ), true ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 82 ) ) );
+pd_test( 'W operators can list the recorded events', count( RW_Authority_Publisher::woo_events( 905 ) ) >= 3 && array( 'subscription_id', 'site_id', 'code', 'created_at' ) === array_keys( RW_Authority_Publisher::woo_events()[0] ) );
+
 RW_Authority_Publisher::$pdo_factory = static function () {
 	return null; // The publisher cannot connect.
 };
@@ -474,7 +659,7 @@ pd_test( 'a shared table missing an approved column is refused', null === RW_Aut
 $admin->exec( 'ALTER TABLE wp_rwf_sec_authority_site ADD COLUMN open_transitions int unsigned NOT NULL DEFAULT 0' );
 pd_test( 'with the schema restored, writers work again', null !== RW_Authority_Publisher::connection() && true === RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'restored' ) ) );
 
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
+foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events' ) as $t ) {
 	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 }
 if ( $GLOBALS['pd_fail'] > 0 ) {

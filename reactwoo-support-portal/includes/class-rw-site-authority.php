@@ -97,10 +97,19 @@ final class RW_Site_Authority {
 		// early when the row is already current) is closed at the end of the
 		// request; only crashes are left to recovery.
 		add_action( 'shutdown', array( __CLASS__, 'close_all' ), 0, 0 );
-		add_action( self::RECOVER_HOOK, array( __CLASS__, 'recover_transitions' ), 10, 0 );
+		add_action( self::RECOVER_HOOK, array( __CLASS__, 'run_recovery' ), 10, 0 );
 		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && false === wp_next_scheduled( self::RECOVER_HOOK ) ) {
 			wp_schedule_event( time() + self::STALE, 'hourly', self::RECOVER_HOOK );
 		}
+	}
+
+	/**
+	 * Cron callback for recover_transitions().
+	 *
+	 * @return void
+	 */
+	public static function run_recovery() {
+		self::recover_transitions();
 	}
 
 	/**

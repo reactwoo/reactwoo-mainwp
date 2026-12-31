@@ -531,7 +531,7 @@ $au_before = count( $GLOBALS['rw_actions'] ?? array() );
 RW_Site_Authority::register();
 $au_hooks = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $au_before );
 rw_test( 'AUTH register() hooks option add/update/delete, Woo subscription saves, shutdown and recovery', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save', 'shutdown', 'rw_site_authority_recover' ) === $au_hooks );
-rw_test( 'AUTH and schedules hourly recovery of abandoned transitions', false !== wp_next_scheduled( 'rw_site_authority_recover' ) );
+rw_test( 'AUTH and schedules hourly recovery of abandoned transitions', false !== wp_next_scheduled( 'rw_site_authority_recover' ) && array( 'RW_Site_Authority', 'run_recovery' ) === end( $GLOBALS['rw_actions'] )['callback'] );
 
 RW_Site_Authority::$option_reader       = null;
 RW_Site_Authority::$subscription_loader = null;

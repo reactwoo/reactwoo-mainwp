@@ -141,6 +141,11 @@ $au_unproxy = static function () use ( $au_db ) {
 
 // ---- Provisioning ----
 rw_test( 'AUTH nothing is provisioned by default: every read holds', null === $au_cur() && null === $au_db->get_row( "SELECT * FROM {$au_t} WHERE site_id = 0" ) );
+$au_e0 = $au_db->get_var( "SELECT COUNT(*) FROM {$au_t}" );
+RW_Test_Real_Sites::update_site( 82, array( 'status' => 'connected', 'site_name' => 'before provisioning' ) );
+RW_Site_Authority::before_update_option( 1, RW_Site_Authority::PAUSE, 0 );
+RW_Site_Authority::after_option( RW_Site_Authority::PAUSE );
+rw_test( 'AUTH before provisioning, writers record nothing and degrade nothing (reads already hold) (QA note)', $au_e0 === $au_db->get_var( "SELECT COUNT(*) FROM {$au_t}" ) && 0 === $au_open() && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === $au_cur( 82 ) && 0 === RW_Site_Authority::recover_transitions( 900, time() + 99999 ) );
 $au_gen = RW_Site_Authority::provision();
 rw_test( 'AUTH provision() issues a 32-hex credential generation on the portal row', is_string( $au_gen ) && 1 === preg_match( '/^[0-9a-f]{32}$/', $au_gen ) && $au_gen === $au_db->get_var( "SELECT credential_generation FROM {$au_t} WHERE site_id = 0" ) );
 
@@ -196,6 +201,36 @@ rw_test( 'AUTH a crashed writer leaves the site denied', false === $au_cur()['wr
 rw_test( 'AUTH recovery leaves young transitions alone (a live writer keeps its denial)', 0 === RW_Site_Authority::recover_transitions( 900, time() ) && false === $au_cur()['writes_allowed'] );
 $au_e = $au_epoch();
 rw_test( 'AUTH recovery clears an abandoned transition, raising the epoch first; the old stamp stays dead', 1 === RW_Site_Authority::recover_transitions( 900, time() + 1000 ) && $au_epoch() > $au_e && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+
+// QA M1: a writer that drew a later counter value lands first; this raise must still succeed.
+$au_s      = $au_stamp( $au_cur() );
+$au_raced  = false;
+$au_proxy(
+	static function ( $m, $a ) use ( &$au_raced, $au_t, $au_db ) {
+		if ( 'query' === $m && ! $au_raced && false !== strpos( (string) $a[0], "UPDATE {$au_t} SET epoch = " ) && false !== strpos( (string) $a[0], 'site_id = 81 ' ) ) {
+			$au_raced = true; // Another process draws the next value and lands before us.
+			$au_db->pdo->exec( "UPDATE {$au_t} SET issued = issued + 1 WHERE site_id = 0" );
+			$au_db->pdo->exec( "UPDATE {$au_t} SET epoch = (SELECT issued FROM {$au_t} WHERE site_id = 0), fingerprint = '' WHERE site_id = 81" );
+		}
+	}
+);
+$au_tok = RW_Site_Authority::begin( 81 );
+$au_unproxy();
+RW_Site_Authority::end( 81, $au_tok );
+rw_test( 'AUTH an out-of-order epoch landing from a concurrent writer is a successful raise, not a degradation (QA M1)', $au_raced && is_string( $au_tok ) && '' !== $au_tok && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && 0 === $au_open() && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+
+// QA M2: update_option() returned early (row already current), so updated_option never fired.
+$au_s = $au_stamp( $au_cur() );
+RW_Site_Authority::before_update_option( $au_caps( 'enabled' ) + array( 'x' => 1 ), 'rw_site_profile_81', $au_caps() );
+rw_test( 'AUTH (an option write whose after-hook never fires leaves its transition open)', 1 === $au_open() );
+RW_Site_Authority::close_all(); // shutdown
+rw_test( 'AUTH the request\'s shutdown closes it, raising the epoch first (QA M2)', 0 === $au_open() && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+
+// QA L1: a token only closes the transition of its own site.
+$au_t81 = RW_Site_Authority::begin( 81 );
+RW_Site_Authority::end( 83, $au_t81 );
+rw_test( 'AUTH a token presented for another site does not close this site\'s transition (QA L1)', 1 === (int) $au_db->get_var( "SELECT COUNT(*) FROM {$au_tr} WHERE token = '{$au_t81}' AND site_id = 81" ) && in_array( 'authority_transition', $au_cur()['reasons'], true ) );
+RW_Site_Authority::end( 81, $au_t81 );
 
 // A failed pre-fence never lets a source change through with old authority standing.
 $au_s = $au_stamp( $au_cur() );
@@ -465,11 +500,38 @@ $au_rep = RW_Site_Authority::storage_report();
 $au_unproxy();
 rw_test( 'AUTH storage_report() gives a hashed storage id and the engines, and flags non-InnoDB tables', is_array( $au_rep ) && str_repeat( 'ab', 32 ) === $au_rep['storage_id'] && 'InnoDB' === $au_rep['engines']['site_authority'] && false === $au_rep['all_innodb'] && false === strpos( (string) wp_json_encode( $au_rep ), 'example' ) );
 
+// ---- QA M3: HPOS order caches are dropped before a subscription load ----
+eval( 'namespace Automattic\\WooCommerce\\Caches; class OrderCache { public $removed = array(); public function remove( $id ) { $this->removed[] = $id; } }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- test only.
+eval( 'namespace Automattic\\WooCommerce\\Internal\\DataStores\\Orders; class OrdersTableDataStore { public $cleared = array(); public function clear_cached_data( $ids ) { $this->cleared[] = $ids; } }' ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- test only.
+$GLOBALS['au_container'] = array(
+	'Automattic\\WooCommerce\\Caches\\OrderCache' => new \Automattic\WooCommerce\Caches\OrderCache(),
+	'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore' => new \Automattic\WooCommerce\Internal\DataStores\Orders\OrdersTableDataStore(),
+);
+if ( ! function_exists( 'wc_get_container' ) ) {
+	function wc_get_container() {
+		return new class() {
+			public function get( $id ) {
+				return $GLOBALS['au_container'][ $id ];
+			}
+		};
+	}
+}
+RW_Site_Authority::forget_cached_order( 900 );
+rw_test( 'AUTH on HPOS the order cache and the orders-table data store cache are both cleared for the subscription (QA M3)', array( 900 ) === $GLOBALS['au_container']['Automattic\\WooCommerce\\Caches\\OrderCache']->removed && array( array( 900 ) ) === $GLOBALS['au_container']['Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore']->cleared );
+$au_m = new ReflectionMethod( 'RW_Site_Authority', 'load_subscription' );
+$au_m->setAccessible( true );
+$au_l                                   = RW_Site_Authority::$subscription_loader;
+RW_Site_Authority::$subscription_loader = null;
+$au_m->invoke( null, 901 );
+RW_Site_Authority::$subscription_loader = $au_l;
+rw_test( 'AUTH the default subscription loader clears those caches before loading', in_array( 901, $GLOBALS['au_container']['Automattic\\WooCommerce\\Caches\\OrderCache']->removed, true ) );
+
 // ---- Registration ----
 $au_before = count( $GLOBALS['rw_actions'] ?? array() );
 RW_Site_Authority::register();
 $au_hooks = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $au_before );
-rw_test( 'AUTH register() hooks option add/update/delete and Woo subscription saves before and after', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save' ) === $au_hooks );
+rw_test( 'AUTH register() hooks option add/update/delete, Woo subscription saves, shutdown and recovery', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save', 'shutdown', 'rw_site_authority_recover' ) === $au_hooks );
+rw_test( 'AUTH and schedules hourly recovery of abandoned transitions', false !== wp_next_scheduled( 'rw_site_authority_recover' ) );
 
 RW_Site_Authority::$option_reader       = null;
 RW_Site_Authority::$subscription_loader = null;

@@ -46,6 +46,7 @@ final class RW_Site_Authority {
 	const TRIES        = 5;
 	const MAX_EPOCH    = 9007199254740991; // 2^53 - 1: exact in JSON and PHP.
 	const STALE        = 900;
+	const RECOVER_HOOK = 'rw_site_authority_recover';
 	const DEGRADED     = 'rw_site_authority_degraded';
 	const PAUSE        = 'rw_portal_remote_actions_paused';
 	const PROFILE      = '/^rw_site_profile_([1-9][0-9]{0,15})$/';
@@ -91,6 +92,25 @@ final class RW_Site_Authority {
 		foreach ( array( 'subscription', 'order' ) as $type ) {
 			add_action( "woocommerce_before_{$type}_object_save", array( __CLASS__, 'before_subscription_save' ), PHP_INT_MAX, 1 );
 			add_action( "woocommerce_after_{$type}_object_save", array( __CLASS__, 'after_subscription_save' ), 0, 1 );
+		}
+		// QA M2: a write whose after-hook never fires (update_option() returns
+		// early when the row is already current) is closed at the end of the
+		// request; only crashes are left to recovery.
+		add_action( 'shutdown', array( __CLASS__, 'close_all' ), 0, 0 );
+		add_action( self::RECOVER_HOOK, array( __CLASS__, 'recover_transitions' ), 10, 0 );
+		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && false === wp_next_scheduled( self::RECOVER_HOOK ) ) {
+			wp_schedule_event( time() + self::STALE, 'hourly', self::RECOVER_HOOK );
+		}
+	}
+
+	/**
+	 * Close every transition this request opened through the hooks.
+	 *
+	 * @return void
+	 */
+	public static function close_all() {
+		foreach ( array_keys( self::$open ) as $key ) {
+			self::close( (string) $key );
 		}
 	}
 
@@ -211,6 +231,13 @@ final class RW_Site_Authority {
 		if ( $row_id < 0 ) {
 			return false;
 		}
+		$portal = self::row( self::PORTAL_ROW );
+		if ( null === $portal ) {
+			// Unprovisioned (or portal row lost): every read already holds and
+			// no stamp can outlive the next provision(), so there is nothing
+			// to fence and nothing is recorded.
+			return '';
+		}
 		$token = bin2hex( random_bytes( 16 ) );
 		$t     = RW_DB::table( 'site_authority_transitions' );
 		$ok    = $wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (token, site_id, started_at) VALUES (%s, %d, %s)", $token, $row_id, gmdate( 'Y-m-d H:i:s' ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
@@ -233,13 +260,16 @@ final class RW_Site_Authority {
 	 */
 	public static function end( $row_id, $token ) {
 		global $wpdb;
+		if ( '' === $token && null === self::row( self::PORTAL_ROW ) ) {
+			return; // Unprovisioned: begin() recorded nothing.
+		}
 		if ( ! self::raise( (int) $row_id ) ) {
 			self::degrade();
 			return; // Keep the token: the site stays denied until recovery.
 		}
 		if ( is_string( $token ) && 1 === preg_match( self::GENERATION, $token ) ) {
 			$t = RW_DB::table( 'site_authority_transitions' );
-			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE token = %s", $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE token = %s AND site_id = %d", $token, (int) $row_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 		}
 	}
 
@@ -283,6 +313,9 @@ final class RW_Site_Authority {
 	 */
 	public static function recover_transitions( $older_than = self::STALE, $now = null ) {
 		global $wpdb;
+		if ( null === self::row( self::PORTAL_ROW ) ) {
+			return 0; // Unprovisioned: nothing can be raised; tokens stay (denying) until provision().
+		}
 		$now    = null === $now ? time() : (int) $now;
 		$t      = RW_DB::table( 'site_authority_transitions' );
 		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT token, site_id FROM {$t} WHERE started_at < %s", gmdate( 'Y-m-d H:i:s', $now - max( 60, (int) $older_than ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
@@ -669,8 +702,17 @@ final class RW_Site_Authority {
 				return false;
 			}
 			$row = self::row( $row_id );
-			if ( false === $row || is_array( $row ) ) {
-				return false; // Unreadable, or stored at or above the counter (corrupt).
+			if ( false === $row ) {
+				return false;
+			}
+			if ( is_array( $row ) ) {
+				// QA M1: a writer that drew a later counter value landed first.
+				// Its value was drawn after ours, so after this writer's change:
+				// the row is already past it, which is all a raise needs.
+				if ( $row['epoch'] >= $next ) {
+					return true;
+				}
+				continue;
 			}
 			$wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (site_id, epoch, fingerprint, credential_generation, issued, updated_at) VALUES (%d, %d, '', '', 0, %s)", $row_id, $next, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table; a lost race retries.
 			$wpdb->last_error = '';
@@ -792,12 +834,45 @@ final class RW_Site_Authority {
 		if ( is_callable( self::$subscription_loader ) ) {
 			$s = call_user_func( self::$subscription_loader, $id );
 		} else {
-			if ( function_exists( 'clean_post_cache' ) ) {
-				clean_post_cache( $id );
-			}
+			self::forget_cached_order( $id );
 			$s = function_exists( 'wcs_get_subscription' ) ? wcs_get_subscription( $id ) : null;
 		}
 		return is_object( $s ) ? $s : null;
+	}
+
+	/**
+	 * Drop every cached copy of an order/subscription so the next load reads
+	 * storage: post caches (CPT) and, on HPOS, WooCommerce's order cache and
+	 * the orders-table data store cache (QA M3). Best effort; a failure only
+	 * leaves drift detection to the next request.
+	 *
+	 * @param int $id Order or subscription id.
+	 * @return void
+	 */
+	public static function forget_cached_order( $id ) {
+		$id = (int) $id;
+		if ( function_exists( 'clean_post_cache' ) ) {
+			clean_post_cache( $id );
+		}
+		if ( ! function_exists( 'wc_get_container' ) ) {
+			return;
+		}
+		try {
+			$container = wc_get_container();
+			foreach ( array(
+				'Automattic\\WooCommerce\\Caches\\OrderCache' => 'remove',
+				'Automattic\\WooCommerce\\Internal\\DataStores\\Orders\\OrdersTableDataStore' => 'clear_cached_data',
+			) as $class => $method ) {
+				if ( class_exists( $class ) && is_object( $container ) && method_exists( $container, 'get' ) ) {
+					$service = $container->get( $class );
+					if ( is_object( $service ) && method_exists( $service, $method ) ) {
+						$service->$method( 'remove' === $method ? $id : array( $id ) );
+					}
+				}
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
 	}
 
 	/**

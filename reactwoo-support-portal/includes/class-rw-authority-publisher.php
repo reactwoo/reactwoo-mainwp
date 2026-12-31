@@ -456,7 +456,7 @@ final class RW_Authority_Publisher {
 		if ( function_exists( 'do_action' ) ) {
 			do_action( 'rw_authority_woo_save_aborted', $sub, $site, $code );
 		}
-		throw new Exception( 'rw_authority_' . $code ); // Caught by WC_Abstract_Order::save(): the datastore write is skipped.
+		throw new Exception( 'rw_authority_' . $code ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- bounded internal code from EVENTS, never output; WC_Abstract_Order::save() catches it and skips the datastore write.
 	}
 
 	/**

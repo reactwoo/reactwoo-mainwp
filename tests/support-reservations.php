@@ -492,7 +492,7 @@ rw_test(
 	true === $sr_proxy->hook_done && 'busy' === $sr_nested['release']['state'] && 'busy' === $sr_nested['reserve']['state'] && 'busy' === $sr_nested['spend']['refused']
 		&& 'settled' === $sr_s['state'] && 'settled' === $sr_q( "SELECT status FROM rw_support_reservations WHERE quote_uid = 'q-ffff1111-v1'" ) && null === $sr_q( "SELECT id FROM rw_support_reservations WHERE quote_uid = 'q-gggg1111-v1'" ) && false === $sr_locked
 );
-rw_test( 'SR R2 the DB version is 1.13 with plan and slice key columns', false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), "DB_VERSION = '1.13'" ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'UNIQUE KEY slice_key (slice_key)' ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'settle_plan LONGTEXT DEFAULT NULL' ) );
+rw_test( 'SR R2 the DB version is 1.13 or later with plan and slice key columns', 1 === preg_match( "/DB_VERSION = '1\\.1[3-9]'/", (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ) ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'UNIQUE KEY slice_key (slice_key)' ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-db.php' ), 'settle_plan LONGTEXT DEFAULT NULL' ) );
 
 // Wiring.
 $sr_src = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-support-reservations.php' );

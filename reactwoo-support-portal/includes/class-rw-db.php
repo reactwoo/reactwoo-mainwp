@@ -5,7 +5,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 class RW_DB {
-	const DB_VERSION = '1.13'; // 1.11: Security Core outbox (#90); 1.12: support reservations (#93); 1.13: settlement plans and ledger slice keys (#93 R2).
+	const DB_VERSION = '1.14'; // 1.11: Security Core outbox (#90); 1.12: support reservations (#93); 1.13: settlement plans and ledger slice keys (#93 R2); 1.14: site authority epochs (dormant).
 
 	public static function table( $suffix ) {
 		global $wpdb;
@@ -273,6 +273,32 @@ class RW_DB {
 			KEY host_status (service_host, status)
 		) {$charset_collate};";
 		dbDelta( $reservations_sql );
+
+		// Security authority for the Flow fence (1.14, dormant): row 0 is the
+		// portal (pause epoch, credential generation, epoch counter); other
+		// rows are sites. Transitions are writer-owned denials. Nothing is
+		// provisioned here, and the degraded flag is never cleared here:
+		// only RW_Site_Authority::provision() does either.
+		$authority_table = self::table( 'site_authority' );
+		$authority_sql   = "CREATE TABLE {$authority_table} (
+			site_id BIGINT(20) UNSIGNED NOT NULL,
+			epoch BIGINT(20) UNSIGNED NOT NULL DEFAULT 1,
+			fingerprint VARCHAR(64) NOT NULL DEFAULT '',
+			credential_generation CHAR(32) NOT NULL DEFAULT '',
+			issued BIGINT(20) UNSIGNED NOT NULL DEFAULT 0,
+			updated_at DATETIME NOT NULL,
+			PRIMARY KEY  (site_id)
+		) ENGINE=InnoDB {$charset_collate};";
+		dbDelta( $authority_sql );
+		$transitions_table = self::table( 'site_authority_transitions' );
+		$transitions_sql   = "CREATE TABLE {$transitions_table} (
+			token CHAR(32) NOT NULL,
+			site_id BIGINT(20) UNSIGNED NOT NULL,
+			started_at DATETIME NOT NULL,
+			PRIMARY KEY  (token),
+			KEY site_id (site_id)
+		) ENGINE=InnoDB {$charset_collate};";
+		dbDelta( $transitions_sql );
 
 		update_option( 'rw_portal_db_version', self::DB_VERSION );
 	}

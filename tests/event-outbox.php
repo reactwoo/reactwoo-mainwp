@@ -45,6 +45,7 @@ if ( ! class_exists( 'RW_SQLite_Wpdb' ) ) {
 			);
 		}
 		public function query( $sql ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
 			try {
 				return $this->pdo->exec( $sql );
 			} catch ( PDOException $e ) {
@@ -57,19 +58,37 @@ if ( ! class_exists( 'RW_SQLite_Wpdb' ) ) {
 			unset( $on );
 			return false;
 		}
+		/** When true, a failed read returns null and sets last_error, as wpdb does, instead of throwing. */
+		public $soft_errors = false;
+		private function read( $sql ) {
+			$this->last_error = ''; // Like wpdb::flush(): each query starts clean.
+			try {
+				return $this->pdo->query( $sql );
+			} catch ( PDOException $e ) {
+				if ( ! $this->soft_errors ) {
+					throw $e;
+				}
+				$this->last_error = $e->getMessage();
+				return null;
+			}
+		}
 		public function get_results( $sql, $output = 'OBJECT' ) {
-			return $this->pdo->query( $sql )->fetchAll( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
+			$q = $this->read( $sql );
+			return null === $q ? null : $q->fetchAll( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
 		}
 		public function get_row( $sql, $output = 'OBJECT' ) {
-			$r = $this->pdo->query( $sql )->fetch( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
+			$q = $this->read( $sql );
+			$r = null === $q ? false : $q->fetch( 'ARRAY_A' === $output ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ );
 			return false === $r ? null : $r;
 		}
 		public function get_var( $sql ) {
-			$r = $this->pdo->query( $sql )->fetchColumn();
+			$q = $this->read( $sql );
+			$r = null === $q ? false : $q->fetchColumn();
 			return false === $r ? null : $r;
 		}
 		public function get_col( $sql ) {
-			return $this->pdo->query( $sql )->fetchAll( PDO::FETCH_COLUMN, 0 );
+			$q = $this->read( $sql );
+			return null === $q ? null : $q->fetchAll( PDO::FETCH_COLUMN, 0 );
 		}
 		public function insert( $table, $data, $formats = array() ) {
 			unset( $formats );

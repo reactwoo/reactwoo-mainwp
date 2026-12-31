@@ -754,8 +754,36 @@ final class RW_Security_Assessments {
 	private static function upsert_settings( array $row, $now ) {
 		global $wpdb;
 		$t      = RW_DB::table( 'security_sites' );
-		$exists = $wpdb->get_var( $wpdb->prepare( "SELECT managed_site_id FROM {$t} WHERE managed_site_id = %d", (int) $row['managed_site_id'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-		if ( null === $exists ) {
+		$current = $wpdb->get_row( $wpdb->prepare( "SELECT managed_site_id, enabled, connector_state FROM {$t} WHERE managed_site_id = %d", (int) $row['managed_site_id'] ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		// Opt-in and connector state are security authority (dormant fence):
+		// a change runs inside an authority transition. Telemetry does not.
+		$authority = false;
+		if ( class_exists( 'RW_Site_Authority' ) ) {
+			foreach ( RW_Site_Authority::SECURITY_COLUMNS as $col ) {
+				$was       = is_array( $current ) ? (string) $current[ $col ] : ( 'enabled' === $col ? '0' : 'unknown' );
+				$authority = $authority || ( array_key_exists( $col, $row ) && (string) $row[ $col ] !== $was );
+			}
+		}
+		$token = $authority ? RW_Site_Authority::begin( (int) $row['managed_site_id'] ) : '';
+		if ( false === $token ) {
+			return; // Could not fence: leave the settings unchanged.
+		}
+		self::write_settings( $row, is_array( $current ), $now );
+		if ( $authority ) {
+			RW_Site_Authority::end( (int) $row['managed_site_id'], $token );
+		}
+	}
+
+	/**
+	 * @param array<string,mixed> $row    Columns.
+	 * @param bool                $exists Row exists.
+	 * @param int                 $now    Time.
+	 * @return void
+	 */
+	private static function write_settings( array $row, $exists, $now ) {
+		global $wpdb;
+		$t = RW_DB::table( 'security_sites' );
+		if ( ! $exists ) {
 			$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- own table.
 				$t,
 				array_merge(

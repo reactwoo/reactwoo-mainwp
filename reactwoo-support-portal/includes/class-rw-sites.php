@@ -128,7 +128,17 @@ class RW_Sites {
 			(int) $subscription_id
 		);
 
-		return (int) $wpdb->query( $query );
+		// Authority transitions for every site of the subscription (dormant fence).
+		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();
+		if ( false === $opened ) {
+			return 0; // Could not fence: refuse the change.
+		}
+		$changed = (int) $wpdb->query( $query );
+		if ( class_exists( 'RW_Site_Authority' ) ) {
+			RW_Site_Authority::end_all( $opened );
+		}
+
+		return $changed;
 	}
 
 	public static function get_stale_sites( $max_age_seconds ) {
@@ -191,17 +201,29 @@ class RW_Sites {
 		global $wpdb;
 
 		$table = RW_DB::table( 'managed_sites' );
+		// Authority transition around an authority change (dormant fence):
+		// denial committed before the write, cleared only after it.
+		$authority = class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::touches_authority( $data );
+		$token     = $authority ? RW_Site_Authority::begin( (int) $site_id ) : '';
+		if ( false === $token ) {
+			return false; // Could not fence: refuse the change rather than leave old authority standing.
+		}
 
 		$data['updated_at'] = current_time( 'mysql', true );
 		$formats            = self::build_formats( $data );
 
-		return (bool) $wpdb->update(
+		$ok = (bool) $wpdb->update(
 			$table,
 			$data,
 			array( 'id' => $site_id ),
 			$formats,
 			array( '%d' )
 		);
+		if ( $authority ) {
+			RW_Site_Authority::end( (int) $site_id, $token );
+		}
+
+		return $ok;
 	}
 
 	public static function update_status_by_subscription( $subscription_id, $status, array $exclude_statuses = array( 'disconnected' ) ) {
@@ -232,7 +254,17 @@ class RW_Sites {
 			$values
 		);
 
-		return (int) $wpdb->query( $query );
+		// Authority transitions for every site of the subscription (dormant fence).
+		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();
+		if ( false === $opened ) {
+			return 0; // Could not fence: refuse the change.
+		}
+		$changed = (int) $wpdb->query( $query );
+		if ( class_exists( 'RW_Site_Authority' ) ) {
+			RW_Site_Authority::end_all( $opened );
+		}
+
+		return $changed;
 	}
 
 	public static function update_identity( $site_id, array $identity ) {

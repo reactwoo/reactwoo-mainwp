@@ -30,6 +30,7 @@ JSON Schemas (draft 2020-12) for the messages Connect sends between the site, th
 | `security-native-policy-request.v1` | Opt-in native policy request | draft | portal → connector |
 | `security-native-policy-result.v1` | Three-check policy result | draft | connector → portal → Security Core |
 | `security-finding.v1` | security finding observation | draft | Security Core → maintenance portal → Flow |
+| `security-authority.v1` | security-finding admission authority (MainWP #105, dormant) | draft | portal → Flow fence (no route yet) |
 
 ## What CI checks
 

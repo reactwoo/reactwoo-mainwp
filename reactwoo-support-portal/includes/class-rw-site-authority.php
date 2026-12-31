@@ -215,7 +215,7 @@ final class RW_Site_Authority {
 			if ( ! class_exists( 'RW_Authority_Publisher' ) ) {
 				throw new Exception( 'rw_authority_unavailable' );
 			}
-			RW_Authority_Publisher::woo_before_save( $id );
+			RW_Authority_Publisher::woo_before_save( $id, $subscription );
 			return;
 		}
 		if ( $id > 0 ) {

@@ -346,11 +346,12 @@ final class RW_Authority_Publisher {
 	 * subscription) and announced with the rw_authority_woo_save_aborted
 	 * action for operators or retries. Tokens already committed stay denied.
 	 *
-	 * @param int $subscription_id Subscription.
+	 * @param int         $subscription_id Subscription.
+	 * @param object|null $subscription    The object being saved, so an abort can discard its pending changes.
 	 * @return void
 	 * @throws Exception When the save must not run.
 	 */
-	public static function woo_before_save( $subscription_id ) {
+	public static function woo_before_save( $subscription_id, $subscription = null ) {
 		$sub = (int) $subscription_id;
 		if ( $sub <= 0 ) {
 			return;
@@ -361,7 +362,7 @@ final class RW_Authority_Publisher {
 		}
 		$db = self::connection();
 		if ( null === $db ) {
-			self::woo_abort( $sub, 0, 't1_failed' );
+			self::woo_abort( $sub, 0, 't1_failed', $subscription, array() );
 		}
 		$sites  = self::stmt( $db, 'SELECT id FROM ' . self::wp_table( 'managed_sites' ) . ' WHERE subscription_id = ? ORDER BY id', array( $sub ) )->fetchAll( PDO::FETCH_COLUMN );
 		$tokens = array();
@@ -369,14 +370,14 @@ final class RW_Authority_Publisher {
 			$scope = self::scope( array( 'type' => 'site', 'site_id' => (int) $site ) );
 			$token = null === $scope ? false : self::t1( $db, $scope, self::WOO_OWNER . $sub );
 			if ( false === $token ) {
-				self::woo_abort( $sub, (int) $site, 't1_failed' ); // Earlier tokens stay committed and denied.
+				self::woo_abort( $sub, (int) $site, 't1_failed', $subscription, $tokens ); // Closes the tokens this save already took.
 			}
 			$tokens[] = array( (int) $site, $token );
 		}
 		self::pause( 'woo_after_t1' );
 		$lease = self::build();
 		if ( null === $lease ) {
-			self::woo_abort( $sub, 0, 'lease_failed' );
+			self::woo_abort( $sub, 0, 'lease_failed', $subscription, $tokens );
 		}
 		try {
 			$lease->beginTransaction();
@@ -388,7 +389,7 @@ final class RW_Authority_Publisher {
 			}
 		} catch ( Throwable $e ) {
 			self::rollback( $lease );
-			self::woo_abort( $sub, 0, 'token_cancelled' === $e->getMessage() ? 'token_cancelled' : 'lease_failed' );
+			self::woo_abort( $sub, 0, 'token_cancelled' === $e->getMessage() ? 'token_cancelled' : 'lease_failed', $subscription, $tokens );
 		}
 		self::$woo[ $sub ] = array( 'depth' => 1, 'lease' => $lease, 'tokens' => $tokens );
 	}
@@ -443,20 +444,61 @@ final class RW_Authority_Publisher {
 	}
 
 	/**
-	 * Record an aborted save and stop it.
+	 * Record an aborted save and stop it, before any source write:
+	 *  1. Close the tokens this save already committed (T3 from the
+	 *     unchanged facts). This writer has not written and will not, so its
+	 *     own close is safe; cancelled tokens are left to an owned release.
+	 *  2. Discard the object's pending changes and status transition (QA
+	 *     #109 D1): WC_Abstract_Order::save() swallows the exception and
+	 *     returns, and WC_Order::save() then calls status_transition(), which
+	 *     would otherwise fire woocommerce_subscription_status_* hooks and
+	 *     notes for a change that was never stored.
+	 *  3. Record and announce the abort, then throw.
 	 *
-	 * @param int    $sub  Subscription.
-	 * @param int    $site Site (0 for all).
-	 * @param string $code Code from EVENTS.
+	 * @param int                                   $sub    Subscription.
+	 * @param int                                   $site   Site (0 for all).
+	 * @param string                                $code   Code from EVENTS.
+	 * @param object|null                           $obj    The object being saved.
+	 * @param array<int,array{0:int,1:string|false}> $tokens Tokens this save committed.
 	 * @return never
 	 * @throws Exception Always.
 	 */
-	private static function woo_abort( $sub, $site, $code ) {
+	private static function woo_abort( $sub, $site, $code, $obj, array $tokens ) {
+		$db = self::connection();
+		foreach ( $tokens as $t ) {
+			if ( null !== $db && is_string( $t[1] ) && '' !== $t[1] && ! self::t3( $db, array( 'type' => 'site', 'site_id' => $t[0] ), $t[1] ) ) {
+				self::event( $sub, $t[0], 'close_failed' ); // Stays denied (e.g. cancelled): owned release.
+			}
+		}
+		self::woo_discard( $obj );
 		self::event( $sub, $site, $code );
 		if ( function_exists( 'do_action' ) ) {
 			do_action( 'rw_authority_woo_save_aborted', $sub, $site, $code );
 		}
 		throw new Exception( 'rw_authority_' . $code ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- bounded internal code from EVENTS, never output; WC_Abstract_Order::save() catches it and skips the datastore write.
+	}
+
+	/**
+	 * Drop an aborted object's pending changes and status transition, so
+	 * nothing after the swallowed exception acts on a change that was not
+	 * stored. Best effort through reflection (protected WooCommerce state).
+	 *
+	 * @param object|null $obj Object.
+	 * @return void
+	 */
+	private static function woo_discard( $obj ) {
+		if ( ! is_object( $obj ) ) {
+			return;
+		}
+		foreach ( array( 'status_transition' => false, 'changes' => array() ) as $prop => $value ) {
+			try {
+				$r = new ReflectionProperty( $obj, $prop );
+				$r->setAccessible( true );
+				$r->setValue( $obj, $value );
+			} catch ( Throwable $e ) {
+				unset( $e ); // Not a WooCommerce order object: nothing to discard.
+			}
+		}
 	}
 
 	/**

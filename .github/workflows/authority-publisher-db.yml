@@ -1,0 +1,46 @@
+name: Authority publisher (MySQL/MariaDB)
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  authority-publisher-db:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ['mysql:8.0', 'mariadb:10.6', 'mariadb:10.11']
+    services:
+      database:
+        image: ${{ matrix.database }}
+        env:
+          MYSQL_ROOT_PASSWORD: fixture-only
+          MYSQL_ROOT_HOST: '%'
+          MYSQL_DATABASE: rw_authority_test
+          MARIADB_ROOT_PASSWORD: fixture-only
+          MARIADB_DATABASE: rw_authority_test
+        ports:
+          - 3308:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pfixture-only --silent || mariadb-admin ping -h 127.0.0.1 -pfixture-only --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          extensions: pdo_mysql
+          coverage: none
+      - name: Run authority publisher database tests
+        env:
+          RW_AUTHORITY_TEST_DSN: 'mysql:host=127.0.0.1;port=3308;dbname=rw_authority_test;charset=utf8mb4'
+          RW_AUTHORITY_TEST_USER: root
+          RW_AUTHORITY_TEST_PASS: fixture-only
+          RW_AUTHORITY_TEST_REQUIRED: '1'
+        run: php tests/authority-publisher-db.php

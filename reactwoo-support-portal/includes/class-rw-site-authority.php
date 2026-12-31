@@ -505,6 +505,37 @@ final class RW_Site_Authority {
 	}
 
 	/**
+	 * Fresh facts for the shared grant publisher (RW_Authority_Publisher):
+	 * the same rules as current(), without epochs, transitions or the
+	 * credential generation, which live on the shared rows. Null when the
+	 * site cannot be bound (unknown site, invalid customer or subscription
+	 * id) or storage failed.
+	 *
+	 * @param mixed $site_id Site id.
+	 * @return array{tenant_id:int,subscription_id:int,installation_id:string,security_enabled:bool,writes_allowed:bool,paused:bool,fingerprint:string}|null
+	 */
+	public static function publisher_facts( $site_id ) {
+		$site_id = self::id( $site_id );
+		if ( null === $site_id ) {
+			return null;
+		}
+		$f = self::facts( $site_id, null );
+		if ( null === $f || null === $f['tenant_id'] || null === $f['subscription_id'] ) {
+			return null;
+		}
+		$known = 1 === preg_match( self::UUID, (string) $f['installation_id'] ) && self::NIL_UUID !== $f['installation_id'];
+		return array(
+			'tenant_id'        => (int) $f['tenant_id'],
+			'subscription_id'  => (int) $f['subscription_id'],
+			'installation_id'  => $known ? (string) $f['installation_id'] : '',
+			'security_enabled' => (bool) $f['security_enabled'],
+			'writes_allowed'   => $known && array() === $f['reasons'] && $f['security_enabled'],
+			'paused'           => (bool) $f['paused'],
+			'fingerprint'      => (string) $f['fingerprint'],
+		);
+	}
+
+	/**
 	 * Strict shape of a stamp (types and ranges), checked before any lookup.
 	 *
 	 * @param mixed $stamp Stamp.

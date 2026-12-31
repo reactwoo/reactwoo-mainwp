@@ -48,6 +48,30 @@ class RW_Site_Profile {
 	}
 
 	/**
+	 * Store a profile record. With fenced writers on (dormant switch,
+	 * decision RW-AUTH-2026-12-31-01 D1), a change to the advertised
+	 * capabilities is an authority change: it goes through the shared
+	 * deny-first protocol, or is not stored. Bookkeeping that leaves the
+	 * capabilities unchanged (fetched_at, requested_at) is written normally.
+	 *
+	 * @param int                 $site_id Site.
+	 * @param array<string,mixed> $record  Record.
+	 * @return bool Whether it was stored.
+	 */
+	private static function store( $site_id, array $record ) {
+		$name = self::option( $site_id );
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() ) {
+			$old = self::get( $site_id );
+			$was = isset( $old['profile']['capabilities'] ) ? $old['profile']['capabilities'] : null;
+			$now = isset( $record['profile']['capabilities'] ) ? $record['profile']['capabilities'] : null;
+			if ( $was !== $now ) {
+				return class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::set_option( $name, $record );
+			}
+		}
+		return (bool) update_option( $name, $record, false );
+	}
+
+	/**
 	 * After a heartbeat: queue a background refresh if the profile is stale.
 	 *
 	 * @param int      $site_id Site.
@@ -64,7 +88,7 @@ class RW_Site_Profile {
 		}
 
 		$record['requested_at'] = $now;
-		update_option( self::option( $site_id ), $record, false );
+		self::store( $site_id, $record );
 		wp_schedule_single_event( $now + 30, self::HOOK, array( (int) $site_id ) );
 
 		return true;
@@ -104,16 +128,16 @@ class RW_Site_Profile {
 			if ( is_array( $data ) && isset( $data['status'] ) && 404 === (int) $data['status'] ) {
 				// Connector older than 0.5.20: no profile route. Ask again later.
 				$record = array( 'unsupported' => true, 'fetched_at' => $now );
-				update_option( self::option( $site_id ), $record, false );
+				self::store( $site_id, $record );
 			} else {
-				update_option( self::option( $site_id ), $record, false );
+				self::store( $site_id, $record );
 			}
 			return $result;
 		}
 
 		$profile = self::sanitize( is_array( $result ) ? $result : array() );
 		if ( null === $profile ) {
-			update_option( self::option( $site_id ), $record, false );
+			self::store( $site_id, $record );
 			return new WP_Error( 'rw_profile_invalid', 'The website answered with an unexpected profile.' );
 		}
 
@@ -121,7 +145,7 @@ class RW_Site_Profile {
 			'profile'    => $profile,
 			'fetched_at' => $now,
 		);
-		update_option( self::option( $site_id ), $record, false );
+		self::store( $site_id, $record );
 
 		/**
 		 * Fires after a fresh profile is stored (P2-08 reconciles it).

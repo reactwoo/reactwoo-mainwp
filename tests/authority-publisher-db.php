@@ -415,9 +415,44 @@ pd_test( 'D1 RW_Sites::update_user_by_subscription() runs one fenced write per s
 pd_test( 'D1 RW_Sites::update_status_by_subscription() runs fenced too', 1 === RW_Sites::update_status_by_subscription( 901, 'suspended', array( 'disconnected' ) ) );
 RW_Sites::update_site( 83, array( 'status' => 'connected' ) );
 pd_test( 'D1 and reconnecting through RW_Sites republishes an allowing grant', true === pd_admit( pd_stamp( 83 ) ) );
+// ---- D1 step 2: pause form and capability profile writers ----
+$GLOBALS['pd_raw_writes'] = array();
+function get_option( $name, $default = false ) {
+	$v = $GLOBALS['wpdb']->pdo->prepare( 'SELECT option_value FROM wp_options WHERE option_name = ?' );
+	$v->execute( array( $name ) );
+	$v = $v->fetchColumn();
+	return false === $v ? $default : ( is_string( $v ) && preg_match( '/^[aOs]:\d/', $v ) ? unserialize( $v ) : $v ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- test stub.
+}
+function update_option( $name, $value, $autoload = null ) {
+	unset( $autoload );
+	$GLOBALS['pd_raw_writes'][] = $name; // A raw (unfenced) write.
+	return true;
+}
+function add_settings_error( $setting, $code, $message ) {
+	$GLOBALS['pd_settings_error'] = $code;
+}
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-settings.php';
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-profile.php';
+$pd_s = pd_stamp( 81 );
+pd_test( 'D1 the pause form writes a change through the fence (portal transition), so update_option() has nothing left to write', 1 === RW_Portal_Settings::sanitize_remote_paused( '1' ) && '1' === pd_val( "SELECT option_value FROM wp_options WHERE option_name = 'rw_portal_remote_actions_paused'" ) && '1' === (string) pd_val( 'SELECT paused FROM wp_rwf_sec_authority_portal' ) && false === pd_admit( $pd_s ) );
+pd_test( 'D1 an unchanged pause value opens no transition', 1 === RW_Portal_Settings::sanitize_remote_paused( 1 ) && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+RW_Portal_Settings::sanitize_remote_paused( 0 );
+pd_test( 'D1 resuming through the form republishes grants', true === pd_admit( pd_stamp( 81 ) ) );
+$pd_m = new ReflectionMethod( 'RW_Site_Profile', 'store' );
+$pd_m->setAccessible( true );
+$pd_caps = array( 'profile' => array( 'capabilities' => array( array( 'id' => 'security.native_policy', 'version' => 1, 'state' => 'enabled' ) ) ), 'fetched_at' => 1 );
+$pd_s    = pd_stamp( 81 );
+pd_test( 'D1 a capability change in a profile is stored through the fence (site transition), not by a raw write', true === $pd_m->invoke( null, 81, $pd_caps ) && array() === $GLOBALS['pd_raw_writes'] && false !== pd_val( "SELECT option_id FROM wp_options WHERE option_name = 'rw_site_profile_81'" ) && false === pd_admit( $pd_s ) && true === pd_admit( pd_stamp( 81 ) ) );
+$pd_caps['fetched_at'] = 2;
+pd_test( 'D1 bookkeeping that leaves the capabilities unchanged is a normal write (no transition, grant unchanged)', true === $pd_m->invoke( null, 81, $pd_caps ) && array( 'rw_site_profile_81' ) === $GLOBALS['pd_raw_writes'] && true === pd_admit( pd_stamp( 81 ) ) );
 RW_Authority_Publisher::$pdo_factory = static function () {
 	return null; // The publisher cannot connect.
 };
+$GLOBALS['pd_raw_writes'] = array();
+$GLOBALS['pd_settings_error'] = '';
+pd_test( 'D1 with no publisher connection the pause form keeps the old value and shows an error', 0 === RW_Portal_Settings::sanitize_remote_paused( 1 ) && 'rw_pause_not_saved' === $GLOBALS['pd_settings_error'] && '0' === pd_val( "SELECT option_value FROM wp_options WHERE option_name = 'rw_portal_remote_actions_paused'" ) );
+$pd_caps['profile']['capabilities'][0]['state'] = 'disabled_by_owner';
+pd_test( 'D1 with no publisher connection a capability change is not stored at all', false === $pd_m->invoke( null, 81, $pd_caps ) && array() === $GLOBALS['pd_raw_writes'] );
 pd_test( 'D1 with the switch on and no publisher connection, RW_Sites refuses the authority change', false === RW_Sites::update_site( 83, array( 'status' => 'suspended' ) ) && 'connected' === pd_val( 'SELECT status FROM wp_rw_managed_sites WHERE id = 83' ) );
 RW_Authority_Publisher::$pdo_factory = 'pd_connect';
 

@@ -171,6 +171,54 @@ function pd_woo_save( $sub, callable $datastore_write ) {
 	}
 	return true;
 }
+/**
+ * Modelled on WooCommerce 11.3: WC_Order::save() calls parent::save()
+ * (WC_Abstract_Order: before-save action in try, exception swallowed,
+ * datastore write skipped) and then status_transition() unconditionally.
+ */
+class PD_Fake_Subscription {
+	protected $status_transition = false;
+	protected $changes           = array();
+	protected $id;
+	protected $status;
+	public function __construct( $id, $status ) {
+		$this->id     = $id;
+		$this->status = $status;
+	}
+	public function get_id() {
+		return $this->id;
+	}
+	public function get_status() {
+		return isset( $this->changes['status'] ) ? $this->changes['status'] : $this->status;
+	}
+	public function update_status( $to ) {
+		$this->changes['status']  = $to;
+		$this->status_transition = array( 'from' => $this->status, 'to' => $to );
+		$this->save();
+	}
+	public function save() {
+		try {
+			RW_Authority_Publisher::woo_before_save( $this->id, $this );
+			if ( isset( $this->changes['status'] ) ) {
+				pd_set_sub( $this->id, $this->changes['status'] );
+				$this->status = $this->changes['status'];
+			}
+			$this->changes = array();
+			RW_Authority_Publisher::woo_after_save( $this->id );
+		} catch ( Exception $e ) {
+			$GLOBALS['pd_woo_logged'][] = $e->getMessage(); // Swallowed, as WooCommerce does.
+		}
+		$this->status_transition();
+		return $this->id;
+	}
+	protected function status_transition() {
+		$t                       = $this->status_transition;
+		$this->status_transition = false;
+		if ( $t ) {
+			$GLOBALS['pd_transitions'][] = $t['from'] . '>' . $t['to']; // woocommerce_subscription_status_* hooks.
+		}
+	}
+}
 function do_action( $hook, ...$args ) {
 	$GLOBALS['pd_actions'][] = array( $hook, $args );
 }
@@ -556,10 +604,28 @@ foreach ( array( 91 => 'first', 92 => 'middle', 93 => 'last' ) as $pd_block => $
 	$pd_ok    = $pd_block > 91 ? range( 91, $pd_block - 1 ) : array(); // Sites before the blocked one.
 	pd_test( "W a T1 failure on the {$pd_where} site aborts the save: no datastore write, the subscription is unchanged", false === $pd_r && false === $pd_wrote && 'active' === pd_val( 'SELECT status FROM pd_subs WHERE id = 905' ) && array( 'rw_authority_t1_failed' ) === $GLOBALS['pd_woo_logged'] );
 	pd_test( "W and the abort is recorded (site-scoped, bounded) and announced, so a dropped downgrade is visible", $pd_before + 1 === pd_events( 't1_failed' ) && (string) $pd_block === (string) pd_val( "SELECT site_id FROM wp_rw_authority_events WHERE code = 't1_failed' ORDER BY id DESC LIMIT 1" ) && array( 'rw_authority_woo_save_aborted', array( 905, $pd_block, 't1_failed' ) ) === end( $GLOBALS['pd_actions'] ) );
-	pd_test( "W tokens committed before the {$pd_where}-site failure stay open and denied", $pd_ok === $pd_open && ( array() === $pd_ok || false === pd_admit( pd_stamp( 91 ) ) ) );
+	pd_test( "W tokens this save committed before the {$pd_where}-site failure are closed by the save itself (no orphans; QA D2)", array() === $pd_open && true === pd_admit( pd_stamp( 91 ) ) );
 	pd_reset_tokens();
 }
-pd_test( 'W an operator release of those tokens republishes them', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 91 ) ) && true === pd_admit( pd_stamp( 92 ) ) );
+pd_test( 'W after the three aborts nothing is left open and every site of the subscription is allowed on its unchanged facts', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 91 ) ) && true === pd_admit( pd_stamp( 92 ) ) && true === pd_admit( pd_stamp( 93 ) ) );
+
+// QA #109 D1: WooCommerce runs status_transition() after the swallowed abort; it must find nothing pending.
+$GLOBALS['pd_transitions'] = array();
+$pd_hold                   = pd_connect();
+$pd_hold->beginTransaction();
+$pd_hold->query( 'SELECT site_id FROM wp_rwf_sec_authority_site WHERE site_id = 92 FOR UPDATE' )->fetchAll();
+$pd_sub = new PD_Fake_Subscription( 905, 'active' );
+$pd_sub->update_status( 'on-hold' );
+$pd_hold->rollBack();
+pd_test( 'W D1 an aborted status change fires no status-transition hooks and leaves the object without the unsaved change', array() === $GLOBALS['pd_transitions'] && 'active' === $pd_sub->get_status() && 'active' === pd_val( 'SELECT status FROM pd_subs WHERE id = 905' ) );
+$pd_sub->update_status( 'on-hold' );
+pd_test( 'W D1 the same change saved normally does fire them once, and is stored and denied', array( 'active>on-hold' ) === $GLOBALS['pd_transitions'] && 'on-hold' === pd_val( 'SELECT status FROM pd_subs WHERE id = 905' ) && false === pd_admit( pd_stamp( 91 ) ) );
+pd_woo_save(
+	905,
+	static function () {
+		pd_set_sub( 905, 'active' );
+	}
+);
 
 // A token cancelled between T1 and the lease: re-checked under the lease lock, the save aborts.
 RW_Authority_Publisher::$barrier = static function ( $step ) {
@@ -575,7 +641,7 @@ $pd_r                            = pd_woo_save(
 	}
 );
 RW_Authority_Publisher::$barrier = null;
-pd_test( 'W a token cancelled between T1 and the lease is caught under the lock: save aborted (token_cancelled), tokens stay denied', false === $pd_r && false === $pd_wrote && 1 === pd_events( 'token_cancelled' ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'W a token cancelled between T1 and the lease is caught under the lock: save aborted (token_cancelled); the cancelled token stays denied, the save\'s other token is closed', false === $pd_r && false === $pd_wrote && 1 === pd_events( 'token_cancelled' ) && 1 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_transitions WHERE phase = 'cancelled' AND site_id = 82" ) && 1 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 82 ) ) && true === pd_admit( pd_stamp( 81 ) ) );
 pd_reset_tokens();
 
 // Fence gate: losing the lease while PHP is alive never lets release() republish.

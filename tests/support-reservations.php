@@ -407,6 +407,17 @@ rw_test( 'SR N5-2 a pending settlement plan is taken off per pool, without doubl
 rw_test( 'SR N5-2 the customer-wide total also takes off pending holds', 40 === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now )['purchased'] );
 RW_Support_Reservations::reserve( $sr_b_scope, 'q-n102ccc-v1', 10, $sr_exp, 61, $sr_now );
 rw_test( 'SR N102-1 aggregate combines a pending plan and plain hold without counting plan twice', array( 'included' => 0, 'purchased' => 50 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+
+// N103-1: managed-site URL and plan site both unresolved: plain holds draw on included minutes first.
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_scope, 'q-n103aaa-v1', 70, $sr_exp, 61, $sr_now );
+RW_Support_Reservations::reserve( $sr_other, 'q-n103bbb-v1', 30, $sr_exp, 61, $sr_now );
+rw_test( 'SR N103-1 with no plan site, the empty-site total takes plain holds from included minutes first', array( 'included' => 60, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, '', '', $sr_now ) );
+rw_test( 'SR N103-1 a resolved plan site is unchanged (only its own website draws included)', array( 'included' => 60, 'purchased' => 40 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) && array( 'included' => 0, 'purchased' => 30 ) === RW_Support_Reservations::view_holds( 61, 9101, 'other.example.com', $sr_plan, $sr_now ) );
+$sr_reset();
+RW_Support_Reservations::reserve( $sr_other, 'q-n103ccc-v1', 30, $sr_exp, 61, $sr_now );
+rw_test( 'SR N103-1 with no plan site, a hold on any website draws included first; another site\'s purchased minutes stay untouched', array( 'included' => 30, 'purchased' => 0 ) === RW_Support_Reservations::view_holds( 61, 9101, '', '', $sr_now ) && array( 'included' => 0, 'purchased' => 30 ) === RW_Support_Reservations::view_holds( 61, 9101, '', $sr_plan, $sr_now ) );
+rw_test( 'SR N103-1 the empty-site entitlement view (no plan site) shows included minutes net of the hold', array( 'included' => 30, 'purchased' => 75 ) === RW_Site_Entitlement::support_minutes( (object) array( 'subscription_id' => 9101, 'user_id' => 61, 'site_url' => '' ), strtotime( $sr_now . ' UTC' ) ) );
 $sr_src_acc = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-account.php' );
 $sr_src_adm = (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-sites-admin.php' );
 rw_test( 'SR N102-1 the empty-URL admin and entitlement resolve the plan host for holds without changing label context', false !== strpos( $sr_src_adm, '$host, $hold_plan_host, $now' ) && false !== strpos( (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-entitlement.php' ), '$host, $hold_plan_host, $mysql' ) );

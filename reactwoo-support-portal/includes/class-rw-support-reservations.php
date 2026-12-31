@@ -159,7 +159,10 @@ final class RW_Support_Reservations {
 					continue;
 				}
 				$reserved = self::reserved_on( $user_id, $site_host, $now );
-				$take     = '' !== $plan_host && RW_Support_Sites::hosts_match( $site_host, $plan_host ) ? min( $reserved, $inc_left ) : 0;
+				// N103-1: with no resolved plan site, included minutes apply to
+				// every website (as the views show them), so the hold draws on
+				// them first, like the single-site branch above.
+				$take     = ( '' === $plan_host || RW_Support_Sites::hosts_match( $site_host, $plan_host ) ) ? min( $reserved, $inc_left ) : 0;
 				$inc_left -= $take;
 				$out['included'] += $take;
 				$site_left = max( 0, (int) RW_Support_Balance::purchased_remainder_for_host( $available, $now, $site_host ) );

@@ -49,7 +49,13 @@ final class RW_Upgrade_Wpdb {
 	public function prepare( $sql, ...$args ) {
 		return vsprintf( str_replace( '%s', "'%s'", $sql ), $args );
 	}
+	public $tables = array();
 	public function get_var( $sql ) {
+		foreach ( $this->tables as $t ) {
+			if ( "SHOW TABLES LIKE '{$t}'" === $sql ) {
+				return $t;
+			}
+		}
 		return null;
 	}
 }
@@ -95,6 +101,47 @@ if ( version_compare( RW_DB::DB_VERSION, '1.13', '>' ) ) {
 	rw_upgrade_test( 'it also creates the writer-owned transitions table, both InnoDB', 1 === preg_match( '/CREATE TABLE wp_rw_site_authority_transitions \([^;]*token CHAR\(32\) NOT NULL[^;]*PRIMARY KEY  \(token\)[^;]*\) ENGINE=InnoDB/s', $delta() ) && 1 === preg_match( '/CREATE TABLE wp_rw_site_authority \([^;]*credential_generation CHAR\(32\)[^;]*issued BIGINT[^;]*\) ENGINE=InnoDB/s', $delta() ) );
 	rw_upgrade_test( 'the migration never clears a degraded flag and provisions nothing (only provision() does)', '2026-12-30T00:00:00+00:00' === get_option( 'rw_site_authority_degraded' ) && false === strpos( $delta(), 'INSERT' ) );
 }
+
+// QA #110 M110-1: with fenced writers on and the shared authority store
+// present, an upgrade never runs without a usable publisher.
+if ( ! class_exists( 'RW_Site_Authority' ) ) {
+	final class RW_Site_Authority {
+		public static $on = false;
+		public static function fenced_writers() {
+			return self::$on;
+		}
+	}
+}
+RW_Site_Authority::$on                         = true;
+$GLOBALS['wpdb']->tables                       = array( 'wp_rwf_sec_authority_portal' );
+$GLOBALS['rw_delta_sql']                       = array();
+$GLOBALS['rw_options']['rw_portal_db_version'] = '1.13';
+RW_DB::maybe_upgrade();
+rw_upgrade_test( 'M110-1 switch on, store present, publisher class not loaded: the upgrade waits (no DDL, version unchanged, marker set)', array() === $GLOBALS['rw_delta_sql'] && '1.13' === get_option( 'rw_portal_db_version' ) && RW_DB::DB_VERSION === get_option( 'rw_portal_db_upgrade_deferred' ) );
+final class RW_Authority_Publisher {
+	public static $conn = null;
+	public static $ran  = 0;
+	public static function connection() {
+		return self::$conn;
+	}
+	public static function maintenance( $reason, callable $work ) {
+		++self::$ran;
+		$work();
+		return true;
+	}
+}
+RW_DB::maybe_upgrade();
+rw_upgrade_test( 'M110-1 publisher loaded but without a verified connection: still waits', array() === $GLOBALS['rw_delta_sql'] && '1.13' === get_option( 'rw_portal_db_version' ) );
+RW_Authority_Publisher::$conn = new stdClass();
+RW_DB::maybe_upgrade();
+rw_upgrade_test( 'M110-1 with a usable publisher the upgrade runs inside a maintenance window and clears the marker', 1 === RW_Authority_Publisher::$ran && array() !== $GLOBALS['rw_delta_sql'] && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) && false === get_option( 'rw_portal_db_upgrade_deferred' ) );
+RW_Authority_Publisher::$conn                  = null;
+$GLOBALS['wpdb']->tables                       = array();
+$GLOBALS['rw_delta_sql']                       = array();
+$GLOBALS['rw_options']['rw_portal_db_version'] = '1.13';
+RW_DB::maybe_upgrade();
+rw_upgrade_test( 'M110-1 switch on but no authority store: nothing to fence, the upgrade runs normally', array() !== $GLOBALS['rw_delta_sql'] && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) );
+RW_Site_Authority::$on = false;
 
 // Once upgraded, nothing runs again.
 $GLOBALS['rw_delta_sql'] = array();

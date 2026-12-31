@@ -31,11 +31,40 @@ class RW_DB {
 		// so they run inside a maintenance window (every site denied, then
 		// republished from fresh facts). If the window cannot be opened the
 		// upgrade waits for a later request.
-		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() && class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::connection() ) {
-			RW_Authority_Publisher::maintenance( 'db-upgrade', $upgrade );
-			return;
+		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() ) {
+			if ( class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::connection() ) {
+				if ( RW_Authority_Publisher::maintenance( 'db-upgrade', $upgrade ) ) {
+					delete_option( 'rw_portal_db_upgrade_deferred' );
+				} else {
+					update_option( 'rw_portal_db_upgrade_deferred', self::DB_VERSION, false );
+				}
+				return;
+			}
+			// QA #110 M110-1: with the authority store present but no usable
+			// publisher (class not loaded, or no verified connection), an
+			// upgrade would change authority data unfenced. Fail closed: wait,
+			// and leave a visible marker. With no store there is nothing to fence.
+			if ( self::authority_store_present() ) {
+				update_option( 'rw_portal_db_upgrade_deferred', self::DB_VERSION, false );
+				return;
+			}
 		}
 		$upgrade();
+	}
+
+	/**
+	 * Whether the shared authority store (Flow #15) exists in this database.
+	 *
+	 * @return bool
+	 */
+	private static function authority_store_present() {
+		global $wpdb;
+		if ( ! isset( $wpdb ) ) {
+			return false;
+		}
+		$table = $wpdb->prefix . 'rwf_sec_authority_portal';
+		$found = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- schema probe, must not be cached.
+		return is_string( $found ) && $table === $found;
 	}
 
 	public static function create_tables() {

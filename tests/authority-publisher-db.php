@@ -708,6 +708,11 @@ RW_Authority_Publisher::maintenance_end( $pd_mt );
 pd_test( 'M overlapping windows: closing one leaves the portal denied while another is open', '0' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) );
 pd_test( 'M closing the last window re-opens the portal and republishes every site from fresh facts', true === RW_Authority_Publisher::maintenance_end( $pd_mt2 ) && '1' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && true === pd_admit( pd_stamp( 81 ) ) && false === pd_admit( pd_stamp( 83 ) ) && false === pd_admit( $pd_s81 ) );
 pd_test( 'M closing a window twice does nothing', false === RW_Authority_Publisher::maintenance_end( $pd_mt2 ) );
+$pd_t1  = new ReflectionMethod( 'RW_Authority_Publisher', 't1' );
+$pd_t1->setAccessible( true );
+$pd_pt = $pd_t1->invoke( null, RW_Authority_Publisher::connection(), array( 'type' => 'portal' ), 'pause-form' );
+pd_test( 'M M110-2 maintenance_end() refuses another portal writer\'s in-flight token (not_maintenance); it stays open and denied', is_string( $pd_pt ) && false === RW_Authority_Publisher::maintenance_end( $pd_pt ) && 'not_maintenance' === RW_Authority_Publisher::$last_error && 1 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'M M110-2 that token is still closed normally by its owner path (operator release here)', true === RW_Authority_Publisher::operator_release( $pd_pt ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
 $admin->exec( "UPDATE wp_rw_managed_sites SET status = 'connected' WHERE id = 83" );
 $pd_ran = false;
 pd_test( 'M maintenance() runs the work inside a window and republishes afterwards', true === RW_Authority_Publisher::maintenance( 'db-upgrade', static function () use ( &$pd_ran ) {

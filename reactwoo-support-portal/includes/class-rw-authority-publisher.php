@@ -82,7 +82,7 @@ final class RW_Authority_Publisher {
 	public static $prefix = null;
 
 	/** Bounded error codes for $last_error (never raw driver messages). */
-	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer' );
+	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer', 'not_maintenance' );
 
 	/** Bounded codes recorded in rw_authority_events for Woo saves. */
 	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished' );
@@ -364,6 +364,22 @@ final class RW_Authority_Publisher {
 		$db = self::connection();
 		if ( null === $db || ! is_string( $token ) || 1 !== preg_match( self::GENERATION, $token ) ) {
 			self::fail( null === $db ? 'connection' : 'storage' );
+			return false;
+		}
+		// Only a maintenance window's own token (QA #110 M110-2): another
+		// portal writer's in-flight transition is not ours to close.
+		try {
+			$owner = self::stmt( $db, 'SELECT owner FROM ' . self::table( 'transitions' ) . " WHERE token = ? AND scope = 'portal'", array( $token ) )->fetchColumn();
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			return false;
+		}
+		if ( false === $owner ) {
+			self::fail( 'already_closed' );
+			return false;
+		}
+		if ( 0 !== strpos( (string) $owner, self::MAINTENANCE_OWNER ) ) {
+			self::fail( 'not_maintenance' );
 			return false;
 		}
 		return self::t3( $db, array( 'type' => 'portal' ), $token );

@@ -128,13 +128,14 @@ class RW_Sites {
 			(int) $subscription_id
 		);
 
-		$authority = class_exists( 'RW_Site_Authority' );
-		if ( $authority ) {
-			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // Before (dormant fence).
+		// Authority transitions for every site of the subscription (dormant fence).
+		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();
+		if ( false === $opened ) {
+			return 0; // Could not fence: refuse the change.
 		}
 		$changed = (int) $wpdb->query( $query );
-		if ( $authority ) {
-			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // And after.
+		if ( class_exists( 'RW_Site_Authority' ) ) {
+			RW_Site_Authority::end_all( $opened );
 		}
 
 		return $changed;
@@ -200,10 +201,12 @@ class RW_Sites {
 		global $wpdb;
 
 		$table = RW_DB::table( 'managed_sites' );
-		// Authority epochs advance before and after an authority change (dormant fence).
+		// Authority transition around an authority change (dormant fence):
+		// denial committed before the write, cleared only after it.
 		$authority = class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::touches_authority( $data );
-		if ( $authority ) {
-			RW_Site_Authority::advance_site( (int) $site_id );
+		$token     = $authority ? RW_Site_Authority::begin( (int) $site_id ) : '';
+		if ( false === $token ) {
+			return false; // Could not fence: refuse the change rather than leave old authority standing.
 		}
 
 		$data['updated_at'] = current_time( 'mysql', true );
@@ -217,7 +220,7 @@ class RW_Sites {
 			array( '%d' )
 		);
 		if ( $authority ) {
-			RW_Site_Authority::advance_site( (int) $site_id );
+			RW_Site_Authority::end( (int) $site_id, $token );
 		}
 
 		return $ok;
@@ -251,13 +254,14 @@ class RW_Sites {
 			$values
 		);
 
-		$authority = class_exists( 'RW_Site_Authority' );
-		if ( $authority ) {
-			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // Before (dormant fence).
+		// Authority transitions for every site of the subscription (dormant fence).
+		$opened = class_exists( 'RW_Site_Authority' ) ? RW_Site_Authority::begin_subscription( (int) $subscription_id ) : array();
+		if ( false === $opened ) {
+			return 0; // Could not fence: refuse the change.
 		}
 		$changed = (int) $wpdb->query( $query );
-		if ( $authority ) {
-			RW_Site_Authority::advance_subscription( (int) $subscription_id ); // And after.
+		if ( class_exists( 'RW_Site_Authority' ) ) {
+			RW_Site_Authority::end_all( $opened );
 		}
 
 		return $changed;

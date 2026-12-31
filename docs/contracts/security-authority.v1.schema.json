@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reactwoo.com/schemas/connect/security-authority/v1",
+  "title": "connect.security-authority/v1",
+  "x-status": "draft",
+  "description": "Support Portal security-finding admission authority for one managed site (MainWP #105, dormant; field set accepted by ChatGPT on #105 issuecomment-8228069097). Built by RW_Site_Authority::current() from facts it loads itself. A stamp is the binding fields of an allowing snapshot; it is current only while every binding field matches and writes are still allowed. Not general command, MCP or editor write authority. No route serves it yet; a future signed, versioned envelope will carry it. A remote read is a preflight only: the commit fence locks the portal row, then the site row, in the admitting transaction. Unknown, malformed or unbound input gets no snapshot (null), never an allow.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "installation_id", "portal_site_id", "tenant_id", "subscription_id", "site_epoch", "portal_epoch", "portal_paused", "credential_generation", "security_enabled", "writes_allowed", "reasons"],
+  "properties": {
+    "schema": { "const": "connect.security-authority/v1" },
+    "installation_id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "description": "Canonical enrolled portal installation UUID from wp-config (Flow scope portal_id). The nil UUID with reason installation_unknown when none is configured; never matches a stamp." },
+    "portal_site_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "tenant_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Woo customer (WordPress user) id that owns the site; the subscription must belong to the same customer." },
+    "subscription_id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "site_epoch": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Raised before and after every authority change to the site, from one portal-wide counter, so it is never reused (not even after the site's row is lost)." },
+    "portal_epoch": { "type": "integer", "minimum": 1, "maximum": 9007199254740991, "description": "Raised on pause, on resume and on every credential generation change." },
+    "portal_paused": { "type": "boolean" },
+    "credential_generation": { "type": "string", "pattern": "^[0-9a-f]{32}$", "description": "Opaque, non-reusable; replaced by every provisioning (first provisioning, recovery, restore). All zeros with reason credential_unprovisioned when missing; never matches a stamp." },
+    "security_enabled": { "type": "boolean", "description": "Security checks opted in, connector not blocked, and the site advertises security.native_policy as enabled. Separate from the generic maintenance entitlement." },
+    "writes_allowed": { "type": "boolean", "description": "True only with no reasons." },
+    "reasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 10,
+      "items": { "enum": ["authority_transition", "authority_unavailable", "credential_unprovisioned", "installation_unknown", "no_maintenance_plan", "no_site_profile", "portal_paused", "security_not_enabled", "site_not_connected", "subscription_not_active"] }
+    }
+  },
+  "allOf": [
+    { "if": { "properties": { "writes_allowed": { "const": true } } }, "then": { "properties": { "reasons": { "maxItems": 0 }, "security_enabled": { "const": true }, "portal_paused": { "const": false } } } },
+    { "if": { "properties": { "writes_allowed": { "const": false } } }, "then": { "properties": { "reasons": { "minItems": 1 } } } }
+  ]
+}

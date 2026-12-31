@@ -4152,7 +4152,6 @@ require __DIR__ . '/vuln-alert-recurrence.php';
 require __DIR__ . '/vuln-needs-review.php';
 require __DIR__ . '/event-outbox.php';
 require __DIR__ . '/security-assessment-orchestration.php';
-require __DIR__ . '/site-authority.php'; // After event-outbox.php (RW_SQLite_Wpdb) and the security assessment classes.
 require __DIR__ . '/security-submissions.php';
 require __DIR__ . '/security-checks-panel.php';
 require __DIR__ . '/css-balance.php';
@@ -4167,6 +4166,7 @@ require __DIR__ . '/account-health.php';
 require __DIR__ . '/customer-report.php';
 require __DIR__ . '/css-balance.php';
 require __DIR__ . '/security-native-route.php';
+require __DIR__ . '/site-authority.php'; // Last: once loaded, real writers open authority transitions (their tables exist only in this suite's database).
 
 if ( $failures > 0 ) {
 	fwrite( STDERR, "\n{$failures} failed\n" );

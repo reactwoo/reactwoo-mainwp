@@ -1,9 +1,10 @@
 <?php
 /**
- * RW_Site_Authority (dormant): writer-advanced site epochs, a separate
- * portal pause epoch, epoch-and-fingerprint compare-and-swap, strict
- * binding and fail-closed reads. ChatGPT's QA gate list (MainWP #105).
- * Uses the entitlement fixtures from tests/entitlement.php.
+ * RW_Site_Authority (dormant): connect.security-authority/v1 with
+ * writer-owned transitions, a never-reused epoch counter, a portal pause
+ * epoch, fresh facts, explicit provisioning and fail-closed reads.
+ * ChatGPT's QA gate (MainWP #105 issuecomment-8228069097) and Grok's
+ * defects 1-6 (issuecomment-8228461446).
  */
 
 if ( ! defined( 'ARRAY_A' ) ) {
@@ -12,270 +13,467 @@ if ( ! defined( 'ARRAY_A' ) ) {
 if ( ! defined( 'RW_SECURITY_INSTALLATION_ID' ) ) {
 	define( 'RW_SECURITY_INSTALLATION_ID', '3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c' );
 }
+if ( ! function_exists( 'maybe_serialize' ) ) {
+	function maybe_serialize( $data ) {
+		return is_array( $data ) || is_object( $data ) ? serialize( $data ) : $data; // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions -- test stub.
+	}
+}
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-authority.php';
 // The harness already has an RW_Sites stub, so load the real writers under a test-only name.
 if ( ! class_exists( 'RW_Test_Real_Sites' ) ) {
 	eval( '?>' . str_replace( 'class RW_Sites {', 'class RW_Test_Real_Sites {', (string) file_get_contents( __DIR__ . '/../reactwoo-support-portal/includes/class-rw-sites.php' ) ) ); // phpcs:ignore Squiz.PHP.Eval.Discouraged -- test only.
 }
 
-$sa2_file        = sys_get_temp_dir() . '/rw-authority-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
-$sa2_saved       = $GLOBALS['wpdb'];
-$GLOBALS['wpdb'] = new RW_SQLite_Wpdb( $sa2_file );
-$sa2_db          = $GLOBALS['wpdb'];
-$sa2_t           = RW_DB::table( 'site_authority' );
-$sa2_st          = RW_DB::table( 'managed_sites' );
-$sa2_sec         = RW_DB::table( 'security_sites' );
-$sa2_db->pdo->exec( "CREATE TABLE {$sa2_t} (site_id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL DEFAULT 1, fingerprint VARCHAR(64) NOT NULL DEFAULT '', updated_at DATETIME NOT NULL)" );
-$sa2_db->pdo->exec( "CREATE TABLE {$sa2_st} (id INTEGER PRIMARY KEY, user_id INTEGER, subscription_id INTEGER, site_url VARCHAR(255), status VARCHAR(20), connection_state VARCHAR(20), connection_method VARCHAR(20), site_name VARCHAR(255), last_seen DATETIME, updated_at DATETIME)" );
-$sa2_db->pdo->exec( "CREATE TABLE {$sa2_sec} (managed_site_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, connector_state VARCHAR(16) NOT NULL DEFAULT 'unknown')" );
-$sa2_db->pdo->exec( "INSERT INTO {$sa2_st} (id, user_id, subscription_id, site_url, status) VALUES (81, 12, 900, 'https://shop.example.com', 'connected'), (82, 12, 900, 'https://shop.example.com/de', 'connected'), (83, 14, 901, 'https://other.example.com', 'connected')" );
-$sa2_db->pdo->exec( "INSERT INTO {$sa2_sec} (managed_site_id, enabled) VALUES (81, 1), (82, 1), (83, 1)" );
-foreach ( array( 81, 82, 83 ) as $sa2_id ) {
-	update_option( RW_Site_Profile::option( $sa2_id ), array( 'profile' => array( 'capabilities' => array( array( 'id' => 'snapshot.create', 'version' => 1, 'state' => 'enabled' ) ) ) ) );
+class RW_Test_Auth_Sub {
+	public $id;
+	public $status;
+	public $plan;
+	public $customer;
+	public $type = 'shop_subscription';
+	public function __construct( $id, $status, $plan, $customer ) {
+		$this->id       = $id;
+		$this->status   = $status;
+		$this->plan     = $plan;
+		$this->customer = $customer;
+	}
+	public function get_id() {
+		return $this->id;
+	}
+	public function get_status() {
+		return $this->status;
+	}
+	public function get_customer_id() {
+		return $this->customer;
+	}
+	public function get_type() {
+		return $this->type;
+	}
+	public function get_meta( $key, $single = true ) {
+		unset( $single );
+		return '_rw_maintenance_entitlements' === $key && $this->plan ? array( 'plan_key' => $this->plan, 'is_maintenance' => true ) : '';
+	}
+}
+
+/** Delegates to a real wpdb, calling $hook( $method, $args ) first. */
+class RW_Test_Auth_Proxy {
+	public $prefix;
+	public $last_error = '';
+	private $real;
+	private $hook;
+	public function __construct( $real, $hook ) {
+		$this->real   = $real;
+		$this->prefix = $real->prefix;
+		$this->hook   = $hook;
+	}
+	public function __call( $m, $a ) {
+		$GLOBALS['wpdb'] = $this->real;
+		call_user_func( $this->hook, $m, $a );
+		$GLOBALS['wpdb'] = $this;
+		$r                = $this->real->$m( ...$a );
+		$this->last_error = $this->real->last_error;
+		return $r;
+	}
+	public function __get( $k ) {
+		return $this->real->$k;
+	}
+}
+
+$au_file         = sys_get_temp_dir() . '/rw-authority-' . bin2hex( random_bytes( 4 ) ) . '.sqlite';
+$au_saved        = $GLOBALS['wpdb'];
+$GLOBALS['wpdb'] = new RW_SQLite_Wpdb( $au_file );
+$au_db           = $GLOBALS['wpdb'];
+$au_db->soft_errors = true; // Read failures behave as in wpdb: null plus last_error.
+$au_t            = RW_DB::table( 'site_authority' );
+$au_tr           = RW_DB::table( 'site_authority_transitions' );
+$au_st           = RW_DB::table( 'managed_sites' );
+$au_sec          = RW_DB::table( 'security_sites' );
+$au_mk           = static function () use ( $au_db, $au_t, $au_tr ) {
+	$au_db->pdo->exec( "CREATE TABLE IF NOT EXISTS {$au_t} (site_id INTEGER PRIMARY KEY, epoch INTEGER NOT NULL DEFAULT 1, fingerprint VARCHAR(64) NOT NULL DEFAULT '', credential_generation CHAR(32) NOT NULL DEFAULT '', issued INTEGER NOT NULL DEFAULT 0, updated_at DATETIME NOT NULL)" );
+	$au_db->pdo->exec( "CREATE TABLE IF NOT EXISTS {$au_tr} (token CHAR(32) PRIMARY KEY, site_id INTEGER NOT NULL, started_at DATETIME NOT NULL)" );
+};
+$au_mk();
+$au_db->pdo->exec( "CREATE TABLE {$au_st} (id INTEGER PRIMARY KEY, user_id INTEGER, subscription_id INTEGER, site_url VARCHAR(255), status VARCHAR(20), connection_state VARCHAR(20), connection_method VARCHAR(20), site_name VARCHAR(255), last_seen DATETIME, updated_at DATETIME)" );
+$au_db->pdo->exec( "CREATE TABLE {$au_sec} (managed_site_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, consent_user_id INTEGER, consent_at DATETIME, cadence VARCHAR(16) NOT NULL DEFAULT 'off', next_due_at DATETIME, connector_state VARCHAR(16) NOT NULL DEFAULT 'unknown', last_run_id INTEGER, last_success_at DATETIME, consecutive_failures INTEGER NOT NULL DEFAULT 0, paused_reason VARCHAR(32) NOT NULL DEFAULT '', created_at DATETIME, updated_at DATETIME)" );
+$au_db->pdo->exec( "INSERT INTO {$au_st} (id, user_id, subscription_id, site_url, status, connection_state) VALUES (81, 12, 900, 'https://shop.example.com', 'connected', 'connected'), (82, 12, 900, 'https://shop.example.com/de', 'connected', 'connected'), (83, 14, 901, 'https://other.example.com', 'connected', 'connected')" );
+$au_db->pdo->exec( "INSERT INTO {$au_sec} (managed_site_id, enabled, cadence, connector_state) VALUES (81, 1, 'weekly', 'available'), (82, 1, 'weekly', 'available'), (83, 1, 'weekly', 'available')" );
+
+$au_caps = static function ( $native = 'enabled' ) {
+	return array( 'profile' => array( 'capabilities' => array( array( 'id' => 'diagnostics.read', 'version' => 1, 'state' => 'enabled' ), array( 'id' => 'security.native_policy', 'version' => 1, 'state' => $native ) ) ) );
+};
+foreach ( array( 81, 82, 83 ) as $au_id ) {
+	$GLOBALS['rw_options'][ 'rw_site_profile_' . $au_id ] = $au_caps();
 }
 unset( $GLOBALS['rw_options'][ RW_Site_Authority::DEGRADED ] );
-$GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 0;
-$GLOBALS['rw_options'][ RW_Site_Authority::CREDENTIAL ]   = str_repeat( 'a1', 16 );
+$GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ] = 0;
+$GLOBALS['au_subs']                                = array(
+	900 => new RW_Test_Auth_Sub( 900, 'active', 'standard', 12 ),
+	901 => new RW_Test_Auth_Sub( 901, 'active', 'standard', 14 ),
+);
+RW_Site_Authority::$option_reader       = static function ( $name, $default ) {
+	return array_key_exists( $name, $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'][ $name ] : $default;
+};
+RW_Site_Authority::$subscription_loader = static function ( $id ) {
+	return $GLOBALS['au_subs'][ $id ] ?? null;
+};
 
-$sa2_site   = static function ( $id = 81 ) use ( $sa2_db, $sa2_st ) {
-	return (object) $sa2_db->get_row( "SELECT * FROM {$sa2_st} WHERE id = " . (int) $id, ARRAY_A );
+$au_now     = 1800000000;
+$au_cur     = static function ( $id = 81 ) use ( $au_now ) {
+	return RW_Site_Authority::current( $id, $au_now );
 };
-$sa2_active = new RW_Test_Entitlement_Subscription( 'active', 'standard' );
-$sa2_now    = 1800000000;
-$sa2_cur    = static function ( $id = 81, $sub = null ) use ( $sa2_site, $sa2_active, $sa2_now ) {
-	return RW_Site_Authority::current( $sa2_site( $id ), null === $sub ? $sa2_active : $sub, $sa2_now );
+$au_stamp   = static function ( $snap ) {
+	return is_array( $snap ) ? array_intersect_key( $snap, array_flip( RW_Site_Authority::BINDING ) ) : null;
 };
-$sa2_stamp  = static function ( $snap ) {
-	return array_intersect_key( $snap, array_flip( array( 'installation_id', 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'credential_generation' ) ) );
+$au_ok      = static function ( $stamp, $id = 81 ) use ( $au_now ) {
+	return RW_Site_Authority::is_current( $id, $stamp, $au_now );
 };
-$sa2_ok     = static function ( $stamp, $id = 81, $sub = null ) use ( $sa2_site, $sa2_active, $sa2_now ) {
-	return RW_Site_Authority::is_current( $sa2_site( $id ), null === $sub ? $sa2_active : $sub, $stamp, $sa2_now );
+$au_epoch   = static function ( $id = 81 ) use ( $au_db, $au_t ) {
+	return (int) $au_db->get_var( "SELECT epoch FROM {$au_t} WHERE site_id = " . (int) $id );
 };
+$au_open    = static function () use ( $au_db, $au_tr ) {
+	return (int) $au_db->get_var( "SELECT COUNT(*) FROM {$au_tr}" );
+};
+$au_proxy   = static function ( $hook ) use ( $au_db ) {
+	$GLOBALS['wpdb'] = new RW_Test_Auth_Proxy( $au_db, $hook );
+};
+$au_unproxy = static function () use ( $au_db ) {
+	$GLOBALS['wpdb'] = $au_db;
+};
+
+// ---- Provisioning ----
+rw_test( 'AUTH nothing is provisioned by default: every read holds', null === $au_cur() && null === $au_db->get_row( "SELECT * FROM {$au_t} WHERE site_id = 0" ) );
+$au_gen = RW_Site_Authority::provision();
+rw_test( 'AUTH provision() issues a 32-hex credential generation on the portal row', is_string( $au_gen ) && 1 === preg_match( '/^[0-9a-f]{32}$/', $au_gen ) && $au_gen === $au_db->get_var( "SELECT credential_generation FROM {$au_t} WHERE site_id = 0" ) );
 
 // ---- The snapshot ----
-$sa2_a = $sa2_cur();
-// No contract sample yet: the security-authority/v1 schema is published once ChatGPT reconciles the contract.
-rw_test( 'AUTH a site gets a connect.security-authority/v1 snapshot bound to installation, site, tenant, subscription, epochs and credential generation', is_array( $sa2_a ) && 'connect.security-authority/v1' === $sa2_a['schema'] && RW_SECURITY_INSTALLATION_ID === $sa2_a['installation_id'] && 81 === $sa2_a['portal_site_id'] && 12 === $sa2_a['tenant_id'] && 900 === $sa2_a['subscription_id'] && 1 === $sa2_a['site_epoch'] && 1 === $sa2_a['portal_epoch'] && false === $sa2_a['portal_paused'] && str_repeat( 'a1', 16 ) === $sa2_a['credential_generation'] && true === $sa2_a['writes_allowed'] && array() === $sa2_a['reasons'] );
-rw_test( 'AUTH the snapshot carries no secret, host, URL or minutes', false === strpos( (string) wp_json_encode( $sa2_a ), 'example.com' ) && ! array_key_exists( 'site_url', $sa2_a ) && ! array_key_exists( 'allowances', $sa2_a ) );
-rw_test( 'AUTH repeated reads are stable and the stamp passes', $sa2_a === $sa2_cur() && true === $sa2_ok( $sa2_stamp( $sa2_a ) ) );
-rw_test( 'AUTH subdirectory installs on one host have separate authority', 81 !== $sa2_cur( 82 )['portal_site_id'] && 1 === $sa2_cur( 82 )['site_epoch'] );
+$au_a = $au_cur();
+rw_contract_sample( 'security-authority.v1', 'writes-allowed', $au_a );
+rw_test( 'AUTH a provisioned, entitled, opted-in site gets a bound snapshot that allows writes', is_array( $au_a ) && 'connect.security-authority/v1' === $au_a['schema'] && RW_SECURITY_INSTALLATION_ID === $au_a['installation_id'] && 81 === $au_a['portal_site_id'] && 12 === $au_a['tenant_id'] && 900 === $au_a['subscription_id'] && is_int( $au_a['site_epoch'] ) && $au_a['site_epoch'] >= 1 && is_int( $au_a['portal_epoch'] ) && false === $au_a['portal_paused'] && $au_gen === $au_a['credential_generation'] && true === $au_a['security_enabled'] && true === $au_a['writes_allowed'] && array() === $au_a['reasons'] );
+rw_test( 'AUTH the snapshot has exactly the contract fields and no URL, host, secret or minutes', array( 'schema', 'installation_id', 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'portal_paused', 'credential_generation', 'security_enabled', 'writes_allowed', 'reasons' ) === array_keys( $au_a ) && false === strpos( (string) wp_json_encode( $au_a ), 'example.com' ) );
+rw_test( 'AUTH repeated reads are stable and the stamp passes', $au_a === $au_cur() && true === $au_ok( $au_stamp( $au_a ) ) );
+rw_test( 'AUTH subdirectory installs on one host have separate authority', 82 === $au_cur( 82 )['portal_site_id'] && $au_cur( 82 )['site_epoch'] !== $au_a['site_epoch'] );
 
-// ---- Writers advance the epoch, even when the change is reverted with no read in between (A -> B -> A) ----
-$sa2_e = $sa2_cur()['site_epoch'];
-RW_Test_Real_Sites::update_site( 81, array( 'status' => 'suspended' ) );
-RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected' ) );
-$sa2_b = $sa2_cur();
-rw_test( 'AUTH suspend then reconnect with no read in between still gives a new epoch', $sa2_b['site_epoch'] > $sa2_e && true === $sa2_b['writes_allowed'] );
-rw_test( 'AUTH work stamped before the change is fenced out; the fresh stamp passes', false === $sa2_ok( $sa2_stamp( $sa2_a ) ) && true === $sa2_ok( $sa2_stamp( $sa2_b ) ) );
-// A reader during the write: the old stamp is already refused, and what it sees mid-write is refused once the write lands.
-$sa2_before      = $sa2_stamp( $sa2_cur() );
-$sa2_mid         = array();
-$sa2_real        = $GLOBALS['wpdb'];
-$GLOBALS['wpdb'] = new class( $sa2_real, $sa2_st, $sa2_mid, $sa2_before, $sa2_ok, $sa2_cur, $sa2_stamp ) {
-	public $prefix;
-	public $last_error = '';
-	private $real;
-	private $st;
-	private $mid;
-	private $args;
-	public function __construct( $real, $st, &$mid, $before, $ok, $cur, $stamp ) {
-		$this->real   = $real;
-		$this->prefix = $real->prefix;
-		$this->st     = $st;
-		$this->mid    = &$mid;
-		$this->args   = array( $before, $ok, $cur, $stamp );
-	}
-	public function update( $table, $data, $where, $f = null, $wf = null ) {
-		if ( $table === $this->st && array() === $this->mid ) {
-			list( $before, $ok, $cur, $stamp ) = $this->args;
-			$GLOBALS['wpdb'] = $this->real;
-			$this->mid       = array( 'old_ok' => $ok( $before ), 'seen' => $stamp( $cur() ) );
-			$GLOBALS['wpdb'] = $this;
+// ---- P0-1 / defect 1: no allow during a mutation ----
+$au_before = $au_stamp( $au_cur() );
+$au_mid    = null;
+$au_proxy(
+	static function ( $m, $a ) use ( &$au_mid, $au_st, $au_cur, $au_ok, $au_before ) {
+		if ( 'update' === $m && $a[0] === $au_st && null === $au_mid ) {
+			$au_mid = array( 'snap' => $au_cur(), 'old_ok' => $au_ok( $au_before ) ); // Barrier: after the pre-fence, before the source change.
 		}
-		return $this->real->update( $table, $data, $where );
 	}
-	public function __call( $m, $a ) {
-		return $this->real->$m( ...$a );
-	}
-	public function __get( $k ) {
-		return $this->real->$k;
-	}
-};
-RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected', 'site_url' => 'https://shop.example.com/' ) );
-$GLOBALS['wpdb'] = $sa2_real;
-rw_test( 'AUTH while an authority write is in progress, work stamped before it is refused', isset( $sa2_mid['old_ok'] ) && false === $sa2_mid['old_ok'] );
-rw_test( 'AUTH a snapshot read during the write (old facts) is refused once the write lands', isset( $sa2_mid['seen'] ) && false === $sa2_ok( $sa2_mid['seen'] ) && true === $sa2_ok( $sa2_stamp( $sa2_cur() ) ) );
-RW_Test_Real_Sites::update_site( 81, array( 'site_url' => 'https://shop.example.com' ) );
-
-$sa2_e = $sa2_cur()['site_epoch'];
-$sa2_hb = RW_Test_Real_Sites::update_site( 81, array( 'last_seen' => '2027-01-01 00:00:00' ) );
-rw_test( 'AUTH a non-authority column (heartbeat) is written and does not move the epoch', true === $sa2_hb && $sa2_e === $sa2_cur()['site_epoch'] );
-foreach ( array( 'user_id' => 13, 'subscription_id' => 902, 'site_url' => 'https://moved.example.com' ) as $sa2_col => $sa2_val ) {
-	$sa2_old = $sa2_db->get_var( "SELECT {$sa2_col} FROM {$sa2_st} WHERE id = 81" );
-	$sa2_e   = $sa2_cur()['site_epoch'];
-	RW_Test_Real_Sites::update_site( 81, array( $sa2_col => $sa2_val ) );
-	RW_Test_Real_Sites::update_site( 81, array( $sa2_col => $sa2_old ) );
-	rw_test( "AUTH {$sa2_col} changed and restored without a read gives a new epoch", $sa2_cur()['site_epoch'] > $sa2_e );
-}
-$sa2_e = $sa2_cur()['site_epoch'];
-$sa2_e83 = $sa2_cur( 83 )['site_epoch'];
-RW_Test_Real_Sites::update_status_by_subscription( 900, 'suspended', array() );
-RW_Test_Real_Sites::update_status_by_subscription( 900, 'connected', array() );
-rw_test( 'AUTH a subscription-wide status change advances every site of that subscription, and only those', $sa2_cur()['site_epoch'] > $sa2_e && $sa2_cur( 82 )['site_epoch'] > 1 && $sa2_e83 === $sa2_cur( 83 )['site_epoch'] );
-$sa2_e = $sa2_cur()['site_epoch'];
-RW_Test_Real_Sites::update_user_by_subscription( 900, 12 );
-rw_test( 'AUTH a subscription reassignment advances its sites', $sa2_cur()['site_epoch'] > $sa2_e );
-$sa2_e = $sa2_cur()['site_epoch'];
-RW_Site_Authority::on_subscription( new RW_Test_Entitlement_Subscription( 'on-hold', 'standard' ) ); // get_id() is 900.
-rw_test( 'AUTH a subscription status change or save (plan, meta) advances its sites', $sa2_cur()['site_epoch'] > $sa2_e );
-$sa2_e = $sa2_cur()['site_epoch'];
-RW_Site_Authority::on_option( RW_Site_Profile::option( 81 ) );
-RW_Site_Authority::on_option( 'rw_site_profile_81x' );
-RW_Site_Authority::on_option( 'blogname' );
-rw_test( 'AUTH a capability profile change advances that site (and unrelated options do not)', $sa2_e + 1 === $sa2_cur()['site_epoch'] );
-$sa2_s = $sa2_cur();
-$sa2_g = RW_Site_Authority::rotate_credential();
-$sa2_r = $sa2_cur();
-rw_test( 'AUTH rotating the authority credential gives a new generation and fences out old stamps', 1 === preg_match( '/^[0-9a-f]{32}$/', $sa2_g ) && $sa2_g === $sa2_r['credential_generation'] && $sa2_r['portal_epoch'] > $sa2_s['portal_epoch'] && false === $sa2_ok( $sa2_stamp( $sa2_s ) ) && true === $sa2_ok( $sa2_stamp( $sa2_r ) ) );
-
-// ---- Portal pause: its own epoch, raised on pause and on resume, no fan-out, no read needed ----
-$sa2_s = $sa2_cur();
-$sa2_site_rows = $sa2_db->get_results( "SELECT site_id, epoch FROM {$sa2_t} WHERE site_id > 0", ARRAY_A );
-$GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 1;
-RW_Site_Authority::on_pause_change();
-$GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 0;
-RW_Site_Authority::on_pause_change();
-$sa2_r = $sa2_cur();
-rw_test( 'AUTH pause then resume with no read in between raises the portal epoch; old work does not revalidate', $sa2_r['portal_epoch'] >= $sa2_s['portal_epoch'] + 2 && false === $sa2_ok( $sa2_stamp( $sa2_s ) ) && true === $sa2_r['writes_allowed'] );
-rw_test( 'AUTH the pause is not fanned out to site epochs', $sa2_site_rows === $sa2_db->get_results( "SELECT site_id, epoch FROM {$sa2_t} WHERE site_id > 0", ARRAY_A ) );
-$GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 1;
-RW_Site_Authority::on_pause_change();
-$sa2_p = $sa2_cur();
-rw_test( 'AUTH while paused, writes are refused with portal_paused', false === $sa2_p['writes_allowed'] && in_array( 'portal_paused', $sa2_p['reasons'], true ) && false === $sa2_ok( $sa2_stamp( $sa2_p ) ) );
-$GLOBALS['rw_options']['rw_portal_remote_actions_paused'] = 0; // Resumed by a writer that skipped the hook:
-$sa2_q = $sa2_cur();
-rw_test( 'AUTH a pause change that bypassed the hook is still reconciled as a new portal epoch', $sa2_q['portal_epoch'] > $sa2_p['portal_epoch'] && true === $sa2_q['writes_allowed'] );
-$sa2_hooks = array();
-foreach ( $GLOBALS['rw_actions'] ?? array() as $sa2_a2 ) {
-	$sa2_hooks[] = $sa2_a2['hook'];
-}
-$sa2_before = count( $sa2_hooks );
-RW_Site_Authority::register();
-$sa2_new = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $sa2_before );
-rw_test( 'AUTH register() hooks pause add/update/delete, subscription status and save, and option changes', array( 'add_option_rw_portal_remote_actions_paused', 'update_option_rw_portal_remote_actions_paused', 'delete_option_rw_portal_remote_actions_paused', 'woocommerce_subscription_status_updated', 'woocommerce_update_subscription', 'added_option', 'updated_option', 'deleted_option' ) === $sa2_new );
-
-// ---- Reads: drift, stale snapshot / ABA, lost races ----
-$sa2_s = $sa2_cur();
-$sa2_db->pdo->exec( "UPDATE {$sa2_st} SET status = 'suspended' WHERE id = 81" ); // A writer that bypassed RW_Sites.
-$sa2_r = $sa2_cur();
-rw_test( 'AUTH drift from a writer that bypassed the hooks is reconciled as a new epoch and refuses writes', $sa2_r['site_epoch'] === $sa2_s['site_epoch'] + 1 && false === $sa2_r['writes_allowed'] && false === $sa2_ok( $sa2_stamp( $sa2_s ) ) );
-$sa2_db->pdo->exec( "UPDATE {$sa2_st} SET status = 'connected' WHERE id = 81" );
-$sa2_s = $sa2_cur();
-
-// Stale snapshot: facts are read, then a writer advances the epoch before the reader finishes.
-$sa2_real        = $GLOBALS['wpdb'];
-$sa2_calls       = 0;
-$GLOBALS['wpdb'] = new class( $sa2_real, $sa2_t, $sa2_calls ) {
-	public $prefix;
-	public $last_error = '';
-	private $real;
-	private $t;
-	private $n;
-	public function __construct( $real, $t, &$n ) {
-		$this->real   = $real;
-		$this->prefix = $real->prefix;
-		$this->t      = $t;
-		$this->n      = &$n;
-	}
-	public function get_row( $sql, $output = 'OBJECT' ) {
-		if ( false !== strpos( $sql, $this->t ) && false !== strpos( $sql, 'site_id = 81' ) && 1 === ++$this->n ) {
-			$row = $this->real->get_row( $sql, $output );
-			RW_Site_Authority::advance_site( 81 ); // A writer lands after the first read.
-			return $row;
-		}
-		return $this->real->get_row( $sql, $output );
-	}
-	public function __call( $m, $a ) {
-		return $this->real->$m( ...$a );
-	}
-	public function __get( $k ) {
-		return $this->real->$k;
-	}
-};
-$sa2_r           = $sa2_cur();
-$GLOBALS['wpdb'] = $sa2_real;
-rw_test( 'AUTH a writer landing between the read and the facts check is not missed (retry, new epoch)', $sa2_r['site_epoch'] > $sa2_s['site_epoch'] && false === $sa2_ok( $sa2_stamp( $sa2_s ) ) );
-
-// ABA: the stored fingerprint returns to an earlier value at a later epoch; a stale CAS on the old fingerprint must lose.
-$sa2_s  = $sa2_cur();
-$sa2_fp = (string) $sa2_db->get_var( "SELECT fingerprint FROM {$sa2_t} WHERE site_id = 81" );
-RW_Site_Authority::advance_site( 81 );
-$sa2_db->pdo->exec( "UPDATE {$sa2_t} SET fingerprint = '{$sa2_fp}' WHERE site_id = 81" ); // Same fingerprint, higher epoch.
-$sa2_m = new ReflectionMethod( 'RW_Site_Authority', 'reconcile' );
-$sa2_m->setAccessible( true );
-$sa2_m->invoke( null, 81, array( 'epoch' => $sa2_s['site_epoch'], 'fingerprint' => $sa2_fp ), 'f0' );
-rw_test( 'AUTH a stale compare-and-swap with a matching fingerprint but an old epoch does nothing (no ABA)', $sa2_fp === (string) $sa2_db->get_var( "SELECT fingerprint FROM {$sa2_t} WHERE site_id = 81" ) && $sa2_s['site_epoch'] + 1 === (int) $sa2_db->get_var( "SELECT epoch FROM {$sa2_t} WHERE site_id = 81" ) );
-rw_test( 'AUTH and the read then returns the newer epoch', $sa2_s['site_epoch'] + 1 === $sa2_cur()['site_epoch'] );
-
-// ---- Strict binding ----
-$sa2_s = $sa2_stamp( $sa2_cur() );
-$sa2_bad = array(
-	'another installation'          => array( 'installation_id' => '00000000-0000-4000-8000-000000000000' ),
-	'another site'                  => array( 'portal_site_id' => 82 ),
-	'another tenant'                => array( 'tenant_id' => 13 ),
-	'another subscription'          => array( 'subscription_id' => 901 ),
-	'an older credential generation' => array( 'credential_generation' => str_repeat( 'b2', 16 ) ),
-	'a future site epoch'           => array( 'site_epoch' => $sa2_s['site_epoch'] + 1 ),
-	'a string epoch'                => array( 'site_epoch' => (string) $sa2_s['site_epoch'] ),
-	'a missing field'               => array( 'portal_epoch' => null ),
 );
-foreach ( $sa2_bad as $sa2_what => $sa2_patch ) {
-	$sa2_x = array_merge( $sa2_s, $sa2_patch );
-	if ( array( 'portal_epoch' => null ) === $sa2_patch ) {
-		unset( $sa2_x['portal_epoch'] );
-	}
-	rw_test( "AUTH a stamp with {$sa2_what} is refused", false === $sa2_ok( $sa2_x ) );
+RW_Test_Real_Sites::update_site( 81, array( 'status' => 'suspended' ) );
+$au_unproxy();
+rw_test( 'AUTH a snapshot begun after the pre-fence but before the change is a denial (authority_transition)', is_array( $au_mid['snap'] ) && false === $au_mid['snap']['writes_allowed'] && in_array( 'authority_transition', $au_mid['snap']['reasons'], true ) );
+rw_test( 'AUTH and work stamped before the change is already refused at that point', false === $au_mid['old_ok'] );
+rw_test( 'AUTH after the change the site is denied on the new facts and no transition is left open', false === $au_cur()['writes_allowed'] && in_array( 'site_not_connected', $au_cur()['reasons'], true ) && 0 === $au_open() );
+$au_e = $au_epoch();
+RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected' ) );
+rw_test( 'AUTH reconnecting allows again at a higher epoch; the pre-suspension stamp stays dead', true === $au_cur()['writes_allowed'] && $au_epoch() > $au_e && false === $au_ok( $au_before ) );
+
+foreach ( array( 'user_id' => 13, 'subscription_id' => 902, 'site_url' => 'https://moved.example.com', 'connection_state' => 'disconnected' ) as $au_col => $au_val ) {
+	$au_s   = $au_stamp( $au_cur() );
+	$au_old = $au_db->get_var( "SELECT {$au_col} FROM {$au_st} WHERE id = 81" );
+	RW_Test_Real_Sites::update_site( 81, array( $au_col => $au_val ) );
+	RW_Test_Real_Sites::update_site( 81, array( $au_col => $au_old ) );
+	rw_test( "AUTH {$au_col} changed and restored without a read: the old stamp is refused", true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
 }
-rw_test( 'AUTH a stamp for site 81 does not authorise site 82', false === $sa2_ok( $sa2_s, 82 ) );
-rw_test( 'AUTH no stamp at all is refused', false === $sa2_ok( null ) && false === $sa2_ok( array() ) );
+$au_e  = $au_epoch();
+$au_hb = RW_Test_Real_Sites::update_site( 81, array( 'last_seen' => '2027-01-01 00:00:00' ) );
+rw_test( 'AUTH heartbeat columns are written outside any transition and do not move the epoch', true === $au_hb && $au_e === $au_epoch() );
 
-// ---- Deny reasons ----
-$sa2_db->pdo->exec( "UPDATE {$sa2_sec} SET enabled = 0 WHERE managed_site_id = 81" );
-$sa2_d = $sa2_cur();
-rw_test( 'AUTH a site without native security checks is denied with security_not_enabled (and it is a new epoch)', false === $sa2_d['writes_allowed'] && in_array( 'security_not_enabled', $sa2_d['reasons'], true ) && $sa2_d['site_epoch'] > $sa2_s['site_epoch'] );
-$sa2_db->pdo->exec( "UPDATE {$sa2_sec} SET enabled = 1 WHERE managed_site_id = 81" );
-unset( $GLOBALS['rw_options'][ RW_Site_Authority::CREDENTIAL ] );
-rw_test( 'AUTH no provisioned authority credential => credential_unprovisioned', in_array( 'credential_unprovisioned', $sa2_cur()['reasons'], true ) && false === $sa2_cur()['writes_allowed'] );
-$GLOBALS['rw_options'][ RW_Site_Authority::CREDENTIAL ] = 'NOT-HEX';
-rw_test( 'AUTH a malformed credential generation counts as unprovisioned', '' === $sa2_cur()['credential_generation'] && false === $sa2_cur()['writes_allowed'] );
-$GLOBALS['rw_options'][ RW_Site_Authority::CREDENTIAL ] = str_repeat( 'c3', 16 );
-$sa2_m = new ReflectionMethod( 'RW_Site_Authority', 'snapshot' );
-$sa2_m->setAccessible( true );
-$sa2_u = $sa2_m->invoke( null, RW_Site_Entitlement::build( $sa2_site(), $sa2_active, $sa2_now ), 5, 5, false, true, '' );
-rw_test( 'AUTH an unknown installation (no wp-config UUID) refuses writes with installation_unknown', false === $sa2_u['writes_allowed'] && in_array( 'installation_unknown', $sa2_u['reasons'], true ) );
-rw_test( 'AUTH a cancelled subscription is denied', false === $sa2_cur( 81, new RW_Test_Entitlement_Subscription( 'cancelled', 'standard' ) )['writes_allowed'] );
+// Overlapping writers and a crash.
+$au_s  = $au_stamp( $au_cur() );
+$au_ta = RW_Site_Authority::begin( 81 );
+$au_tb = RW_Site_Authority::begin( 81 );
+RW_Site_Authority::end( 81, $au_ta );
+rw_test( 'AUTH two overlapping writers: the first finishing does not clear the second one\'s denial', in_array( 'authority_transition', $au_cur()['reasons'], true ) && 1 === (int) $au_db->get_var( "SELECT COUNT(*) FROM {$au_tr} WHERE token = '{$au_tb}'" ) );
+RW_Site_Authority::end( 81, $au_tb );
+rw_test( 'AUTH when both finish the site is allowed again, at a new epoch', true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+$au_s = $au_stamp( $au_cur() );
+RW_Site_Authority::begin( 81 ); // A writer that never returns.
+rw_test( 'AUTH a crashed writer leaves the site denied', false === $au_cur()['writes_allowed'] && in_array( 'authority_transition', $au_cur()['reasons'], true ) );
+rw_test( 'AUTH recovery leaves young transitions alone (a live writer keeps its denial)', 0 === RW_Site_Authority::recover_transitions( 900, time() ) && false === $au_cur()['writes_allowed'] );
+$au_e = $au_epoch();
+rw_test( 'AUTH recovery clears an abandoned transition, raising the epoch first; the old stamp stays dead', 1 === RW_Site_Authority::recover_transitions( 900, time() + 1000 ) && $au_epoch() > $au_e && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
 
-// ---- Fail closed ----
-rw_test( 'AUTH invalid site ids give no authority', null === RW_Site_Authority::current( (object) array( 'id' => 0 ) ) && null === RW_Site_Authority::current( (object) array( 'id' => '81abc' ) ) && null === RW_Site_Authority::current( (object) array() ) );
-$sa2_x = $sa2_cur( 83 ); // Settled first, so only the ceiling can refuse it.
-$sa2_db->pdo->exec( "UPDATE {$sa2_t} SET epoch = " . RW_Site_Authority::MAX_EPOCH . " WHERE site_id = 83" );
-rw_test( 'AUTH an epoch at the ceiling fails closed and writers cannot wrap it', is_array( $sa2_x ) && null === $sa2_cur( 83 ) && false === RW_Site_Authority::advance_site( 83 ) && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) );
-rw_test( 'AUTH once a writer has failed, every read fails closed until the migration clears it', null === $sa2_cur( 81 ) );
-unset( $GLOBALS['rw_options'][ RW_Site_Authority::DEGRADED ] );
-$sa2_db->pdo->exec( "DELETE FROM {$sa2_t} WHERE site_id = 81" );
-$sa2_n = $sa2_cur();
-rw_test( 'AUTH a missing site row is recreated on read at epoch 1', is_array( $sa2_n ) && 1 === $sa2_n['site_epoch'] );
-$sa2_db->pdo->exec( "DELETE FROM {$sa2_t} WHERE site_id = 81" );
-rw_test( 'AUTH a writer finding no row creates it and still raises it, so it never reuses an earlier epoch 1', RW_Site_Authority::advance_site( 81 ) && 2 === (int) $sa2_db->get_var( "SELECT epoch FROM {$sa2_t} WHERE site_id = 81" ) );
-$sa2_db->pdo->exec( "DROP TABLE {$sa2_t}" );
-rw_test( 'AUTH without the table, writers do not break the site update and reads fail closed', true === RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected', 'site_name' => 'x' ) ) && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === ( function () use ( $sa2_cur ) {
-	try {
-		return $sa2_cur();
-	} catch ( Throwable $e ) {
-		return null;
+// A failed pre-fence never lets a source change through with old authority standing.
+$au_s = $au_stamp( $au_cur() );
+$au_db->pdo->exec( "DROP TABLE {$au_tr}" );
+$au_r = RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected', 'site_name' => 'x' ) );
+rw_test( 'AUTH if the transition cannot be written, the update applies but every read fails closed (degraded)', true === $au_r && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === $au_cur() && false === $au_ok( $au_s ) );
+$au_reader                        = RW_Site_Authority::$option_reader;
+RW_Site_Authority::$option_reader = static function ( $name, $default ) {
+	unset( $name );
+	return $default; // The degraded flag cannot be committed either.
+};
+$au_r                             = RW_Test_Real_Sites::update_site( 81, array( 'status' => 'suspended' ) );
+RW_Site_Authority::$option_reader = $au_reader;
+rw_test( 'AUTH and if even degrading cannot be committed, the source change is refused', false === $au_r && 'connected' === $au_db->get_var( "SELECT status FROM {$au_st} WHERE id = 81" ) );
+$au_mk();
+rw_test( 'AUTH degradation survives until an explicit provision()', null === $au_cur() );
+$au_g2 = RW_Site_Authority::provision();
+rw_test( 'AUTH provision() clears it with a new credential generation, so every earlier stamp is dead', is_string( $au_g2 ) && $au_g2 !== $au_gen && true === $au_cur()['writes_allowed'] && $au_g2 === $au_cur()['credential_generation'] && false === $au_ok( $au_s ) );
+
+// ---- P0-2 / defect 2: facts are loaded fresh and must match ----
+rw_test( 'AUTH callers pass an id; a caller-supplied site object is not accepted', null === RW_Site_Authority::current( (object) array( 'id' => 81, 'status' => 'connected' ), $au_now ) );
+$au_s = $au_stamp( $au_cur() );
+$au_db->pdo->exec( "UPDATE {$au_st} SET status = 'suspended' WHERE id = 81" ); // Revoked by a writer that bypassed the hooks.
+rw_test( 'AUTH a revocation the hooks missed is seen on the next read (fresh row, new epoch)', false === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+$au_db->pdo->exec( "UPDATE {$au_st} SET status = 'connected' WHERE id = 81" );
+rw_test( 'AUTH and when the hooks-missed writer restores it, the stamp from before stays dead (drift raises the epoch each time)', true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+$au_s                            = $au_stamp( $au_cur() );
+$GLOBALS['au_subs'][900]->status = 'cancelled';
+rw_test( 'AUTH a cancelled subscription is read fresh and denied', in_array( 'subscription_not_active', $au_cur()['reasons'], true ) && false === $au_ok( $au_s ) );
+$GLOBALS['au_subs'][900]->status   = 'active';
+$GLOBALS['au_subs'][900]->customer = 99;
+rw_test( 'AUTH a subscription that belongs to another customer is denied (authority_unavailable)', in_array( 'authority_unavailable', $au_cur()['reasons'], true ) && false === $au_cur()['writes_allowed'] );
+$GLOBALS['au_subs'][900] = new RW_Test_Auth_Sub( 901, 'active', 'standard', 12 );
+rw_test( 'AUTH a loader answer for a different subscription id is denied', in_array( 'authority_unavailable', $au_cur()['reasons'], true ) );
+unset( $GLOBALS['au_subs'][900] );
+rw_test( 'AUTH a missing subscription is denied', false === $au_cur()['writes_allowed'] && in_array( 'authority_unavailable', $au_cur()['reasons'], true ) );
+$GLOBALS['au_subs'][900] = new RW_Test_Auth_Sub( 900, 'active', 'standard', 12 );
+$au_db->pdo->exec( "UPDATE {$au_st} SET user_id = 0 WHERE id = 83" );
+rw_test( 'AUTH a site with no valid customer id gets no snapshot (unbound)', null === $au_cur( 83 ) );
+$au_db->pdo->exec( "UPDATE {$au_st} SET user_id = 14 WHERE id = 83" );
+rw_test( 'AUTH an unknown site gets no snapshot', null === $au_cur( 84 ) );
+
+// Credential rotation while a snapshot is being built.
+$au_rot = null;
+$au_proxy(
+	static function ( $m, $a ) use ( &$au_rot, $au_st ) {
+		if ( 'get_row' === $m && false !== strpos( (string) $a[0], $au_st ) && null === $au_rot ) {
+			$au_rot = RW_Site_Authority::provision();
+		}
 	}
-} )() );
+);
+$au_r = $au_cur();
+$au_unproxy();
+rw_test( 'AUTH a credential rotation during a snapshot is not missed: the result carries the new generation', is_string( $au_rot ) && $au_rot === $au_r['credential_generation'] );
 
-unset( $GLOBALS['rw_options'][ RW_Site_Authority::DEGRADED ], $GLOBALS['rw_options'][ RW_Site_Authority::CREDENTIAL ] );
-$GLOBALS['wpdb'] = $sa2_saved;
-@unlink( $sa2_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+// A writer landing between the first read and the facts.
+$au_s    = $au_cur();
+$au_once = false;
+$au_proxy(
+	static function ( $m, $a ) use ( &$au_once, $au_st ) {
+		if ( 'get_row' === $m && false !== strpos( (string) $a[0], $au_st ) && ! $au_once ) {
+			$au_once = true;
+			RW_Site_Authority::end( 81, RW_Site_Authority::begin( 81 ) );
+		}
+	}
+);
+$au_r = $au_cur();
+$au_unproxy();
+rw_test( 'AUTH a writer landing while facts are read forces a retry onto the newer epoch', $au_r['site_epoch'] > $au_s['site_epoch'] && false === $au_ok( $au_stamp( $au_s ) ) && true === $au_ok( $au_stamp( $au_r ) ) );
+
+// ---- P0-3 / defect 3: the security opt-in writer and capability binding ----
+RW_Sites::$sites = array( (object) array( 'id' => 81, 'user_id' => 12, 'subscription_id' => 900, 'status' => 'connected', 'site_url' => 'https://shop.example.com' ) );
+$GLOBALS['rw_filters']['rw_security_assessment_entitlement'] = static function () {
+	return array( 'maintenance_plan' => 'standard' );
+};
+$au_s   = $au_stamp( $au_cur() );
+$au_off = RW_Security_Assessments::configure( 81, false, 'off', array( 'user_id' => 12 ), $au_now );
+RW_Security_Assessments::configure( 81, true, 'weekly', array( 'user_id' => 12 ), $au_now );
+rw_test( 'AUTH security off then on (configure) with no read in between: the earlier stamp stays dead (defect 3)', is_array( $au_off ) && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+RW_Security_Assessments::configure( 81, false, 'off', array( 'user_id' => 12 ), $au_now );
+rw_test( 'AUTH turning security checks off denies with security_not_enabled', false === $au_cur()['security_enabled'] && in_array( 'security_not_enabled', $au_cur()['reasons'], true ) );
+RW_Security_Assessments::configure( 81, true, 'weekly', array( 'user_id' => 12 ), $au_now );
+unset( $GLOBALS['rw_filters']['rw_security_assessment_entitlement'] );
+$au_m = new ReflectionMethod( 'RW_Security_Assessments', 'upsert_settings' );
+$au_m->setAccessible( true );
+$au_e = $au_epoch();
+$au_m->invoke( null, array( 'managed_site_id' => 81, 'last_run_id' => 7, 'updated_at' => '2027-01-01 00:00:00' ), $au_now );
+rw_test( 'AUTH run telemetry in security settings is not an authority transition', $au_e === $au_epoch() && '7' === (string) $au_db->get_var( "SELECT last_run_id FROM {$au_sec} WHERE managed_site_id = 81" ) );
+$au_s = $au_stamp( $au_cur() );
+$au_m->invoke( null, array( 'managed_site_id' => 81, 'connector_state' => 'blocked', 'updated_at' => '2027-01-01 00:00:00' ), $au_now );
+rw_test( 'AUTH a connector blocked by scope denies, and is a transition', false === $au_cur()['security_enabled'] && false === $au_ok( $au_s ) );
+$au_m->invoke( null, array( 'managed_site_id' => 81, 'connector_state' => 'available', 'updated_at' => '2027-01-01 00:00:00' ), $au_now );
+
+$au_opt = 'rw_site_profile_81';
+$au_set = static function ( $value ) use ( $au_opt ) {
+	$old = $GLOBALS['rw_options'][ $au_opt ] ?? false;
+	RW_Site_Authority::before_update_option( $value, $au_opt, $old );
+	$GLOBALS['rw_options'][ $au_opt ] = $value;
+	RW_Site_Authority::after_option( $au_opt );
+};
+$au_s = $au_stamp( $au_cur() );
+$au_set( $au_caps( 'disabled_by_owner' ) );
+rw_test( 'AUTH the native-policy capability turned off by the owner denies and moves the epoch', false === $au_cur()['security_enabled'] && false === $au_ok( $au_s ) );
+$au_set( array( 'profile' => array( 'capabilities' => array( array( 'id' => 'diagnostics.read', 'version' => 1, 'state' => 'enabled' ) ) ) ) );
+rw_test( 'AUTH a non-empty profile without the capability grants nothing', false === $au_cur()['security_enabled'] && false === $au_cur()['writes_allowed'] );
+$au_set( $au_caps() );
+$au_e = $au_epoch();
+RW_Site_Authority::before_update_option( $au_caps(), $au_opt, $au_caps() );
+rw_test( 'AUTH an unchanged option write opens no transition (update_option() would not write)', 0 === $au_open() && $au_e === $au_epoch() );
+RW_Site_Authority::before_update_option( $au_caps(), $au_opt, false );
+rw_test( 'AUTH an update that becomes an add is left to the add_option hooks', 0 === $au_open() );
+RW_Site_Authority::before_update_option( 'x', 'blogname', 'y' );
+rw_test( 'AUTH unrelated options are ignored', 0 === $au_open() );
+$au_s = $au_stamp( $au_cur() );
+RW_Site_Authority::before_delete_option( $au_opt );
+$au_mid = $au_cur();
+unset( $GLOBALS['rw_options'][ $au_opt ] );
+RW_Site_Authority::after_option( $au_opt );
+rw_test( 'AUTH deleting the profile is a transition and then denies with no_site_profile', in_array( 'authority_transition', $au_mid['reasons'], true ) && in_array( 'no_site_profile', $au_cur()['reasons'], true ) && false === $au_ok( $au_s ) );
+RW_Site_Authority::before_add_option( $au_opt );
+$GLOBALS['rw_options'][ $au_opt ] = $au_caps();
+RW_Site_Authority::after_option( $au_opt );
+rw_test( 'AUTH adding it back is a transition too, and allows again', true === $au_cur()['writes_allowed'] && 0 === $au_open() );
+
+// Woo subscription saves (status, plan, owner) fence every site of the subscription.
+$au_s81 = $au_stamp( $au_cur() );
+$au_s82 = $au_stamp( $au_cur( 82 ) );
+$au_e83 = $au_epoch( 83 );
+RW_Site_Authority::before_subscription_save( $GLOBALS['au_subs'][900] );
+$au_mid                        = array( $au_cur(), $au_cur( 82 ) );
+$GLOBALS['au_subs'][900]->plan = 'business';
+RW_Site_Authority::after_subscription_save( $GLOBALS['au_subs'][900] );
+rw_test( 'AUTH while a subscription saves, all its sites are denied', in_array( 'authority_transition', $au_mid[0]['reasons'], true ) && in_array( 'authority_transition', $au_mid[1]['reasons'], true ) );
+rw_test( 'AUTH after the save both sites have new epochs and other subscriptions are untouched', false === $au_ok( $au_s81 ) && false === $au_ok( $au_s82, 82 ) && true === $au_cur()['writes_allowed'] && $au_e83 === $au_epoch( 83 ) );
+$au_order       = new RW_Test_Auth_Sub( 900, 'processing', '', 12 );
+$au_order->type = 'shop_order';
+RW_Site_Authority::before_subscription_save( $au_order );
+rw_test( 'AUTH an ordinary order save is not a subscription transition', 0 === $au_open() );
+$au_e = $au_epoch();
+RW_Test_Real_Sites::update_status_by_subscription( 900, 'connected', array() );
+RW_Test_Real_Sites::update_user_by_subscription( 900, 12 );
+rw_test( 'AUTH subscription-wide status and reassignment writers run in transitions for each site', $au_epoch() > $au_e && 0 === $au_open() );
+
+// ---- Portal pause ----
+$au_s     = $au_stamp( $au_cur() );
+$au_sites = $au_db->get_results( "SELECT site_id, epoch FROM {$au_t} WHERE site_id > 0", ARRAY_A );
+$au_pause = static function ( $v ) {
+	$old = $GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ] ?? false;
+	RW_Site_Authority::before_update_option( $v, RW_Site_Authority::PAUSE, $old );
+	$GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ] = $v;
+	RW_Site_Authority::after_option( RW_Site_Authority::PAUSE );
+};
+$au_pe = $au_cur()['portal_epoch'];
+$au_pause( 1 );
+$au_pause( 0 );
+rw_test( 'AUTH pause then resume with no read: the portal epoch moved and old work does not revalidate', $au_cur()['portal_epoch'] >= $au_pe + 4 && false === $au_ok( $au_s ) && true === $au_cur()['writes_allowed'] );
+rw_test( 'AUTH the pause is not fanned out to site epochs', $au_sites === $au_db->get_results( "SELECT site_id, epoch FROM {$au_t} WHERE site_id > 0", ARRAY_A ) );
+$au_pause( 1 );
+$au_p = $au_cur();
+rw_test( 'AUTH while paused, writes are refused with portal_paused', false === $au_p['writes_allowed'] && true === $au_p['portal_paused'] && in_array( 'portal_paused', $au_p['reasons'], true ) );
+$GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ] = 0; // Resumed by a writer that skipped the hooks.
+rw_test( 'AUTH a resume that bypassed the hooks is reconciled as a new portal epoch', $au_cur()['portal_epoch'] > $au_p['portal_epoch'] && true === $au_cur()['writes_allowed'] );
+RW_Site_Authority::before_update_option( 1, RW_Site_Authority::PAUSE, 0 );
+rw_test( 'AUTH a portal transition (pause write in progress) denies every site', in_array( 'authority_transition', $au_cur( 83 )['reasons'], true ) );
+$GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ] = 1;
+RW_Site_Authority::after_option( RW_Site_Authority::PAUSE );
+$au_pause( 0 );
+
+// ---- P0-4 / defects 4-6: row loss, restore, corruption ----
+$au_s = $au_stamp( $au_cur() );
+$au_db->pdo->exec( "DELETE FROM {$au_t} WHERE site_id = 81" );
+$au_n = $au_cur();
+rw_test( 'AUTH a deleted site row comes back above every epoch ever issued; the old stamp is refused (defect 4)', is_array( $au_n ) && $au_n['site_epoch'] > $au_s['site_epoch'] && false === $au_ok( $au_s ) && true === $au_ok( $au_stamp( $au_n ) ) );
+$au_s = $au_stamp( $au_cur() );
+$au_db->pdo->exec( "DELETE FROM {$au_t} WHERE site_id = 0" );
+rw_test( 'AUTH a lost portal row holds every site until provision()', null === $au_cur() && null === $au_cur( 83 ) && false === $au_ok( $au_s ) );
+$au_g3 = RW_Site_Authority::provision();
+rw_test( 'AUTH re-provisioning gives a new generation; old stamps stay dead', is_string( $au_g3 ) && $au_g3 === $au_cur()['credential_generation'] && false === $au_ok( $au_s ) && true === $au_cur()['writes_allowed'] );
+$au_s    = $au_stamp( $au_cur() );
+$au_snap = $au_db->get_results( "SELECT * FROM {$au_t}", ARRAY_A );
+RW_Site_Authority::provision(); // A later state...
+$au_db->pdo->exec( "DELETE FROM {$au_t}" );
+foreach ( $au_snap as $au_row ) { // ...then the table is restored from the earlier backup...
+	$au_db->insert( $au_t, $au_row );
+}
+rw_test( 'AUTH (a restored table alone would accept the old stamp again: why provision() is required after restore)', true === $au_ok( $au_s ) );
+RW_Site_Authority::provision(); // ...and the required post-restore step runs.
+rw_test( 'AUTH after a restore, provision() kills stamps the restored rows would otherwise accept', false === $au_ok( $au_s ) && true === $au_cur()['writes_allowed'] );
+$au_db->pdo->exec( "UPDATE {$au_t} SET epoch = 0 WHERE site_id = 83" );
+rw_test( 'AUTH a corrupt epoch 0 fails closed (defect 6)', null === $au_cur( 83 ) );
+$au_db->pdo->exec( "UPDATE {$au_t} SET epoch = -4 WHERE site_id = 83" );
+rw_test( 'AUTH a negative epoch fails closed', null === $au_cur( 83 ) );
+$au_db->pdo->exec( "UPDATE {$au_t} SET epoch = 3 WHERE site_id = 83" );
+$au_db->pdo->exec( "UPDATE {$au_t} SET issued = " . RW_Site_Authority::MAX_EPOCH . ' WHERE site_id = 0' );
+$au_x = RW_Site_Authority::begin( 82 );
+rw_test( 'AUTH an exhausted epoch counter cannot raise: the writer is fenced and every read fails closed', is_string( $au_x ) && null === $au_cur( 82 ) && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) );
+$au_db->pdo->exec( "DELETE FROM {$au_tr}" );
+$au_db->pdo->exec( "UPDATE {$au_t} SET issued = 100000 WHERE site_id = 0" );
+RW_Site_Authority::provision();
+$au_db->pdo->exec( "UPDATE {$au_t} SET credential_generation = '' WHERE site_id = 0" );
+rw_test( 'AUTH a portal row without a credential generation denies with credential_unprovisioned', in_array( 'credential_unprovisioned', $au_cur()['reasons'], true ) && RW_Site_Authority::NIL_GEN === $au_cur()['credential_generation'] && false === $au_cur()['writes_allowed'] );
+RW_Site_Authority::provision();
+
+// ---- ABA: compare-and-swap on epoch AND fingerprint ----
+$au_s  = $au_cur();
+$au_fp = (string) $au_db->get_var( "SELECT fingerprint FROM {$au_t} WHERE site_id = 81" );
+RW_Site_Authority::end( 81, RW_Site_Authority::begin( 81 ) );
+$au_e = $au_epoch();
+$au_db->pdo->exec( "UPDATE {$au_t} SET fingerprint = '{$au_fp}' WHERE site_id = 81" ); // Same fingerprint, higher epoch.
+$au_m = new ReflectionMethod( 'RW_Site_Authority', 'reconcile' );
+$au_m->setAccessible( true );
+$au_m->invoke( null, 81, array( 'epoch' => $au_s['site_epoch'], 'fingerprint' => $au_fp, 'credential_generation' => '' ), 'f0' );
+rw_test( 'AUTH a stale compare-and-swap with the right fingerprint but an old epoch changes nothing', $au_fp === (string) $au_db->get_var( "SELECT fingerprint FROM {$au_t} WHERE site_id = 81" ) && $au_e === $au_epoch() && false === $au_ok( $au_stamp( $au_s ) ) );
+
+// ---- Strict stamps ----
+$au_s   = $au_stamp( $au_cur() );
+$au_bad = array(
+	'another installation'           => array( 'installation_id' => '00000000-0000-4000-8000-000000000000' ),
+	'the nil installation'           => array( 'installation_id' => RW_Site_Authority::NIL_UUID ),
+	'an uppercase installation'      => array( 'installation_id' => strtoupper( RW_SECURITY_INSTALLATION_ID ) ),
+	'another site'                   => array( 'portal_site_id' => 82 ),
+	'another tenant'                 => array( 'tenant_id' => 13 ),
+	'another subscription'           => array( 'subscription_id' => 901 ),
+	'an older credential generation' => array( 'credential_generation' => $au_gen ),
+	'the nil generation'             => array( 'credential_generation' => RW_Site_Authority::NIL_GEN ),
+	'a future site epoch'            => array( 'site_epoch' => $au_s['site_epoch'] + 1 ),
+	'a string epoch'                 => array( 'site_epoch' => (string) $au_s['site_epoch'] ),
+	'a float epoch'                  => array( 'site_epoch' => (float) $au_s['site_epoch'] ),
+	'epoch 0'                        => array( 'portal_epoch' => 0 ),
+	'an epoch above 2^53-1'          => array( 'portal_epoch' => PHP_INT_MAX ),
+);
+foreach ( $au_bad as $au_what => $au_patch ) {
+	rw_test( "AUTH a stamp with {$au_what} is refused", false === $au_ok( array_merge( $au_s, $au_patch ) ) );
+}
+foreach ( RW_Site_Authority::BINDING as $au_k ) {
+	$au_x = $au_s;
+	unset( $au_x[ $au_k ] );
+	$au_y          = $au_s;
+	$au_y[ $au_k ] = null;
+	rw_test( "AUTH a stamp missing or nulling {$au_k} is refused", false === $au_ok( $au_x ) && false === $au_ok( $au_y ) );
+}
+rw_test( 'AUTH a stamp for site 81 does not authorise site 82, and no stamp is refused', false === $au_ok( $au_s, 82 ) && false === $au_ok( null ) && false === $au_ok( array() ) && true === $au_ok( $au_s ) );
+rw_test( 'AUTH invalid site ids give no authority', null === $au_cur( 0 ) && null === $au_cur( -81 ) && null === $au_cur( '081' ) && null === $au_cur( '81 ' ) && null === $au_cur( 81.0 ) && null === $au_cur( array( 81 ) ) && null === $au_cur( null ) );
+$au_u = new ReflectionMethod( 'RW_Site_Authority', 'snapshot' );
+$au_u->setAccessible( true );
+$au_v = $au_u->invoke( null, array( 'site_id' => 81, 'tenant_id' => 12, 'subscription_id' => 900, 'reasons' => array(), 'security_enabled' => true, 'paused' => false, 'installation_id' => '' ), 5, array( 'epoch' => 5, 'credential_generation' => $au_gen ), false );
+rw_contract_sample( 'security-authority.v1', 'installation-unknown', $au_v );
+rw_test( 'AUTH an unknown installation gives the nil UUID and installation_unknown, never an allow', RW_Site_Authority::NIL_UUID === $au_v['installation_id'] && array( 'installation_unknown' ) === $au_v['reasons'] && false === $au_v['writes_allowed'] );
+$GLOBALS['rw_options']['rw_site_profile_81'] = $au_caps( 'available_not_enabled' );
+rw_contract_sample( 'security-authority.v1', 'security-not-enabled', $au_cur() );
+$GLOBALS['rw_options']['rw_site_profile_81'] = $au_caps();
+
+// ---- Topology evidence (P0-5) ----
+$GLOBALS['wpdb'] = new class() {
+	public $prefix = 'wp_';
+	public function prepare( $q, ...$a ) {
+		return vsprintf( str_replace( '%s', "'%s'", $q ), $a );
+	}
+	public function get_var( $q ) {
+		if ( false !== strpos( $q, 'SHA2' ) ) {
+			return str_repeat( 'ab', 32 );
+		}
+		return false !== strpos( $q, 'site_authority' ) ? 'InnoDB' : 'MyISAM';
+	}
+};
+$au_rep = RW_Site_Authority::storage_report();
+$au_unproxy();
+rw_test( 'AUTH storage_report() gives a hashed storage id and the engines, and flags non-InnoDB tables', is_array( $au_rep ) && str_repeat( 'ab', 32 ) === $au_rep['storage_id'] && 'InnoDB' === $au_rep['engines']['site_authority'] && false === $au_rep['all_innodb'] && false === strpos( (string) wp_json_encode( $au_rep ), 'example' ) );
+
+// ---- Registration ----
+$au_before = count( $GLOBALS['rw_actions'] ?? array() );
+RW_Site_Authority::register();
+$au_hooks = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $au_before );
+rw_test( 'AUTH register() hooks option add/update/delete and Woo subscription saves before and after', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save' ) === $au_hooks );
+
+RW_Site_Authority::$option_reader       = null;
+RW_Site_Authority::$subscription_loader = null;
+RW_Sites::$sites                        = array();
+unset( $GLOBALS['rw_options'][ RW_Site_Authority::DEGRADED ], $GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ], $GLOBALS['au_subs'] );
+$GLOBALS['wpdb'] = $au_saved;
+@unlink( $au_file ); // phpcs:ignore WordPress.PHP.NoSilencedErrors

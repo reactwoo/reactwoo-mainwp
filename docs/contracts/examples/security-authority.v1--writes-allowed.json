@@ -1,0 +1,14 @@
+{
+  "schema": "connect.security-authority/v1",
+  "installation_id": "3f2b6c1e-9a4d-4e2b-8c7a-1d2e3f4a5b6c",
+  "portal_site_id": 81,
+  "tenant_id": 12,
+  "subscription_id": 900,
+  "site_epoch": 42,
+  "portal_epoch": 7,
+  "portal_paused": false,
+  "credential_generation": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+  "security_enabled": true,
+  "writes_allowed": true,
+  "reasons": []
+}

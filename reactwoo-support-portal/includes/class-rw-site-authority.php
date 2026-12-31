@@ -1,30 +1,38 @@
 <?php
 /**
- * Authority epochs for the Flow security authority fence (ChatGPT interface
- * decision, 30 Dec 2026: react-cloud docs/architecture/
- * SECURITY-AUTHORITY-FENCE-PORTAL-PROVIDER.md and MainWP #105).
+ * Portal side of the security-finding authority fence
+ * (connect.security-authority/v1; ChatGPT decisions on MainWP #105,
+ * issuecomments 8220652377 and 8228069097).
  *
- * DORMANT: no route, no event, no fence uses it. It only records epochs.
+ * DORMANT: no route, no event, no fence calls current() or is_current().
+ * Writers only record transitions and epochs. Nothing is provisioned until
+ * provision() is called, so every read holds until then.
  *
- * - Every authority-changing writer advances the affected site epoch BEFORE
- *   and AFTER its change (RW_Sites, subscription status and saves, site
- *   profile capabilities, the authority credential). Raising it before
- *   denies work in flight; raising it after invalidates any snapshot read
- *   during the change. So a change and revert with no read in between
- *   (A -> B -> A) still yields a new epoch.
- * - The portal-wide remote-actions pause has its own durable epoch (row
- *   site_id = 0), raised on both pause and resume, never fanned out to
- *   sites. It is always read first (portal -> site).
- * - Reads build connect.entitlement/v1 facts, then re-read both epochs and
- *   retry if either moved, and only compare-and-swap on epoch AND
- *   fingerprint (no ABA). Fingerprint drift is reconciled as a further
- *   epoch (writers that bypass the hooks).
- * - Fail closed: missing table or row, storage failure, invalid IDs, epoch
- *   overflow, unknown installation, unprovisioned credential, a degraded
- *   writer => no snapshot or writes_allowed false.
+ * Model
+ * - Transitions: every authority-changing writer opens a durable,
+ *   writer-owned transition row (random token) and raises the site epoch
+ *   BEFORE changing the source, then after the change raises it again and
+ *   deletes ONLY its own token. While any transition row exists for the site
+ *   (or for the portal, row 0) reads deny with authority_transition. A crash
+ *   leaves the row, so the site stays denied until recover_transitions()
+ *   clears transitions older than STALE seconds (raising the epoch first).
+ * - Epochs are never reused: every site raise takes the next value of one
+ *   portal-wide counter (row 0 "issued"), so a deleted site row comes back
+ *   above every epoch ever issued.
+ * - Portal row 0 holds the portal epoch, the pause-state fingerprint, the
+ *   counter and the credential generation, read together. A missing,
+ *   corrupt or degraded portal state holds everything until an explicit
+ *   provision(), which always issues a new credential generation and so
+ *   kills every earlier stamp (row loss, table loss, restore).
+ * - Reads load the site row and its subscription themselves, verify the
+ *   subscription is the site's and belongs to the site's customer, read
+ *   pause / profile / security settings fresh from the database, then
+ *   re-read both rows and the transitions and retry if anything moved.
+ *   Drift from writers that bypassed the hooks is reconciled by
+ *   compare-and-swap on epoch AND fingerprint (no ABA).
  *
- * A remote read of this is only a preflight; the commit fence itself must
- * lock these rows in Flow's transaction (ChatGPT owns that topology).
+ * A remote read of this is a preflight only. The commit fence must lock
+ * row 0, then the site row, in Flow's own transaction (ChatGPT owns that).
  *
  * @package ReactWoo_Support_Portal
  */
@@ -33,58 +41,150 @@ defined( 'ABSPATH' ) || exit;
 
 final class RW_Site_Authority {
 
-	const SCHEMA      = 'connect.security-authority/v1';
-	const PORTAL_ROW  = 0;
-	const TRIES       = 5;
-	const MAX_EPOCH   = 9007199254740991; // 2^53 - 1: safe in JSON and in PHP ints.
-	const DEGRADED    = 'rw_site_authority_degraded';
-	const CREDENTIAL  = 'rw_security_authority_credential_generation';
-	const PAUSE_ALIAS = 'rw_portal_remote_actions_paused';
+	const SCHEMA       = 'connect.security-authority/v1';
+	const PORTAL_ROW   = 0;
+	const TRIES        = 5;
+	const MAX_EPOCH    = 9007199254740991; // 2^53 - 1: exact in JSON and PHP.
+	const STALE        = 900;
+	const DEGRADED     = 'rw_site_authority_degraded';
+	const PAUSE        = 'rw_portal_remote_actions_paused';
+	const PROFILE      = '/^rw_site_profile_([1-9][0-9]{0,15})$/';
+	const CAPABILITY   = 'security.native_policy';
+	const UUID         = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/';
+	const NIL_UUID     = '00000000-0000-0000-0000-000000000000';
+	const GENERATION   = '/^[0-9a-f]{32}$/';
+	const NIL_GEN      = '00000000000000000000000000000000';
+
+	/** Bounded reason codes, in this order. */
+	const REASONS = array( 'authority_transition', 'authority_unavailable', 'credential_unprovisioned', 'installation_unknown', 'no_maintenance_plan', 'no_site_profile', 'portal_paused', 'security_not_enabled', 'site_not_connected', 'subscription_not_active' );
 
 	/** Managed-site columns whose change alters a site's authority. */
 	const AUTHORITY_COLUMNS = array( 'status', 'connection_state', 'user_id', 'subscription_id', 'site_url', 'fingerprint', 'maint_site_id', 'enroll_url_override' );
 
-	/**
-	 * Hooks for writers outside RW_Sites (which calls advance_* itself).
-	 *
-	 * @return void
-	 */
-	public static function register() {
-		add_action( 'add_option_' . self::PAUSE_ALIAS, array( __CLASS__, 'on_pause_change' ), 1, 0 );
-		add_action( 'update_option_' . self::PAUSE_ALIAS, array( __CLASS__, 'on_pause_change' ), 1, 0 );
-		add_action( 'delete_option_' . self::PAUSE_ALIAS, array( __CLASS__, 'on_pause_change' ), 1, 0 );
-		add_action( 'woocommerce_subscription_status_updated', array( __CLASS__, 'on_subscription' ), 1, 1 );
-		add_action( 'woocommerce_update_subscription', array( __CLASS__, 'on_subscription' ), 1, 1 );
-		add_action( 'added_option', array( __CLASS__, 'on_option' ), 1, 1 );
-		add_action( 'updated_option', array( __CLASS__, 'on_option' ), 1, 1 );
-		add_action( 'deleted_option', array( __CLASS__, 'on_option' ), 1, 1 );
-	}
+	/** Security settings columns whose change alters a site's authority. */
+	const SECURITY_COLUMNS = array( 'enabled', 'connector_state' );
+
+	/** Stamp fields compared by is_current(). */
+	const BINDING = array( 'installation_id', 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'credential_generation' );
+
+	/** @var callable|null fn( string $name, mixed $default ): mixed. Tests only; default reads wp_options directly. */
+	public static $option_reader = null;
+
+	/** @var callable|null fn( int $id ): object|null. Tests only; default wcs_get_subscription(). */
+	public static $subscription_loader = null;
+
+	/** @var array<string,array<int,array{0:int,1:string|false}>> Hook-opened transitions, by key. */
+	private static $open = array();
+
+	// ------------------------------------------------------------------
+	// Hooks (writers outside RW_Sites and RW_Security_Assessments)
+	// ------------------------------------------------------------------
 
 	/** @return void */
-	public static function on_pause_change() {
-		self::advance_portal();
-	}
-
-	/**
-	 * @param mixed $subscription Subscription object or ID.
-	 * @return void
-	 */
-	public static function on_subscription( $subscription ) {
-		$id = is_object( $subscription ) && method_exists( $subscription, 'get_id' ) ? (int) $subscription->get_id() : (int) $subscription;
-		self::advance_subscription( $id );
-	}
-
-	/**
-	 * Site profile (capabilities) changes.
-	 *
-	 * @param string $option Option name.
-	 * @return void
-	 */
-	public static function on_option( $option ) {
-		if ( is_string( $option ) && 1 === preg_match( '/^rw_site_profile_([1-9][0-9]{0,18})$/', $option, $m ) ) {
-			self::advance_site( (int) $m[1] );
+	public static function register() {
+		add_action( 'add_option', array( __CLASS__, 'before_add_option' ), PHP_INT_MAX, 1 );
+		add_action( 'added_option', array( __CLASS__, 'after_option' ), 0, 1 );
+		add_filter( 'pre_update_option', array( __CLASS__, 'before_update_option' ), PHP_INT_MAX, 3 );
+		add_action( 'updated_option', array( __CLASS__, 'after_option' ), 0, 1 );
+		add_action( 'delete_option', array( __CLASS__, 'before_delete_option' ), PHP_INT_MAX, 1 );
+		add_action( 'deleted_option', array( __CLASS__, 'after_option' ), 0, 1 );
+		foreach ( array( 'subscription', 'order' ) as $type ) {
+			add_action( "woocommerce_before_{$type}_object_save", array( __CLASS__, 'before_subscription_save' ), PHP_INT_MAX, 1 );
+			add_action( "woocommerce_after_{$type}_object_save", array( __CLASS__, 'after_subscription_save' ), 0, 1 );
 		}
 	}
+
+	/**
+	 * Which authority row an option belongs to, or null.
+	 *
+	 * @param mixed $option Option name.
+	 * @return int|null
+	 */
+	public static function option_row( $option ) {
+		if ( self::PAUSE === $option ) {
+			return self::PORTAL_ROW;
+		}
+		if ( is_string( $option ) && 1 === preg_match( self::PROFILE, $option, $m ) ) {
+			return (int) $m[1];
+		}
+		return null;
+	}
+
+	/**
+	 * @param string $option Option.
+	 * @return void
+	 */
+	public static function before_add_option( $option ) {
+		$row = self::option_row( $option );
+		if ( null !== $row ) {
+			self::open( 'option:' . $option, $row );
+		}
+	}
+
+	/**
+	 * Runs last on pre_update_option and mirrors update_option()'s own early
+	 * returns, so a transition opens only when a write will happen.
+	 *
+	 * @param mixed  $value     New value.
+	 * @param string $option    Option.
+	 * @param mixed  $old_value Old value.
+	 * @return mixed Unchanged.
+	 */
+	public static function before_update_option( $value, $option, $old_value ) {
+		$row = self::option_row( $option );
+		if ( null === $row || false === $old_value || $value === $old_value || maybe_serialize( $value ) === maybe_serialize( $old_value ) ) {
+			return $value; // Not ours, an add (the add_option hooks open it), or unchanged (no write).
+		}
+		self::open( 'option:' . $option, $row );
+		return $value;
+	}
+
+	/**
+	 * @param string $option Option.
+	 * @return void
+	 */
+	public static function before_delete_option( $option ) {
+		$row = self::option_row( $option );
+		if ( null !== $row ) {
+			self::open( 'option:' . $option, $row );
+		}
+	}
+
+	/**
+	 * @param string $option Option.
+	 * @return void
+	 */
+	public static function after_option( $option ) {
+		self::close( 'option:' . (string) $option );
+	}
+
+	/**
+	 * @param mixed $subscription Order or subscription being saved.
+	 * @return void
+	 */
+	public static function before_subscription_save( $subscription ) {
+		$id = self::subscription_id_of( $subscription );
+		if ( $id > 0 ) {
+			foreach ( self::sites_of_subscription( $id ) as $site_id ) {
+				self::open( 'subscription:' . $id, $site_id );
+			}
+		}
+	}
+
+	/**
+	 * @param mixed $subscription Order or subscription saved.
+	 * @return void
+	 */
+	public static function after_subscription_save( $subscription ) {
+		$id = self::subscription_id_of( $subscription );
+		if ( $id > 0 ) {
+			self::close( 'subscription:' . $id );
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// Transitions
+	// ------------------------------------------------------------------
 
 	/**
 	 * Whether an RW_Sites update changes authority.
@@ -97,318 +197,699 @@ final class RW_Site_Authority {
 	}
 
 	/**
-	 * @param int $site_id Site.
-	 * @return bool
+	 * Open a transition: commit the denial (token row), then raise the
+	 * epoch, before the caller changes the source.
+	 *
+	 * @param int $row_id Site, or 0 for the portal.
+	 * @return string|false Token; '' when the only fence available was
+	 *                      degrading every read; false when not even that
+	 *                      was committed (the caller must not change the source).
 	 */
-	public static function advance_site( $site_id ) {
-		$site_id = (int) $site_id;
-		return $site_id > 0 && self::bump( $site_id );
+	public static function begin( $row_id ) {
+		global $wpdb;
+		$row_id = (int) $row_id;
+		if ( $row_id < 0 ) {
+			return false;
+		}
+		$token = bin2hex( random_bytes( 16 ) );
+		$t     = RW_DB::table( 'site_authority_transitions' );
+		$ok    = $wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (token, site_id, started_at) VALUES (%s, %d, %s)", $token, $row_id, gmdate( 'Y-m-d H:i:s' ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( 1 !== (int) $ok ) {
+			return self::degrade() ? '' : false;
+		}
+		if ( ! self::raise( $row_id ) ) {
+			self::degrade(); // The token row alone already denies this site.
+		}
+		return $token;
 	}
 
 	/**
-	 * Advance every site bound to a subscription.
+	 * Close a transition once the source change is committed: raise the
+	 * epoch, then delete only this writer's token.
+	 *
+	 * @param int          $row_id Site, or 0 for the portal.
+	 * @param string|false $token  From begin().
+	 * @return void
+	 */
+	public static function end( $row_id, $token ) {
+		global $wpdb;
+		if ( ! self::raise( (int) $row_id ) ) {
+			self::degrade();
+			return; // Keep the token: the site stays denied until recovery.
+		}
+		if ( is_string( $token ) && 1 === preg_match( self::GENERATION, $token ) ) {
+			$t = RW_DB::table( 'site_authority_transitions' );
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE token = %s", $token ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		}
+	}
+
+	/**
+	 * Open transitions for every site of a subscription (bulk writers).
 	 *
 	 * @param int $subscription_id Subscription.
-	 * @return int Sites advanced.
+	 * @return array<int,array{0:int,1:string|false}>|false Opened transitions, or false when one could not be fenced at all (nothing stays open; do not write).
 	 */
-	public static function advance_subscription( $subscription_id ) {
-		global $wpdb;
-		$subscription_id = (int) $subscription_id;
-		if ( $subscription_id <= 0 ) {
-			return 0;
+	public static function begin_subscription( $subscription_id ) {
+		$opened = array();
+		foreach ( self::sites_of_subscription( (int) $subscription_id ) as $site_id ) {
+			$token = self::begin( $site_id );
+			if ( false === $token ) {
+				self::end_all( $opened );
+				return false;
+			}
+			$opened[] = array( $site_id, $token );
 		}
-		$t   = RW_DB::table( 'managed_sites' );
-		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$t} WHERE subscription_id = %d", $subscription_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-		if ( ! is_array( $ids ) ) {
-			self::degrade();
-			return 0;
-		}
-		$n = 0;
-		foreach ( $ids as $id ) {
-			$n += self::advance_site( (int) $id ) ? 1 : 0;
-		}
-		return $n;
-	}
-
-	/** @return bool */
-	public static function advance_portal() {
-		return self::bump( self::PORTAL_ROW );
+		return $opened;
 	}
 
 	/**
-	 * Provision a new authority-check credential generation (the service
-	 * credential itself is out of scope here). Old generations never come back.
-	 *
-	 * @return string The new generation (32 lowercase hex).
+	 * @param array<int,array{0:int,1:string|false}> $opened From begin_subscription().
+	 * @return void
 	 */
-	public static function rotate_credential() {
+	public static function end_all( array $opened ) {
+		foreach ( $opened as $t ) {
+			self::end( $t[0], $t[1] );
+		}
+	}
+
+	/**
+	 * Clear transitions abandoned by a crash (older than $older_than
+	 * seconds, at least 60), raising each row's epoch first. Younger
+	 * transitions keep their denial.
+	 *
+	 * @param int      $older_than Seconds.
+	 * @param int|null $now        Unix time.
+	 * @return int Transitions cleared.
+	 */
+	public static function recover_transitions( $older_than = self::STALE, $now = null ) {
+		global $wpdb;
+		$now    = null === $now ? time() : (int) $now;
+		$t      = RW_DB::table( 'site_authority_transitions' );
+		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT token, site_id FROM {$t} WHERE started_at < %s", gmdate( 'Y-m-d H:i:s', $now - max( 60, (int) $older_than ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		$closed = 0;
+		foreach ( is_array( $rows ) ? $rows : array() as $r ) {
+			if ( self::raise( (int) $r['site_id'] ) ) {
+				$closed += (int) $wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE token = %s", (string) $r['token'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			}
+		}
+		return $closed;
+	}
+
+	/**
+	 * Provision, or re-provision after loss, restore or degradation: create
+	 * the portal row if missing, issue a new credential generation under a
+	 * portal transition, and only then clear the degraded flag. Every stamp
+	 * issued before is dead, because its credential_generation no longer
+	 * matches. Explicit only; nothing calls it automatically.
+	 *
+	 * @return string|false New generation, or false.
+	 */
+	public static function provision() {
+		global $wpdb;
+		$t   = RW_DB::table( 'site_authority' );
 		$gen = bin2hex( random_bytes( 16 ) );
-		self::advance_portal();
-		update_option( self::CREDENTIAL, $gen, false );
-		self::advance_portal();
+		$now = gmdate( 'Y-m-d H:i:s' );
+		$p   = self::row( self::PORTAL_ROW );
+		if ( false === $p ) {
+			return false; // Unreadable or corrupt portal row: repair first.
+		}
+		if ( null === $p ) {
+			// Start above every epoch still stored; anything lost with the row died with the old generation.
+			$max = $wpdb->get_var( "SELECT MAX(epoch) FROM {$t}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$max = is_numeric( $max ) ? (int) $max : 0;
+			$ok  = $wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (site_id, epoch, fingerprint, credential_generation, issued, updated_at) VALUES (0, %d, '', %s, %d, %s)", $max + 1, $gen, $max + 1, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( 1 !== (int) $ok ) {
+				return false;
+			}
+		} else {
+			$token = self::begin( self::PORTAL_ROW );
+			if ( false === $token ) {
+				return false;
+			}
+			$ok = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET credential_generation = %s, updated_at = %s WHERE site_id = 0", $gen, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			self::end( self::PORTAL_ROW, $token );
+			if ( 1 !== (int) $ok ) {
+				return false;
+			}
+		}
+		delete_option( self::DEGRADED );
 		return $gen;
 	}
 
+	// ------------------------------------------------------------------
+	// Reads
+	// ------------------------------------------------------------------
+
 	/**
-	 * Authority snapshot for a site, or null when it can't be established.
+	 * Authority snapshot for a site, from facts this method loads itself.
+	 * Null when no bound snapshot can be given: invalid or unknown site,
+	 * missing customer or subscription id, unprovisioned or degraded portal,
+	 * storage failure, corrupt rows.
 	 *
-	 * @param object      $site         Managed site row.
-	 * @param object|null $subscription Subscription.
-	 * @param int|null    $now          Unix time.
+	 * @param mixed    $site_id Portal site id (positive integer or its decimal string).
+	 * @param int|null $now     Unix time.
 	 * @return array<string,mixed>|null
 	 */
-	public static function current( $site, $subscription = null, $now = null ) {
-		$site_id = isset( $site->id ) ? (int) $site->id : 0;
-		if ( $site_id <= 0 || ! self::valid_id( $site->id ) || '' !== (string) get_option( self::DEGRADED, '' ) ) {
+	public static function current( $site_id, $now = null ) {
+		$site_id = self::id( $site_id );
+		if ( null === $site_id || '' !== (string) self::fresh_option( self::DEGRADED, '' ) ) {
 			return null;
 		}
 		for ( $i = 0; $i < self::TRIES; $i++ ) {
-			$p = self::row( self::PORTAL_ROW );
-			$r = self::row( $site_id );
-			if ( false === $p || false === $r ) {
-				return null; // Storage failure.
+			$state = self::state( $site_id );
+			if ( null === $state ) {
+				return null;
 			}
-			if ( null === $p || null === $r ) {
-				if ( ! self::create( null === $p ? self::PORTAL_ROW : $site_id ) ) {
-					return null;
+			if ( null === $state['site'] ) {
+				if ( ! self::raise( $site_id ) ) {
+					return null; // raise() creates it above every issued epoch.
 				}
 				continue;
 			}
-			$paused = self::paused();
-			$e      = RW_Site_Entitlement::build( $site, $subscription, $now );
-			$sec    = self::security_enabled( $site_id );
-			$fp     = self::fingerprint( $e, $sec );
-			$pfp    = $paused ? 'paused' : 'running';
-			// Facts were read between these two reads: retry if any epoch moved.
-			if ( self::row( self::PORTAL_ROW ) !== $p || self::row( $site_id ) !== $r ) {
-				continue;
-			}
-			if ( $p['fingerprint'] !== $pfp ) {
-				self::reconcile( self::PORTAL_ROW, $p, $pfp );
-				continue;
-			}
-			if ( $r['fingerprint'] !== $fp ) {
-				self::reconcile( $site_id, $r, $fp );
-				continue;
-			}
-			if ( $p['epoch'] >= self::MAX_EPOCH || $r['epoch'] >= self::MAX_EPOCH ) {
+			$facts = self::facts( $site_id, $now );
+			if ( null === $facts ) {
 				return null;
 			}
+			if ( self::state( $site_id ) !== $state ) {
+				continue; // A writer moved between the two reads.
+			}
+			$p = $state['portal'];
+			$s = $state['site'];
+			if ( ! $state['transition'] ) {
+				if ( $p['fingerprint'] !== $facts['portal_fingerprint'] ) {
+					self::reconcile( self::PORTAL_ROW, $p, $facts['portal_fingerprint'] );
+					continue;
+				}
+				if ( $s['fingerprint'] !== $facts['fingerprint'] ) {
+					self::reconcile( $site_id, $s, $facts['fingerprint'] );
+					continue;
+				}
+			}
 
-			return self::snapshot( $e, $r['epoch'], $p['epoch'], $paused, $sec, class_exists( 'RW_Security_Submissions' ) ? RW_Security_Submissions::installation_id() : '' );
+			return self::snapshot( $facts, $s['epoch'], $p, $state['transition'] );
 		}
 
 		return null;
 	}
 
 	/**
-	 * Preflight: the stamp work was authorised under is still the current
-	 * authority and allows writes. Not a commit fence by itself.
+	 * Preflight: the stamp is bound to the current authority and allows
+	 * writes. Not a commit fence by itself.
 	 *
-	 * @param object               $site         Managed site row.
-	 * @param object|null          $subscription Subscription.
-	 * @param array<string,mixed>  $stamp        Stamp from an earlier snapshot.
-	 * @param int|null             $now          Unix time.
+	 * @param mixed               $site_id Portal site id.
+	 * @param array<string,mixed> $stamp   Fields from an earlier snapshot.
+	 * @param int|null            $now     Unix time.
 	 * @return bool
 	 */
-	public static function is_current( $site, $subscription, $stamp, $now = null ) {
-		if ( ! is_array( $stamp ) ) {
+	public static function is_current( $site_id, $stamp, $now = null ) {
+		if ( ! self::valid_stamp( $stamp ) ) {
 			return false;
 		}
-		$cur = self::current( $site, $subscription, $now );
+		$cur = self::current( $site_id, $now );
 		if ( null === $cur || true !== $cur['writes_allowed'] ) {
 			return false;
 		}
-		foreach ( array( 'installation_id', 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'credential_generation' ) as $k ) {
-			if ( ! array_key_exists( $k, $stamp ) || $stamp[ $k ] !== $cur[ $k ] ) {
-				return false; // Strict: same type and value; a missing field holds.
+		foreach ( self::BINDING as $k ) {
+			if ( $stamp[ $k ] !== $cur[ $k ] ) {
+				return false;
 			}
 		}
 		return true;
 	}
 
 	/**
-	 * Fingerprint of the facts that decide a site's authority.
+	 * Strict shape of a stamp (types and ranges), checked before any lookup.
 	 *
-	 * @param array<string,mixed> $e   connect.entitlement/v1.
-	 * @param bool                $sec Security checks enabled for the site.
-	 * @return string
+	 * @param mixed $stamp Stamp.
+	 * @return bool
 	 */
-	public static function fingerprint( array $e, $sec ) {
-		$reasons = array_map( 'strval', (array) ( $e['reasons'] ?? array() ) );
-		sort( $reasons );
-		$f = array(
-			'tenant'       => (int) ( $e['tenant_id'] ?? 0 ),
-			'site'         => (int) ( $e['site_id'] ?? 0 ),
-			'subscription' => (int) ( $e['subscription_id'] ?? 0 ),
-			'url'          => strtolower( rtrim( (string) ( $e['site_url'] ?? '' ), '/' ) ), // Full URL: subdirectory installs share a host.
-			'site_state'   => (string) ( $e['site_state'] ?? '' ),
-			'sub_status'   => (string) ( $e['subscription_status'] ?? '' ),
-			'plan'         => (string) ( $e['maintenance_plan'] ?? '' ),
-			'writes'       => ! empty( $e['writes_allowed'] ),
-			'reasons'      => $reasons,
-			'security'     => (bool) $sec,
-			'credential'   => self::credential(),
-		);
-
-		return hash( 'sha256', (string) wp_json_encode( $f ) );
+	public static function valid_stamp( $stamp ) {
+		if ( ! is_array( $stamp ) ) {
+			return false;
+		}
+		foreach ( self::BINDING as $k ) {
+			if ( ! array_key_exists( $k, $stamp ) ) {
+				return false;
+			}
+		}
+		foreach ( array( 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch' ) as $k ) {
+			if ( ! is_int( $stamp[ $k ] ) || $stamp[ $k ] < 1 || $stamp[ $k ] > self::MAX_EPOCH ) {
+				return false;
+			}
+		}
+		return is_string( $stamp['installation_id'] ) && 1 === preg_match( self::UUID, $stamp['installation_id'] ) && self::NIL_UUID !== $stamp['installation_id']
+			&& is_string( $stamp['credential_generation'] ) && 1 === preg_match( self::GENERATION, $stamp['credential_generation'] ) && self::NIL_GEN !== $stamp['credential_generation'];
 	}
 
 	/**
-	 * @param array<string,mixed> $e            Entitlement.
-	 * @param int                 $site_epoch   Site epoch.
-	 * @param int                 $portal_epoch Portal epoch.
-	 * @param bool                $paused       Portal paused.
-	 * @param bool                $sec          Security enabled.
-	 * @param string              $installation Enrolled installation UUID ('' when unknown).
-	 * @return array<string,mixed>
+	 * Which database server/schema and engines hold the authority rows,
+	 * without disclosing names: lets operators compare with the database
+	 * Flow's own PDO uses before any fence is wired (ChatGPT P0-5).
+	 * Read-only.
+	 *
+	 * @return array<string,mixed>|null
 	 */
-	private static function snapshot( array $e, $site_epoch, $portal_epoch, $paused, $sec, $installation ) {
-		$credential   = self::credential();
-		$reasons      = array_values( array_map( 'strval', (array) ( $e['reasons'] ?? array() ) ) );
+	public static function storage_report() {
+		global $wpdb;
+		$id = $wpdb->get_var( "SELECT SHA2(CONCAT(@@hostname, ':', @@port, '/', DATABASE()), 256)" ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- read-only diagnostics.
+		if ( ! is_string( $id ) || 1 !== preg_match( '/^[0-9a-f]{64}$/', $id ) ) {
+			return null;
+		}
+		$engines = array();
+		foreach ( array( 'site_authority', 'site_authority_transitions', 'managed_sites', 'security_sites' ) as $name ) {
+			$engines[ $name ] = (string) $wpdb->get_var( $wpdb->prepare( 'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s', RW_DB::table( $name ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- read-only diagnostics.
+		}
+		return array(
+			'storage_id' => $id,
+			'engines'    => $engines,
+			'all_innodb' => array() === array_diff( array_values( $engines ), array( 'InnoDB' ) ),
+		);
+	}
+
+	// ------------------------------------------------------------------
+	// Internals
+	// ------------------------------------------------------------------
+
+	/**
+	 * Portal row, site row and whether any transition is open, in lock order.
+	 *
+	 * @param int $site_id Site.
+	 * @return array{portal:array<string,mixed>,site:array<string,mixed>|null,transition:bool}|null
+	 */
+	private static function state( $site_id ) {
+		global $wpdb;
+		$p = self::row( self::PORTAL_ROW );
+		if ( ! is_array( $p ) ) {
+			return null; // Unprovisioned, corrupt or unreadable portal state holds everything.
+		}
+		$s = self::row( $site_id );
+		if ( false === $s ) {
+			return null;
+		}
+		$t = RW_DB::table( 'site_authority_transitions' );
+		$n = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$t} WHERE site_id IN (0, %d)", $site_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( null === $n || ! is_numeric( $n ) ) {
+			return null;
+		}
+		return array( 'portal' => $p, 'site' => $s, 'transition' => (int) $n > 0 );
+	}
+
+	/**
+	 * Facts that decide authority, loaded fresh (never from the caller).
+	 *
+	 * @param int      $site_id Site.
+	 * @param int|null $now     Unix time.
+	 * @return array<string,mixed>|null Null when the site is unknown or storage failed.
+	 */
+	private static function facts( $site_id, $now ) {
+		global $wpdb;
+		$st   = RW_DB::table( 'managed_sites' );
+		$site = $wpdb->get_row( $wpdb->prepare( "SELECT * FROM {$st} WHERE id = %d", $site_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- authority reads bypass caches.
+		if ( ! is_object( $site ) || (int) $site->id !== $site_id ) {
+			return null;
+		}
+		$tenant = self::id( (string) $site->user_id );
+		$sub_id = self::id( (string) $site->subscription_id );
+		unset( $now ); // Authority has no time-based facts; kept for the reader's signature.
+		$sub    = null !== $sub_id ? self::load_subscription( $sub_id ) : null;
+		$owned  = null !== $tenant && is_object( $sub )
+			&& method_exists( $sub, 'get_id' ) && (int) $sub->get_id() === $sub_id
+			&& method_exists( $sub, 'get_customer_id' ) && (int) $sub->get_customer_id() === $tenant;
+
+		// The same rules as connect.entitlement/v1 for plan, subscription and
+		// site state, without its support-minute reads.
+		$plan = array( 'plan_key' => 'none', 'is_maintenance' => false );
+		if ( $owned && class_exists( 'RW_Maintenance_Entitlements' ) ) {
+			$resolved = RW_Maintenance_Entitlements::resolve( $sub );
+			if ( is_array( $resolved ) ) {
+				$plan = $resolved;
+			}
+		}
+		$status     = $owned && method_exists( $sub, 'get_status' ) ? (string) $sub->get_status() : '';
+		$site_state = isset( $site->status ) ? (string) $site->status : '';
+		$reasons    = array();
+		if ( empty( $plan['is_maintenance'] ) ) {
+			$reasons[] = 'no_maintenance_plan';
+		}
+		if ( ! in_array( $status, array( 'active', 'pending-cancel' ), true ) ) {
+			$reasons[] = 'subscription_not_active';
+		}
+		if ( 'connected' !== $site_state ) {
+			$reasons[] = 'site_not_connected';
+		}
+		$profile  = self::fresh_option( 'rw_site_profile_' . $site_id, array() );
+		$cap      = '';
+		$has_caps = false;
+		if ( is_array( $profile ) && isset( $profile['profile']['capabilities'] ) && is_array( $profile['profile']['capabilities'] ) ) {
+			foreach ( $profile['profile']['capabilities'] as $c ) {
+				if ( is_array( $c ) && isset( $c['id'], $c['state'] ) ) {
+					$has_caps = true;
+					if ( self::CAPABILITY === $c['id'] ) {
+						$cap = (string) $c['state'];
+					}
+				}
+			}
+		}
+		$sec = self::security_settings( $site_id );
+		if ( null === $sec ) {
+			return null;
+		}
+		$paused = ( defined( 'RW_PORTAL_REMOTE_ACTIONS_PAUSED' ) && RW_PORTAL_REMOTE_ACTIONS_PAUSED ) || 1 === (int) self::fresh_option( self::PAUSE, 0 );
+
+		if ( ! $has_caps ) {
+			$reasons[] = 'no_site_profile';
+		}
+		if ( ! $owned ) {
+			$reasons[] = 'authority_unavailable'; // No subscription, or not this site's customer's.
+		}
+		// Security opt-in is its own decision, not the generic entitlement:
+		// the owner turned checks on, the connector is not blocked, and the
+		// site advertises native policy assessment as enabled. A non-empty
+		// profile grants nothing by itself.
+		$security = 1 === (int) $sec['enabled'] && ! in_array( (string) $sec['connector_state'], array( 'blocked', 'not_enabled' ), true ) && 'enabled' === $cap;
+
+		$f = array(
+			'tenant'       => (int) $tenant,
+			'site'         => $site_id,
+			'subscription' => (int) $sub_id,
+			'owned'        => $owned,
+			'url'          => strtolower( rtrim( (string) $site->site_url, '/' ) ), // Full URL: subdirectory installs share a host.
+			'site_state'   => $site_state,
+			'connection'   => isset( $site->connection_state ) ? (string) $site->connection_state : '',
+			'sub_status'   => $status,
+			'plan'         => isset( $plan['plan_key'] ) ? (string) $plan['plan_key'] : 'none',
+			'reasons'      => self::sorted( $reasons ),
+			'security'     => array( (int) $sec['enabled'], (string) $sec['connector_state'], $cap ),
+		);
+
+		return array(
+			'site_id'            => $site_id,
+			'tenant_id'          => $tenant,
+			'subscription_id'    => $sub_id,
+			'reasons'            => $reasons,
+			'security_enabled'   => $security,
+			'paused'             => $paused,
+			'installation_id'    => class_exists( 'RW_Security_Submissions' ) ? RW_Security_Submissions::installation_id() : '',
+			'fingerprint'        => hash( 'sha256', (string) wp_json_encode( $f ) ),
+			'portal_fingerprint' => $paused ? 'paused' : 'running',
+		);
+	}
+
+	/**
+	 * @param array<string,mixed> $facts      Facts.
+	 * @param int                 $site_epoch Site epoch.
+	 * @param array<string,mixed> $portal     Portal row.
+	 * @param bool                $transition A transition is open.
+	 * @return array<string,mixed>|null
+	 */
+	private static function snapshot( array $facts, $site_epoch, array $portal, $transition ) {
+		if ( null === $facts['tenant_id'] || null === $facts['subscription_id'] ) {
+			return null; // Unbound: no typed snapshot without valid identifiers.
+		}
+		$installation = (string) $facts['installation_id'];
+		$known        = 1 === preg_match( self::UUID, $installation ) && self::NIL_UUID !== $installation;
+		$generation   = (string) $portal['credential_generation'];
+		$provisioned  = 1 === preg_match( self::GENERATION, $generation ) && self::NIL_GEN !== $generation;
+		$reasons      = $facts['reasons'];
 		foreach ( array(
-			'installation_unknown'     => '' === $installation,
-			'credential_unprovisioned' => '' === $credential,
-			'security_not_enabled'     => ! $sec,
-			'portal_paused'            => $paused,
+			'authority_transition'     => $transition,
+			'installation_unknown'     => ! $known,
+			'credential_unprovisioned' => ! $provisioned,
+			'security_not_enabled'     => ! $facts['security_enabled'],
+			'portal_paused'            => $facts['paused'],
 		) as $code => $deny ) {
-			if ( $deny && ! in_array( $code, $reasons, true ) ) {
+			if ( $deny ) {
 				$reasons[] = $code;
 			}
 		}
-		sort( $reasons );
+		$reasons = self::sorted( $reasons );
 
 		return array(
 			'schema'                => self::SCHEMA,
-			'installation_id'       => $installation,
-			'portal_site_id'        => (int) $e['site_id'],
-			'tenant_id'             => (int) $e['tenant_id'],
-			'subscription_id'       => (int) $e['subscription_id'],
+			'installation_id'       => $known ? $installation : self::NIL_UUID,
+			'portal_site_id'        => (int) $facts['site_id'],
+			'tenant_id'             => (int) $facts['tenant_id'],
+			'subscription_id'       => (int) $facts['subscription_id'],
 			'site_epoch'            => (int) $site_epoch,
-			'portal_epoch'          => (int) $portal_epoch,
-			'portal_paused'         => (bool) $paused,
-			'credential_generation' => $credential,
-			'security_enabled'      => (bool) $sec,
-			'writes_allowed'        => array() === $reasons && true === $e['writes_allowed'],
+			'portal_epoch'          => (int) $portal['epoch'],
+			'portal_paused'         => (bool) $facts['paused'],
+			'credential_generation' => $provisioned ? $generation : self::NIL_GEN,
+			'security_enabled'      => (bool) $facts['security_enabled'],
+			'writes_allowed'        => array() === $reasons,
 			'reasons'               => $reasons,
 		);
 	}
 
-	/** @return bool */
-	private static function paused() {
-		return 1 === (int) get_option( self::PAUSE_ALIAS, 0 );
-	}
-
-	/** @return string 32 lowercase hex or ''. */
-	private static function credential() {
-		$g = (string) get_option( self::CREDENTIAL, '' );
-		return 1 === preg_match( '/^[0-9a-f]{32}$/', $g ) ? $g : '';
-	}
-
 	/**
-	 * @param int $site_id Site.
-	 * @return bool
-	 */
-	private static function security_enabled( $site_id ) {
-		if ( ! class_exists( 'RW_Security_Assessments' ) ) {
-			return false;
-		}
-		$s = RW_Security_Assessments::settings( $site_id );
-		return is_array( $s ) && 1 === (int) ( $s['enabled'] ?? 0 );
-	}
-
-	/**
-	 * @param mixed $id ID.
-	 * @return bool
-	 */
-	private static function valid_id( $id ) {
-		return ( is_int( $id ) && $id > 0 ) || ( is_string( $id ) && 1 === preg_match( '/^[1-9][0-9]{0,18}$/', $id ) && (int) $id > 0 );
-	}
-
-	/**
-	 * @param int $row_id Row (0 = portal).
-	 * @return array{epoch:int,fingerprint:string}|null|false Null when missing, false on failure.
-	 */
-	private static function row( $row_id ) {
-		global $wpdb;
-		$t   = RW_DB::table( 'site_authority' );
-		$row = $wpdb->get_row( $wpdb->prepare( "SELECT epoch, fingerprint FROM {$t} WHERE site_id = %d", $row_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-		if ( null === $row ) {
-			return '' !== (string) $wpdb->last_error ? false : null;
-		}
-		if ( ! is_array( $row ) || ! is_numeric( $row['epoch'] ) || (float) $row['epoch'] > self::MAX_EPOCH ) {
-			return false;
-		}
-		return array( 'epoch' => (int) $row['epoch'], 'fingerprint' => (string) $row['fingerprint'] );
-	}
-
-	/**
-	 * Create a row at epoch 1 with no fingerprint (reconciled on read).
+	 * Raise a row's epoch. Site rows take the next value of the portal-wide
+	 * counter (a missing site row is created at it); the portal row raises
+	 * its own epoch by one. Never reuses an issued epoch.
 	 *
 	 * @param int $row_id Row.
-	 * @return bool True when the row exists afterwards.
-	 */
-	private static function create( $row_id ) {
-		global $wpdb;
-		$t = RW_DB::table( 'site_authority' );
-		$wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (site_id, epoch, fingerprint, updated_at) VALUES (%d, 1, '', %s)", $row_id, gmdate( 'Y-m-d H:i:s' ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table; a lost race leaves the winner's row.
-		$wpdb->last_error = '';
-		return is_array( self::row( $row_id ) );
-	}
-
-	/**
-	 * Record a fingerprint at its epoch: the first one keeps the epoch, a
-	 * different one (a writer that bypassed the hooks) raises it. Compare-and-
-	 * swap on epoch AND fingerprint, so a writer's bump in between wins.
-	 *
-	 * @param int                                   $row_id Row.
-	 * @param array{epoch:int,fingerprint:string}   $seen   Row as read.
-	 * @param string                                $fp     New fingerprint.
-	 * @return void
-	 */
-	private static function reconcile( $row_id, array $seen, $fp ) {
-		global $wpdb;
-		if ( $seen['epoch'] >= self::MAX_EPOCH ) {
-			return;
-		}
-		$t    = RW_DB::table( 'site_authority' );
-		$step = '' === $seen['fingerprint'] ? 0 : 1;
-		$wpdb->query( $wpdb->prepare( "UPDATE {$t} SET epoch = epoch + %d, fingerprint = %s, updated_at = %s WHERE site_id = %d AND epoch = %d AND fingerprint = %s", $step, $fp, gmdate( 'Y-m-d H:i:s' ), $row_id, $seen['epoch'], $seen['fingerprint'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-	}
-
-	/**
-	 * Writer bump: epoch + 1 and forget the fingerprint. Never blocks the
-	 * caller; a failure marks the provider degraded so reads fail closed.
-	 *
-	 * @param int $row_id Row (0 = portal).
 	 * @return bool
 	 */
-	private static function bump( $row_id ) {
+	private static function raise( $row_id ) {
 		global $wpdb;
-		$t = RW_DB::table( 'site_authority' );
+		$t   = RW_DB::table( 'site_authority' );
+		$now = gmdate( 'Y-m-d H:i:s' );
+		if ( self::PORTAL_ROW === $row_id ) {
+			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET epoch = epoch + 1, fingerprint = '', updated_at = %s WHERE site_id = 0 AND epoch < %d", $now, self::MAX_EPOCH ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			return 1 === (int) $n;
+		}
 		for ( $i = 0; $i < self::TRIES; $i++ ) {
-			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET epoch = epoch + 1, fingerprint = '', updated_at = %s WHERE site_id = %d AND epoch < %d", gmdate( 'Y-m-d H:i:s' ), $row_id, self::MAX_EPOCH ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			$next = self::next_epoch();
+			if ( false === $next ) {
+				return false;
+			}
+			$n = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET epoch = %d, fingerprint = '', updated_at = %s WHERE site_id = %d AND epoch < %d", $next, $now, $row_id, $next ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			if ( 1 === (int) $n ) {
 				return true;
 			}
 			if ( false === $n ) {
-				break;
+				return false;
 			}
 			$row = self::row( $row_id );
-			if ( is_array( $row ) ) {
-				break; // Exists but at the ceiling.
+			if ( false === $row || is_array( $row ) ) {
+				return false; // Unreadable, or stored at or above the counter (corrupt).
 			}
-			if ( false === $row || ! self::create( $row_id ) ) {
-				break;
+			$wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (site_id, epoch, fingerprint, credential_generation, issued, updated_at) VALUES (%d, %d, '', '', 0, %s)", $row_id, $next, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table; a lost race retries.
+			$wpdb->last_error = '';
+			$row              = self::row( $row_id );
+			if ( is_array( $row ) && $row['epoch'] >= $next ) {
+				return true;
 			}
-			// Created at epoch 1: loop and raise it, so it differs from any earlier epoch 1.
 		}
-		self::degrade();
 		return false;
 	}
 
-	/** @return void */
+	/**
+	 * Next value of the portal-wide counter (compare-and-swap).
+	 *
+	 * @return int|false
+	 */
+	private static function next_epoch() {
+		global $wpdb;
+		$t = RW_DB::table( 'site_authority' );
+		for ( $i = 0; $i < self::TRIES; $i++ ) {
+			$issued = $wpdb->get_var( "SELECT issued FROM {$t} WHERE site_id = 0" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( null === $issued || ! is_numeric( $issued ) || (float) $issued >= self::MAX_EPOCH || (float) $issued < 0 ) {
+				return false; // Unprovisioned, unreadable or exhausted.
+			}
+			$next = (int) $issued + 1;
+			$n    = $wpdb->query( $wpdb->prepare( "UPDATE {$t} SET issued = %d WHERE site_id = 0 AND issued = %d", $next, (int) $issued ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( 1 === (int) $n ) {
+				return $next;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Record a fingerprint: the first one at an epoch keeps it; a different
+	 * one (drift from a writer that bypassed the hooks) takes a new epoch.
+	 * Compare-and-swap on epoch AND fingerprint, so any writer in between wins.
+	 *
+	 * @param int                 $row_id Row.
+	 * @param array<string,mixed> $seen   Row as read.
+	 * @param string              $fp     New fingerprint.
+	 * @return void
+	 */
+	private static function reconcile( $row_id, array $seen, $fp ) {
+		global $wpdb;
+		$t = RW_DB::table( 'site_authority' );
+		if ( '' === $seen['fingerprint'] ) {
+			$epoch = $seen['epoch'];
+		} elseif ( self::PORTAL_ROW === $row_id ) {
+			$epoch = $seen['epoch'] + 1;
+		} else {
+			$epoch = self::next_epoch();
+		}
+		if ( false === $epoch || $epoch > self::MAX_EPOCH ) {
+			self::degrade();
+			return;
+		}
+		$wpdb->query( $wpdb->prepare( "UPDATE {$t} SET epoch = %d, fingerprint = %s, updated_at = %s WHERE site_id = %d AND epoch = %d AND fingerprint = %s", $epoch, $fp, gmdate( 'Y-m-d H:i:s' ), $row_id, $seen['epoch'], $seen['fingerprint'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+	}
+
+	/**
+	 * @param int $row_id Row (0 = portal).
+	 * @return array{epoch:int,fingerprint:string,credential_generation:string}|null|false Null when missing, false on failure or corruption.
+	 */
+	private static function row( $row_id ) {
+		global $wpdb;
+		$t   = RW_DB::table( 'site_authority' );
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT epoch, fingerprint, credential_generation FROM {$t} WHERE site_id = %d", $row_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( null === $row ) {
+			return '' !== (string) $wpdb->last_error ? false : null;
+		}
+		if ( ! is_array( $row ) || ! isset( $row['epoch'] ) || 1 !== preg_match( '/^[1-9][0-9]{0,15}$/', (string) $row['epoch'] ) || (int) $row['epoch'] > self::MAX_EPOCH ) {
+			return false; // Corrupt: epoch 0, negative, fractional or out of range.
+		}
+		return array(
+			'epoch'                 => (int) $row['epoch'],
+			'fingerprint'           => (string) $row['fingerprint'],
+			'credential_generation' => (string) $row['credential_generation'],
+		);
+	}
+
+	/**
+	 * @param int $site_id Site.
+	 * @return array<string,mixed>|null Settings, or null on storage failure.
+	 */
+	private static function security_settings( $site_id ) {
+		global $wpdb;
+		$t   = RW_DB::table( 'security_sites' );
+		$row = $wpdb->get_row( $wpdb->prepare( "SELECT enabled, connector_state FROM {$t} WHERE managed_site_id = %d", $site_id ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( null === $row ) {
+			return '' !== (string) $wpdb->last_error ? null : array( 'enabled' => 0, 'connector_state' => 'unknown' );
+		}
+		return is_array( $row ) ? $row : null;
+	}
+
+	/**
+	 * An option read from the database, bypassing every cache.
+	 *
+	 * @phpstan-impure
+	 *
+	 * @param string $name    Option.
+	 * @param mixed  $default Default.
+	 * @return mixed
+	 */
+	private static function fresh_option( $name, $default ) {
+		if ( is_callable( self::$option_reader ) ) {
+			return call_user_func( self::$option_reader, $name, $default );
+		}
+		global $wpdb;
+		$v = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $name ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- authority reads bypass the options cache.
+		return null === $v ? $default : maybe_unserialize( $v );
+	}
+
+	/**
+	 * @param int $id Subscription.
+	 * @return object|null
+	 */
+	private static function load_subscription( $id ) {
+		if ( is_callable( self::$subscription_loader ) ) {
+			$s = call_user_func( self::$subscription_loader, $id );
+		} else {
+			if ( function_exists( 'clean_post_cache' ) ) {
+				clean_post_cache( $id );
+			}
+			$s = function_exists( 'wcs_get_subscription' ) ? wcs_get_subscription( $id ) : null;
+		}
+		return is_object( $s ) ? $s : null;
+	}
+
+	/**
+	 * @param mixed $o Order or subscription.
+	 * @return int Subscription id, or 0 when it isn't one.
+	 */
+	private static function subscription_id_of( $o ) {
+		if ( ! is_object( $o ) || ! method_exists( $o, 'get_id' ) ) {
+			return 0;
+		}
+		$is_sub = ( class_exists( 'WC_Subscription' ) && $o instanceof WC_Subscription ) || ( method_exists( $o, 'get_type' ) && 'shop_subscription' === $o->get_type() );
+		return $is_sub ? max( 0, (int) $o->get_id() ) : 0;
+	}
+
+	/**
+	 * @param int $subscription_id Subscription.
+	 * @return int[]
+	 */
+	private static function sites_of_subscription( $subscription_id ) {
+		global $wpdb;
+		$t   = RW_DB::table( 'managed_sites' );
+		$ids = $wpdb->get_col( $wpdb->prepare( "SELECT id FROM {$t} WHERE subscription_id = %d", $subscription_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( ! is_array( $ids ) ) {
+			self::degrade();
+			return array();
+		}
+		return array_map( 'intval', $ids );
+	}
+
+	/**
+	 * Open a hook transition under a key (closed by close()).
+	 *
+	 * @param string $key    Key.
+	 * @param int    $row_id Row.
+	 * @return void
+	 */
+	private static function open( $key, $row_id ) {
+		self::$open[ $key ][] = array( $row_id, self::begin( $row_id ) );
+	}
+
+	/**
+	 * @param string $key Key.
+	 * @return void
+	 */
+	private static function close( $key ) {
+		foreach ( self::$open[ $key ] ?? array() as $t ) {
+			self::end( $t[0], $t[1] );
+		}
+		unset( self::$open[ $key ] );
+	}
+
+	/**
+	 * Every read fails closed until provision(). Never cleared by migration.
+	 *
+	 * @return bool Whether the flag is committed.
+	 */
 	private static function degrade() {
+		if ( '' !== (string) self::fresh_option( self::DEGRADED, '' ) ) {
+			return true;
+		}
 		update_option( self::DEGRADED, gmdate( 'c' ), false );
+		return '' !== (string) self::fresh_option( self::DEGRADED, '' );
+	}
+
+	/**
+	 * Positive safe integer id, or null.
+	 *
+	 * @param mixed $v Value.
+	 * @return int|null
+	 */
+	private static function id( $v ) {
+		if ( is_int( $v ) ) {
+			return $v > 0 && $v <= self::MAX_EPOCH ? $v : null;
+		}
+		if ( is_string( $v ) && 1 === preg_match( '/^[1-9][0-9]{0,15}$/', $v ) && (int) $v <= self::MAX_EPOCH ) {
+			return (int) $v;
+		}
+		return null;
+	}
+
+	/**
+	 * Unique reasons from the bounded set, in a fixed order; anything else
+	 * becomes authority_unavailable.
+	 *
+	 * @param string[] $reasons Reasons.
+	 * @return string[]
+	 */
+	private static function sorted( array $reasons ) {
+		$out = array();
+		foreach ( $reasons as $r ) {
+			$out[] = in_array( $r, self::REASONS, true ) ? $r : 'authority_unavailable';
+		}
+		return array_values( array_intersect( self::REASONS, array_unique( $out ) ) );
 	}
 }

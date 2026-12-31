@@ -730,6 +730,24 @@ $pd_fb                               = RW_Authority_Scheduled::fence_begin( arra
 RW_Authority_Publisher::$pdo_factory = $pd_f;
 RW_Authority_Publisher::$barrier     = null;
 pd_test( 'S a lease-acquisition failure fails the fence (lease_failed recorded), closes every token the action took and leaves all sites as they were', false === $pd_fb && $pd_lf0 + 1 === pd_events( 'lease_failed' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 91 ) ) );
+$GLOBALS['pd_t1_seen']               = 0;
+RW_Authority_Publisher::$pdo_factory = static function () {
+	if ( $GLOBALS['pd_fail_next'] > 0 ) {
+		--$GLOBALS['pd_fail_next'];
+		return null;
+	}
+	return pd_connect();
+};
+RW_Authority_Publisher::$barrier     = static function ( $step ) {
+	if ( 'woo_after_t1' === $step && 2 === ++$GLOBALS['pd_t1_seen'] ) {
+		$GLOBALS['pd_fail_next'] = 1; // Fail only the second subscription's lease.
+	}
+};
+$pd_lf0                              = pd_events( 'lease_failed' );
+$pd_fb                               = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
+RW_Authority_Publisher::$pdo_factory = $pd_f;
+RW_Authority_Publisher::$barrier     = null;
+pd_test( 'S a lease failure on a later subscription also closes the earlier subscription\'s tokens and ends its lease (all or nothing)', false === $pd_fb && $pd_lf0 + 1 === pd_events( 'lease_failed' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 93 ) ) );
 pd_test( 'S and a later action can fence normally (no stale nesting state)', true === RW_Authority_Scheduled::fence_begin( array( 900 ) ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
 RW_Authority_Publisher::woo_abandon( 900 );
 pd_test( 'S an abandoned action (a callback threw) keeps its tokens denied and records them unfinished; release() still refuses them', 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) && false === RW_Authority_Publisher::release( (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions ORDER BY site_id LIMIT 1' ) ) && 'unfenced_writer' === RW_Authority_Publisher::$last_error );

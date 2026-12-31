@@ -14,16 +14,25 @@
  *   BEFORE changing the source, then after the change raises it again and
  *   deletes ONLY its own token. While any transition row exists for the site
  *   (or for the portal, row 0) reads deny with authority_transition. A crash
- *   leaves the row, so the site stays denied until recover_transitions()
- *   clears transitions older than STALE seconds (raising the epoch first).
+ *   leaves the row, so the site stays denied. Age is detection only
+ *   (abandoned_transitions()); nothing deletes a transition automatically,
+ *   because a stalled writer could still resume (ChatGPT, #105
+ *   issuecomment-8247322746). Owned/fenced recovery is a proposal.
+ * - A writer that cannot commit its transition does not change the source:
+ *   RW_Sites and security settings refuse, option updates are aborted. Only
+ *   writers that cannot be stopped (option add/delete, Woo saves) fall back
+ *   to degrading every read.
  * - Epochs are never reused: every site raise takes the next value of one
  *   portal-wide counter (row 0 "issued"), so a deleted site row comes back
  *   above every epoch ever issued.
  * - Portal row 0 holds the portal epoch, the pause-state fingerprint, the
- *   counter and the credential generation, read together. A missing,
- *   corrupt or degraded portal state holds everything until an explicit
- *   provision(), which always issues a new credential generation and so
- *   kills every earlier stamp (row loss, table loss, restore).
+ *   counter and the credential generation, read together. The generation is
+ *   derived from the installation's actual portal-API key
+ *   (RW_SECURITY_CORE_KEY), so rotating the key is what makes a new
+ *   generation. A missing, corrupt or degraded portal state, or a key that
+ *   no longer matches the provisioned generation, holds everything until an
+ *   explicit provision(); after loss, restore or degradation that requires
+ *   a rotated key first.
  * - Reads load the site row and its subscription themselves, verify the
  *   subscription is the site's and belongs to the site's customer, read
  *   pause / profile / security settings fresh from the database, then
@@ -46,7 +55,6 @@ final class RW_Site_Authority {
 	const TRIES        = 5;
 	const MAX_EPOCH    = 9007199254740991; // 2^53 - 1: exact in JSON and PHP.
 	const STALE        = 900;
-	const RECOVER_HOOK = 'rw_site_authority_recover';
 	const DEGRADED     = 'rw_site_authority_degraded';
 	const PAUSE        = 'rw_portal_remote_actions_paused';
 	const PROFILE      = '/^rw_site_profile_([1-9][0-9]{0,15})$/';
@@ -71,6 +79,9 @@ final class RW_Site_Authority {
 	/** @var callable|null fn( string $name, mixed $default ): mixed. Tests only; default reads wp_options directly. */
 	public static $option_reader = null;
 
+	/** @var callable|null fn(): string. Tests only; default reads RW_SECURITY_CORE_KEY. */
+	public static $key_reader = null;
+
 	/** @var callable|null fn( int $id ): object|null. Tests only; default wcs_get_subscription(). */
 	public static $subscription_loader = null;
 
@@ -93,33 +104,28 @@ final class RW_Site_Authority {
 			add_action( "woocommerce_before_{$type}_object_save", array( __CLASS__, 'before_subscription_save' ), PHP_INT_MAX, 1 );
 			add_action( "woocommerce_after_{$type}_object_save", array( __CLASS__, 'after_subscription_save' ), 0, 1 );
 		}
-		// QA M2: a write whose after-hook never fires (update_option() returns
-		// early when the row is already current) is closed at the end of the
-		// request; only crashes are left to recovery.
-		add_action( 'shutdown', array( __CLASS__, 'close_all' ), 0, 0 );
-		add_action( self::RECOVER_HOOK, array( __CLASS__, 'run_recovery' ), 10, 0 );
-		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && false === wp_next_scheduled( self::RECOVER_HOOK ) ) {
-			wp_schedule_event( time() + self::STALE, 'hourly', self::RECOVER_HOOK );
-		}
+		// QA M2: an option write whose after-hook never fires (update_option()
+		// returns early when the stored row is already current) is closed at
+		// the end of the request. Nothing is scheduled: no cron, no automatic
+		// recovery.
+		add_action( 'shutdown', array( __CLASS__, 'close_finished_options' ), 0, 0 );
 	}
 
 	/**
-	 * Cron callback for recover_transitions().
+	 * At shutdown, close transitions opened for option writes. An option write
+	 * is one autocommit statement made inside the update_option() call, which
+	 * has returned by the time the request shuts down, so its source write is
+	 * conclusively finished or abandoned. Subscription saves are not closed
+	 * here: a save that never reached its after-hook (an exception, an open
+	 * datastore transaction) has an uncertain source, so it keeps its denial.
 	 *
 	 * @return void
 	 */
-	public static function run_recovery() {
-		self::recover_transitions();
-	}
-
-	/**
-	 * Close every transition this request opened through the hooks.
-	 *
-	 * @return void
-	 */
-	public static function close_all() {
+	public static function close_finished_options() {
 		foreach ( array_keys( self::$open ) as $key ) {
-			self::close( (string) $key );
+			if ( 0 === strpos( (string) $key, 'option:' ) ) {
+				self::close( (string) $key );
+			}
 		}
 	}
 
@@ -145,8 +151,8 @@ final class RW_Site_Authority {
 	 */
 	public static function before_add_option( $option ) {
 		$row = self::option_row( $option );
-		if ( null !== $row ) {
-			self::open( 'option:' . $option, $row );
+		if ( null !== $row && false === self::open( 'option:' . $option, $row ) ) {
+			self::degrade(); // An add cannot be stopped from here.
 		}
 	}
 
@@ -164,7 +170,9 @@ final class RW_Site_Authority {
 		if ( null === $row || false === $old_value || $value === $old_value || maybe_serialize( $value ) === maybe_serialize( $old_value ) ) {
 			return $value; // Not ours, an add (the add_option hooks open it), or unchanged (no write).
 		}
-		self::open( 'option:' . $option, $row );
+		if ( false === self::open( 'option:' . $option, $row ) ) {
+			return $old_value; // Could not fence: update_option() then writes nothing.
+		}
 		return $value;
 	}
 
@@ -174,8 +182,8 @@ final class RW_Site_Authority {
 	 */
 	public static function before_delete_option( $option ) {
 		$row = self::option_row( $option );
-		if ( null !== $row ) {
-			self::open( 'option:' . $option, $row );
+		if ( null !== $row && false === self::open( 'option:' . $option, $row ) ) {
+			self::degrade(); // A delete cannot be stopped from here.
 		}
 	}
 
@@ -195,7 +203,9 @@ final class RW_Site_Authority {
 		$id = self::subscription_id_of( $subscription );
 		if ( $id > 0 ) {
 			foreach ( self::sites_of_subscription( $id ) as $site_id ) {
-				self::open( 'subscription:' . $id, $site_id );
+				if ( false === self::open( 'subscription:' . $id, $site_id ) ) {
+					self::degrade(); // A Woo save cannot be stopped from here.
+				}
 			}
 		}
 	}
@@ -230,9 +240,9 @@ final class RW_Site_Authority {
 	 * epoch, before the caller changes the source.
 	 *
 	 * @param int $row_id Site, or 0 for the portal.
-	 * @return string|false Token; '' when the only fence available was
-	 *                      degrading every read; false when not even that
-	 *                      was committed (the caller must not change the source).
+	 * @return string|false Token; '' when unprovisioned (nothing to fence);
+	 *                      false when the transition could not be committed
+	 *                      (the caller must not change the source).
 	 */
 	public static function begin( $row_id ) {
 		global $wpdb;
@@ -251,7 +261,8 @@ final class RW_Site_Authority {
 		$t     = RW_DB::table( 'site_authority_transitions' );
 		$ok    = $wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (token, site_id, started_at) VALUES (%s, %d, %s)", $token, $row_id, gmdate( 'Y-m-d H:i:s' ) ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 		if ( 1 !== (int) $ok ) {
-			return self::degrade() ? '' : false;
+			self::degrade();
+			return false; // Never let the source change on a degraded flag alone (ChatGPT, 8247288220).
 		}
 		if ( ! self::raise( $row_id ) ) {
 			self::degrade(); // The token row alone already denies this site.
@@ -312,58 +323,87 @@ final class RW_Site_Authority {
 	}
 
 	/**
-	 * Clear transitions abandoned by a crash (older than $older_than
-	 * seconds, at least 60), raising each row's epoch first. Younger
-	 * transitions keep their denial.
+	 * Detection only: transitions older than $older_than seconds. Nothing
+	 * is deleted or granted; age is not proof that the writer cannot still
+	 * commit. Owned/fenced recovery is proposed separately.
 	 *
-	 * @param int      $older_than Seconds.
+	 * @param int      $older_than Seconds (at least 60).
 	 * @param int|null $now        Unix time.
-	 * @return int Transitions cleared.
+	 * @return array<int,array{site_id:int,age:int}>|null Null on storage failure.
 	 */
-	public static function recover_transitions( $older_than = self::STALE, $now = null ) {
+	public static function abandoned_transitions( $older_than = self::STALE, $now = null ) {
 		global $wpdb;
-		if ( null === self::row( self::PORTAL_ROW ) ) {
-			return 0; // Unprovisioned: nothing can be raised; tokens stay (denying) until provision().
+		$now  = null === $now ? time() : (int) $now;
+		$t    = RW_DB::table( 'site_authority_transitions' );
+		$rows = $wpdb->get_results( $wpdb->prepare( "SELECT site_id, started_at FROM {$t} WHERE started_at < %s ORDER BY started_at", gmdate( 'Y-m-d H:i:s', $now - max( 60, (int) $older_than ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+		if ( ! is_array( $rows ) ) {
+			return null;
 		}
-		$now    = null === $now ? time() : (int) $now;
-		$t      = RW_DB::table( 'site_authority_transitions' );
-		$rows   = $wpdb->get_results( $wpdb->prepare( "SELECT token, site_id FROM {$t} WHERE started_at < %s", gmdate( 'Y-m-d H:i:s', $now - max( 60, (int) $older_than ) ) ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-		$closed = 0;
-		foreach ( is_array( $rows ) ? $rows : array() as $r ) {
-			if ( self::raise( (int) $r['site_id'] ) ) {
-				$closed += (int) $wpdb->query( $wpdb->prepare( "DELETE FROM {$t} WHERE token = %s", (string) $r['token'] ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
-			}
+		$out = array();
+		foreach ( $rows as $r ) {
+			$out[] = array( 'site_id' => (int) $r['site_id'], 'age' => $now - (int) strtotime( (string) $r['started_at'] . ' UTC' ) );
 		}
-		return $closed;
+		return $out;
 	}
 
 	/**
-	 * Provision, or re-provision after loss, restore or degradation: create
-	 * the portal row if missing, issue a new credential generation under a
-	 * portal transition, and only then clear the degraded flag. Every stamp
-	 * issued before is dead, because its credential_generation no longer
-	 * matches. Explicit only; nothing calls it automatically.
+	 * The credential generation of the installation's actual portal-API key:
+	 * HMAC-SHA256 over the installation id, first 32 hex. Security Core,
+	 * which holds the same key, can compute the same value; rotating the key
+	 * is what makes a new generation. '' when the key or installation id is
+	 * missing.
 	 *
-	 * @return string|false New generation, or false.
+	 * @return string
 	 */
-	public static function provision() {
+	public static function key_generation() {
+		$key          = is_callable( self::$key_reader ) ? (string) call_user_func( self::$key_reader ) : ( defined( 'RW_SECURITY_CORE_KEY' ) && is_string( constant( 'RW_SECURITY_CORE_KEY' ) ) ? (string) constant( 'RW_SECURITY_CORE_KEY' ) : '' );
+		$installation = class_exists( 'RW_Security_Submissions' ) ? RW_Security_Submissions::installation_id() : '';
+		if ( strlen( $key ) < 32 || 1 !== preg_match( self::UUID, $installation ) ) {
+			return '';
+		}
+		return substr( hash_hmac( 'sha256', 'connect.security-authority/v1 credential generation|' . $installation, $key ), 0, 32 );
+	}
+
+	/**
+	 * Provision the portal row with the current key's generation, then clear
+	 * the degraded flag. Explicit operator action only; nothing calls it.
+	 *
+	 * - First provisioning (empty table): allowed.
+	 * - Otherwise the stored generation must differ from the current key's:
+	 *   after loss, restore or degradation, rotate RW_SECURITY_CORE_KEY first,
+	 *   so every earlier stamp is dead. A lost portal row with site rows still
+	 *   present also needs $key_rotated, the operator's statement that the key
+	 *   was rotated since those rows were written.
+	 *
+	 * @param bool $key_rotated Operator: the key was rotated after the loss.
+	 * @return string|false The provisioned generation, or false.
+	 */
+	public static function provision( $key_rotated = false ) {
 		global $wpdb;
 		$t   = RW_DB::table( 'site_authority' );
-		$gen = bin2hex( random_bytes( 16 ) );
+		$gen = self::key_generation();
 		$now = gmdate( 'Y-m-d H:i:s' );
-		$p   = self::row( self::PORTAL_ROW );
+		if ( '' === $gen ) {
+			return false; // No usable portal-API key or installation id.
+		}
+		$p = self::row( self::PORTAL_ROW );
 		if ( false === $p ) {
 			return false; // Unreadable or corrupt portal row: repair first.
 		}
 		if ( null === $p ) {
-			// Start above every epoch still stored; anything lost with the row died with the old generation.
 			$max = $wpdb->get_var( "SELECT MAX(epoch) FROM {$t}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
+			if ( null !== $max && ! $key_rotated ) {
+				return false; // Rows survive a lost portal row: rotate the key, then confirm.
+			}
 			$max = is_numeric( $max ) ? (int) $max : 0;
 			$ok  = $wpdb->query( $wpdb->prepare( "INSERT INTO {$t} (site_id, epoch, fingerprint, credential_generation, issued, updated_at) VALUES (0, %d, '', %s, %d, %s)", $max + 1, $gen, $max + 1, $now ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- own table.
 			if ( 1 !== (int) $ok ) {
 				return false;
 			}
 		} else {
+			if ( hash_equals( $p['credential_generation'], $gen ) ) {
+				return false; // Same key: rotate RW_SECURITY_CORE_KEY before re-provisioning.
+			}
 			$token = self::begin( self::PORTAL_ROW );
 			if ( false === $token ) {
 				return false;
@@ -651,7 +691,10 @@ final class RW_Site_Authority {
 		$installation = (string) $facts['installation_id'];
 		$known        = 1 === preg_match( self::UUID, $installation ) && self::NIL_UUID !== $installation;
 		$generation   = (string) $portal['credential_generation'];
-		$provisioned  = 1 === preg_match( self::GENERATION, $generation ) && self::NIL_GEN !== $generation;
+		$current_key  = self::key_generation();
+		// The provisioned generation must still be the actual key's: a rotated
+		// (or removed) key denies until provision() publishes the new one.
+		$provisioned  = 1 === preg_match( self::GENERATION, $generation ) && self::NIL_GEN !== $generation && '' !== $current_key && hash_equals( $current_key, $generation );
 		$reasons      = $facts['reasons'];
 		foreach ( array(
 			'authority_transition'     => $transition,
@@ -916,10 +959,12 @@ final class RW_Site_Authority {
 	 *
 	 * @param string $key    Key.
 	 * @param int    $row_id Row.
-	 * @return void
+	 * @return string|false From begin().
 	 */
 	private static function open( $key, $row_id ) {
-		self::$open[ $key ][] = array( $row_id, self::begin( $row_id ) );
+		$token                = self::begin( $row_id );
+		self::$open[ $key ][] = array( $row_id, $token );
+		return $token;
 	}
 
 	/**

@@ -112,6 +112,13 @@ $GLOBALS['au_subs']                                = array(
 RW_Site_Authority::$option_reader       = static function ( $name, $default ) {
 	return array_key_exists( $name, $GLOBALS['rw_options'] ) ? $GLOBALS['rw_options'][ $name ] : $default;
 };
+$GLOBALS['au_key']                      = str_repeat( 'k', 40 );
+RW_Site_Authority::$key_reader          = static function () {
+	return $GLOBALS['au_key'];
+};
+$au_rotate                              = static function () {
+	$GLOBALS['au_key'] = bin2hex( random_bytes( 20 ) ); // The operator rotates RW_SECURITY_CORE_KEY.
+};
 RW_Site_Authority::$subscription_loader = static function ( $id ) {
 	return $GLOBALS['au_subs'][ $id ] ?? null;
 };
@@ -145,9 +152,10 @@ $au_e0 = $au_db->get_var( "SELECT COUNT(*) FROM {$au_t}" );
 RW_Test_Real_Sites::update_site( 82, array( 'status' => 'connected', 'site_name' => 'before provisioning' ) );
 RW_Site_Authority::before_update_option( 1, RW_Site_Authority::PAUSE, 0 );
 RW_Site_Authority::after_option( RW_Site_Authority::PAUSE );
-rw_test( 'AUTH before provisioning, writers record nothing and degrade nothing (reads already hold) (QA note)', $au_e0 === $au_db->get_var( "SELECT COUNT(*) FROM {$au_t}" ) && 0 === $au_open() && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === $au_cur( 82 ) && 0 === RW_Site_Authority::recover_transitions( 900, time() + 99999 ) );
+rw_test( 'AUTH before provisioning, writers record nothing and degrade nothing (reads already hold) (QA note)', $au_e0 === $au_db->get_var( "SELECT COUNT(*) FROM {$au_t}" ) && 0 === $au_open() && '' === (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === $au_cur( 82 ) && array() === RW_Site_Authority::abandoned_transitions( 900, time() + 99999 ) );
 $au_gen = RW_Site_Authority::provision();
-rw_test( 'AUTH provision() issues a 32-hex credential generation on the portal row', is_string( $au_gen ) && 1 === preg_match( '/^[0-9a-f]{32}$/', $au_gen ) && $au_gen === $au_db->get_var( "SELECT credential_generation FROM {$au_t} WHERE site_id = 0" ) );
+rw_test( 'AUTH provision() stores the generation of the actual portal-API key (HMAC over the installation id)', is_string( $au_gen ) && 1 === preg_match( '/^[0-9a-f]{32}$/', $au_gen ) && substr( hash_hmac( 'sha256', 'connect.security-authority/v1 credential generation|' . RW_SECURITY_INSTALLATION_ID, $GLOBALS['au_key'] ), 0, 32 ) === $au_gen && $au_gen === $au_db->get_var( "SELECT credential_generation FROM {$au_t} WHERE site_id = 0" ) );
+rw_test( 'AUTH re-provisioning with the same key is refused (rotate the key first)', false === RW_Site_Authority::provision() );
 
 // ---- The snapshot ----
 $au_a = $au_cur();
@@ -198,9 +206,11 @@ rw_test( 'AUTH when both finish the site is allowed again, at a new epoch', true
 $au_s = $au_stamp( $au_cur() );
 RW_Site_Authority::begin( 81 ); // A writer that never returns.
 rw_test( 'AUTH a crashed writer leaves the site denied', false === $au_cur()['writes_allowed'] && in_array( 'authority_transition', $au_cur()['reasons'], true ) );
-rw_test( 'AUTH recovery leaves young transitions alone (a live writer keeps its denial)', 0 === RW_Site_Authority::recover_transitions( 900, time() ) && false === $au_cur()['writes_allowed'] );
-$au_e = $au_epoch();
-rw_test( 'AUTH recovery clears an abandoned transition, raising the epoch first; the old stamp stays dead', 1 === RW_Site_Authority::recover_transitions( 900, time() + 1000 ) && $au_epoch() > $au_e && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+rw_test( 'AUTH a young transition is not reported as abandoned', array() === RW_Site_Authority::abandoned_transitions( 900, time() ) );
+$au_ab = RW_Site_Authority::abandoned_transitions( 900, time() + 1000 );
+rw_test( 'AUTH an old one is reported (detection only): nothing is deleted and the site stays denied (ChatGPT: age is not proof)', is_array( $au_ab ) && 1 === count( $au_ab ) && 81 === $au_ab[0]['site_id'] && $au_ab[0]['age'] >= 900 && 1 === $au_open() && false === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+rw_test( 'AUTH nothing in the class can clear it: no recovery method or schedule exists', ! method_exists( 'RW_Site_Authority', 'recover_transitions' ) && ! method_exists( 'RW_Site_Authority', 'run_recovery' ) );
+$au_db->pdo->exec( "DELETE FROM {$au_tr}" ); // Fixture reset only (stands in for a future fenced, owned recovery).
 
 // QA M1: a writer that drew a later counter value lands first; this raise must still succeed.
 $au_s      = $au_stamp( $au_cur() );
@@ -223,8 +233,12 @@ rw_test( 'AUTH an out-of-order epoch landing from a concurrent writer is a succe
 $au_s = $au_stamp( $au_cur() );
 RW_Site_Authority::before_update_option( $au_caps( 'enabled' ) + array( 'x' => 1 ), 'rw_site_profile_81', $au_caps() );
 rw_test( 'AUTH (an option write whose after-hook never fires leaves its transition open)', 1 === $au_open() );
-RW_Site_Authority::close_all(); // shutdown
-rw_test( 'AUTH the request\'s shutdown closes it, raising the epoch first (QA M2)', 0 === $au_open() && true === $au_cur()['writes_allowed'] && false === $au_ok( $au_s ) );
+RW_Site_Authority::before_subscription_save( $GLOBALS['au_subs'][900] ); // A Woo save that threw before its after-hook.
+RW_Site_Authority::close_finished_options(); // shutdown
+rw_test( 'AUTH the request\'s shutdown closes the option write (finished: update_option() returned), raising the epoch first (QA M2)', false === $au_ok( $au_s ) && 1 === (int) $au_db->get_var( "SELECT COUNT(*) FROM {$au_tr} WHERE site_id = 81" ) );
+rw_test( 'AUTH but an unfinished subscription save keeps its denial for both sites (source uncertain)', 2 === $au_open() && in_array( 'authority_transition', $au_cur()['reasons'], true ) && in_array( 'authority_transition', $au_cur( 82 )['reasons'], true ) );
+RW_Site_Authority::after_subscription_save( $GLOBALS['au_subs'][900] );
+rw_test( 'AUTH once everything has closed the site is allowed again', 0 === $au_open() && true === $au_cur()['writes_allowed'] );
 
 // QA L1: a token only closes the transition of its own site.
 $au_t81 = RW_Site_Authority::begin( 81 );
@@ -236,7 +250,13 @@ RW_Site_Authority::end( 81, $au_t81 );
 $au_s = $au_stamp( $au_cur() );
 $au_db->pdo->exec( "DROP TABLE {$au_tr}" );
 $au_r = RW_Test_Real_Sites::update_site( 81, array( 'status' => 'connected', 'site_name' => 'x' ) );
-rw_test( 'AUTH if the transition cannot be written, the update applies but every read fails closed (degraded)', true === $au_r && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) && null === $au_cur() && false === $au_ok( $au_s ) );
+rw_test( 'AUTH if the transition cannot be written, the source change is refused, not merely degraded (ChatGPT)', false === $au_r && 'x' !== $au_db->get_var( "SELECT site_name FROM {$au_st} WHERE id = 81" ) && null === $au_cur() && false === $au_ok( $au_s ) );
+$au_keep = RW_Site_Authority::before_update_option( $au_caps( 'disabled_by_owner' ), 'rw_site_profile_81', $au_caps() );
+rw_test( 'AUTH and an unfenced option update is aborted (the filter returns the old value, so update_option() writes nothing)', $au_caps() === $au_keep );
+$au_m = new ReflectionMethod( 'RW_Security_Assessments', 'upsert_settings' );
+$au_m->setAccessible( true );
+$au_m->invoke( null, array( 'managed_site_id' => 81, 'enabled' => 0, 'updated_at' => '2027-01-01 00:00:00' ), $au_now );
+rw_test( 'AUTH and an unfenced security opt-out is not written', '1' === (string) $au_db->get_var( "SELECT enabled FROM {$au_sec} WHERE managed_site_id = 81" ) );
 $au_reader                        = RW_Site_Authority::$option_reader;
 RW_Site_Authority::$option_reader = static function ( $name, $default ) {
 	unset( $name );
@@ -246,9 +266,17 @@ $au_r                             = RW_Test_Real_Sites::update_site( 81, array( 
 RW_Site_Authority::$option_reader = $au_reader;
 rw_test( 'AUTH and if even degrading cannot be committed, the source change is refused', false === $au_r && 'connected' === $au_db->get_var( "SELECT status FROM {$au_st} WHERE id = 81" ) );
 $au_mk();
-rw_test( 'AUTH degradation survives until an explicit provision()', null === $au_cur() );
+rw_test( 'AUTH degradation survives until an explicit provision()', null === $au_cur() && false === RW_Site_Authority::provision() );
+$au_rotate();
 $au_g2 = RW_Site_Authority::provision();
-rw_test( 'AUTH provision() clears it with a new credential generation, so every earlier stamp is dead', is_string( $au_g2 ) && $au_g2 !== $au_gen && true === $au_cur()['writes_allowed'] && $au_g2 === $au_cur()['credential_generation'] && false === $au_ok( $au_s ) );
+rw_test( 'AUTH after rotating the key, provision() clears it with the new key\'s generation, so every earlier stamp is dead', is_string( $au_g2 ) && $au_g2 !== $au_gen && true === $au_cur()['writes_allowed'] && $au_g2 === $au_cur()['credential_generation'] && false === $au_ok( $au_s ) );
+$au_s = $au_stamp( $au_cur() );
+$au_k = $GLOBALS['au_key'];
+$au_rotate();
+rw_test( 'AUTH a key rotated but not yet provisioned denies (credential_unprovisioned) and kills earlier stamps', in_array( 'credential_unprovisioned', $au_cur()['reasons'], true ) && false === $au_ok( $au_s ) );
+$GLOBALS['au_key'] = '';
+rw_test( 'AUTH a missing key denies and cannot be provisioned', in_array( 'credential_unprovisioned', $au_cur()['reasons'], true ) && false === RW_Site_Authority::provision() );
+$GLOBALS['au_key'] = $au_k;
 
 // ---- P0-2 / defect 2: facts are loaded fresh and must match ----
 rw_test( 'AUTH callers pass an id; a caller-supplied site object is not accepted', null === RW_Site_Authority::current( (object) array( 'id' => 81, 'status' => 'connected' ), $au_now ) );
@@ -278,7 +306,8 @@ $au_rot = null;
 $au_proxy(
 	static function ( $m, $a ) use ( &$au_rot, $au_st ) {
 		if ( 'get_row' === $m && false !== strpos( (string) $a[0], $au_st ) && null === $au_rot ) {
-			$au_rot = RW_Site_Authority::provision();
+			$GLOBALS['au_key'] = bin2hex( random_bytes( 20 ) );
+			$au_rot            = RW_Site_Authority::provision();
 		}
 	}
 );
@@ -407,16 +436,21 @@ rw_test( 'AUTH a deleted site row comes back above every epoch ever issued; the 
 $au_s = $au_stamp( $au_cur() );
 $au_db->pdo->exec( "DELETE FROM {$au_t} WHERE site_id = 0" );
 rw_test( 'AUTH a lost portal row holds every site until provision()', null === $au_cur() && null === $au_cur( 83 ) && false === $au_ok( $au_s ) );
-$au_g3 = RW_Site_Authority::provision();
+rw_test( 'AUTH with site rows still present, provision() needs the operator to confirm a rotated key', false === RW_Site_Authority::provision() );
+$au_rotate();
+$au_g3 = RW_Site_Authority::provision( true );
 rw_test( 'AUTH re-provisioning gives a new generation; old stamps stay dead', is_string( $au_g3 ) && $au_g3 === $au_cur()['credential_generation'] && false === $au_ok( $au_s ) && true === $au_cur()['writes_allowed'] );
 $au_s    = $au_stamp( $au_cur() );
 $au_snap = $au_db->get_results( "SELECT * FROM {$au_t}", ARRAY_A );
+$au_rotate();
 RW_Site_Authority::provision(); // A later state...
 $au_db->pdo->exec( "DELETE FROM {$au_t}" );
 foreach ( $au_snap as $au_row ) { // ...then the table is restored from the earlier backup...
 	$au_db->insert( $au_t, $au_row );
 }
-rw_test( 'AUTH (a restored table alone would accept the old stamp again: why provision() is required after restore)', true === $au_ok( $au_s ) );
+$au_old_key = $GLOBALS['au_key'];
+rw_test( 'AUTH (the restored table does not accept the old stamp while the current key differs from the restored generation)', false === $au_ok( $au_s ) );
+$au_rotate();
 RW_Site_Authority::provision(); // ...and the required post-restore step runs.
 rw_test( 'AUTH after a restore, provision() kills stamps the restored rows would otherwise accept', false === $au_ok( $au_s ) && true === $au_cur()['writes_allowed'] );
 $au_db->pdo->exec( "UPDATE {$au_t} SET epoch = 0 WHERE site_id = 83" );
@@ -429,10 +463,11 @@ $au_x = RW_Site_Authority::begin( 82 );
 rw_test( 'AUTH an exhausted epoch counter cannot raise: the writer is fenced and every read fails closed', is_string( $au_x ) && null === $au_cur( 82 ) && '' !== (string) get_option( RW_Site_Authority::DEGRADED, '' ) );
 $au_db->pdo->exec( "DELETE FROM {$au_tr}" );
 $au_db->pdo->exec( "UPDATE {$au_t} SET issued = 100000 WHERE site_id = 0" );
+$au_rotate();
 RW_Site_Authority::provision();
 $au_db->pdo->exec( "UPDATE {$au_t} SET credential_generation = '' WHERE site_id = 0" );
 rw_test( 'AUTH a portal row without a credential generation denies with credential_unprovisioned', in_array( 'credential_unprovisioned', $au_cur()['reasons'], true ) && RW_Site_Authority::NIL_GEN === $au_cur()['credential_generation'] && false === $au_cur()['writes_allowed'] );
-RW_Site_Authority::provision();
+RW_Site_Authority::provision(); // The stored generation ('') differs from the key's, so this re-publishes it.
 
 // ---- ABA: compare-and-swap on epoch AND fingerprint ----
 $au_s  = $au_cur();
@@ -476,7 +511,7 @@ rw_test( 'AUTH a stamp for site 81 does not authorise site 82, and no stamp is r
 rw_test( 'AUTH invalid site ids give no authority', null === $au_cur( 0 ) && null === $au_cur( -81 ) && null === $au_cur( '081' ) && null === $au_cur( '81 ' ) && null === $au_cur( 81.0 ) && null === $au_cur( array( 81 ) ) && null === $au_cur( null ) );
 $au_u = new ReflectionMethod( 'RW_Site_Authority', 'snapshot' );
 $au_u->setAccessible( true );
-$au_v = $au_u->invoke( null, array( 'site_id' => 81, 'tenant_id' => 12, 'subscription_id' => 900, 'reasons' => array(), 'security_enabled' => true, 'paused' => false, 'installation_id' => '' ), 5, array( 'epoch' => 5, 'credential_generation' => $au_gen ), false );
+$au_v = $au_u->invoke( null, array( 'site_id' => 81, 'tenant_id' => 12, 'subscription_id' => 900, 'reasons' => array(), 'security_enabled' => true, 'paused' => false, 'installation_id' => '' ), 5, array( 'epoch' => 5, 'credential_generation' => RW_Site_Authority::key_generation() ), false );
 rw_contract_sample( 'security-authority.v1', 'installation-unknown', $au_v );
 rw_test( 'AUTH an unknown installation gives the nil UUID and installation_unknown, never an allow', RW_Site_Authority::NIL_UUID === $au_v['installation_id'] && array( 'installation_unknown' ) === $au_v['reasons'] && false === $au_v['writes_allowed'] );
 $GLOBALS['rw_options']['rw_site_profile_81'] = $au_caps( 'available_not_enabled' );
@@ -530,11 +565,11 @@ rw_test( 'AUTH the default subscription loader clears those caches before loadin
 $au_before = count( $GLOBALS['rw_actions'] ?? array() );
 RW_Site_Authority::register();
 $au_hooks = array_slice( array_column( $GLOBALS['rw_actions'], 'hook' ), $au_before );
-rw_test( 'AUTH register() hooks option add/update/delete, Woo subscription saves, shutdown and recovery', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save', 'shutdown', 'rw_site_authority_recover' ) === $au_hooks );
-rw_test( 'AUTH and schedules hourly recovery of abandoned transitions', false !== wp_next_scheduled( 'rw_site_authority_recover' ) && array( 'RW_Site_Authority', 'run_recovery' ) === end( $GLOBALS['rw_actions'] )['callback'] );
+rw_test( 'AUTH register() hooks option add/update/delete, Woo subscription saves and shutdown, and schedules nothing', array( 'add_option', 'added_option', 'updated_option', 'delete_option', 'deleted_option', 'woocommerce_before_subscription_object_save', 'woocommerce_after_subscription_object_save', 'woocommerce_before_order_object_save', 'woocommerce_after_order_object_save', 'shutdown' ) === $au_hooks && false === wp_next_scheduled( 'rw_site_authority_recover' ) );
 
 RW_Site_Authority::$option_reader       = null;
 RW_Site_Authority::$subscription_loader = null;
+RW_Site_Authority::$key_reader          = null;
 RW_Sites::$sites                        = array();
 unset( $GLOBALS['rw_options'][ RW_Site_Authority::DEGRADED ], $GLOBALS['rw_options'][ RW_Site_Authority::PAUSE ], $GLOBALS['au_subs'] );
 $GLOBALS['wpdb'] = $au_saved;

@@ -34,6 +34,7 @@ $GLOBALS['pd_fail'] = 0;
 function pd_test( $name, $ok ) {
 	echo ( $ok ? 'ok  ' : 'FAIL ' ) . 'PUB ' . $name . "\n";
 	if ( ! $ok ) {
+		echo '     last publisher error: ' . RW_Authority_Publisher::$last_error . "\n";
 		++$GLOBALS['pd_fail'];
 	}
 }

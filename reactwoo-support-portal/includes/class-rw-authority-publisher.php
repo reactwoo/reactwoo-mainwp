@@ -22,8 +22,8 @@
  *       (site writes_allowed=0 / portal ready=0 / installation enabled=0)
  *       and an owned token. If T1 fails the source is not touched.
  *   T2  lock the writer's own token FOR UPDATE, run the source write on the
- *       same connection, confirm the transaction is still open (no
- *       implicit commit), commit. A missing token means the writer was
+ *       same connection, confirm by releasing a savepoint that no implicit
+ *       commit happened, commit. A missing token means the writer was
  *       released: roll back, no source change.
  *   T3  lock portal -> installation -> site; delete the own token (only if
  *       it still exists); when no portal, installation or site token is
@@ -75,6 +75,9 @@ final class RW_Authority_Publisher {
 
 	/** @var string|null Table prefix. Tests only; default $wpdb->prefix. */
 	public static $prefix = null;
+
+	/** @var string Last storage error message (diagnostics; never shown to customers). */
+	public static $last_error = '';
 
 	/** @var callable|null fn( string $step ): void. Tests only: deterministic barriers. */
 	public static $barrier = null;
@@ -290,6 +293,7 @@ final class RW_Authority_Publisher {
 			self::stmt( $db, 'INSERT INTO ' . self::table( 'generations' ) . ' (generation, first_used) VALUES (?, UTC_TIMESTAMP())', array( $gen ) );
 			$db->commit();
 		} catch ( Throwable $e ) {
+			self::$last_error = $e->getMessage();
 			self::rollback( $db );
 			return false;
 		}
@@ -334,6 +338,7 @@ final class RW_Authority_Publisher {
 			$db->commit();
 			return $token;
 		} catch ( Throwable $e ) {
+			self::$last_error = $e->getMessage();
 			self::rollback( $db );
 			return false;
 		}
@@ -355,19 +360,21 @@ final class RW_Authority_Publisher {
 				$db->rollBack();
 				return 'released';
 			}
+			// No implicit commit: an implicit commit (DDL, LOCK TABLES, a
+			// COMMIT in the source) destroys every savepoint, so releasing
+			// this one afterwards fails and the write is reported as failed.
+			$savepoint = 'rw_t2_' . bin2hex( random_bytes( 8 ) );
+			$db->exec( "SAVEPOINT {$savepoint}" );
 			self::pause( 't2_locked' );
 			call_user_func( $source, $db );
-			// No implicit commit: this connection must still own an open
-			// InnoDB transaction holding the token lock.
-			// (Reading INNODB_TRX needs the PROCESS privilege; without it this
-			// throws and the write is rolled back: fail closed.)
-			$open = (int) self::stmt( $db, 'SELECT COUNT(*) FROM information_schema.INNODB_TRX WHERE trx_mysql_thread_id = CONNECTION_ID() AND trx_rows_locked > 0', array() )->fetchColumn();
-			if ( 1 !== $open || ! $db->inTransaction() ) {
+			$db->exec( "RELEASE SAVEPOINT {$savepoint}" );
+			if ( ! $db->inTransaction() ) {
 				throw new RuntimeException( 'source ended the transaction' );
 			}
 			$db->commit();
 			return true;
 		} catch ( Throwable $e ) {
+			self::$last_error = $e->getMessage();
 			self::rollback( $db );
 			return false;
 		}
@@ -420,6 +427,7 @@ final class RW_Authority_Publisher {
 			}
 			$db->commit();
 		} catch ( Throwable $e ) {
+			self::$last_error = $e->getMessage();
 			self::rollback( $db );
 			return false; // The token stays: denied until an owned release.
 		}
@@ -627,7 +635,7 @@ final class RW_Authority_Publisher {
 		global $wpdb;
 		$q    = "SELECT SHA2(CONCAT(@@hostname, ':', @@port, '/', DATABASE()), 256)";
 		$mine = (string) $pdo->query( $q )->fetchColumn();
-		$wp   = is_object( $wpdb ) && method_exists( $wpdb, 'get_var' ) ? (string) $wpdb->get_var( $q ) : '';
+		$wp   = isset( $wpdb ) ? (string) $wpdb->get_var( $q ) : ''; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery -- constant diagnostic query.
 		return 1 === preg_match( '/^[0-9a-f]{64}$/', $mine ) && hash_equals( $wp, $mine );
 	}
 
@@ -761,7 +769,10 @@ final class RW_Authority_Publisher {
 			return true;
 		}
 		global $wpdb;
-		return is_object( $wpdb ) && method_exists( $wpdb, 'get_var' ) && 1 === (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'rw_portal_remote_actions_paused' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- authority reads bypass the options cache.
+		if ( ! isset( $wpdb ) ) {
+			return false;
+		}
+		return 1 === (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", 'rw_portal_remote_actions_paused' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- authority reads bypass the options cache.
 	}
 
 	/**

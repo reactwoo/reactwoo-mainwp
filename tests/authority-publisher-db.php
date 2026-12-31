@@ -69,7 +69,7 @@ final class PD_Wpdb {
 }
 
 $admin = pd_connect();
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch' ) as $t ) {
+foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
 	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 }
 foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
@@ -288,6 +288,46 @@ pd_test( 'rotating back to a key used before is refused and the installation sta
 $GLOBALS['pd_gen'] = str_repeat( 'd4', 16 );
 pd_test( 'a fresh key restores it', true === RW_Authority_Publisher::adopt_rotated_key() && true === pd_admit( pd_stamp( 81 ) ) );
 
+// ---- QA L1: key adoption reports success only for a completed fenced run ----
+pd_test( 'L1 adopting the already-adopted key again succeeds only through a full fenced run (idempotent)', true === RW_Authority_Publisher::adopt_rotated_key() && '' === RW_Authority_Publisher::$last_error && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+$pd_root = $admin->query( 'SELECT * FROM wp_rwf_sec_authority_portal' )->fetch( PDO::FETCH_ASSOC );
+$admin->exec( 'DELETE FROM wp_rwf_sec_authority_portal' );
+pd_test( 'L1 with the matching key already stored but the root row missing, adoption fails (T1) with a bounded code', false === RW_Authority_Publisher::adopt_rotated_key() && 'unprovisioned' === RW_Authority_Publisher::$last_error );
+$pd_ins = $admin->prepare( 'INSERT INTO wp_rwf_sec_authority_portal (id, portal_epoch, paused, ready, issued, fingerprint) VALUES (?, ?, ?, ?, ?, ?)' );
+$pd_ins->execute( array_values( $pd_root ) );
+$admin->exec( 'RENAME TABLE wp_rw_authority_transitions TO pd_tr_hidden' );
+pd_test( 'L1 with the transitions table missing, adoption fails (no connection) and nothing changes', false === RW_Authority_Publisher::adopt_rotated_key() && 'connection' === RW_Authority_Publisher::$last_error && '1' === (string) pd_val( 'SELECT enabled FROM wp_rwf_sec_authority_installation' ) );
+$admin->exec( 'RENAME TABLE pd_tr_hidden TO wp_rw_authority_transitions' );
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 't2_locked' === $step ) {
+		throw new RuntimeException( 'storage' ); // T2 fails after T1.
+	}
+};
+$pd_r                            = RW_Authority_Publisher::adopt_rotated_key();
+RW_Authority_Publisher::$barrier = null;
+pd_test( 'L1 a failed T2 makes adoption fail, even with the same key already adopted', false === $pd_r && 'storage' === RW_Authority_Publisher::$last_error && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+$pd_gen_before    = pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' );
+$pd_s             = pd_stamp( 81 );
+$GLOBALS['pd_gen'] = str_repeat( 'e5', 16 );
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 'before_t3' === $step ) {
+		$GLOBALS['pd_holder'] = pd_connect(); // Another session holds the root row past the lock wait timeout.
+		$GLOBALS['pd_holder']->beginTransaction();
+		$GLOBALS['pd_holder']->query( 'SELECT id FROM wp_rwf_sec_authority_portal WHERE id = 1 FOR UPDATE' )->fetchAll();
+	}
+};
+$pd_r                            = RW_Authority_Publisher::adopt_rotated_key();
+RW_Authority_Publisher::$barrier = null;
+$GLOBALS['pd_holder']->rollBack();
+pd_test( 'L1 a T3 lock timeout on a new key makes adoption fail with lock_timeout', false === $pd_r && 'lock_timeout' === RW_Authority_Publisher::$last_error );
+pd_test( 'L1 and the stored generation is unchanged, the installation stays denied and the old grant is refused', $pd_gen_before === pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' ) && '0' === (string) pd_val( 'SELECT enabled FROM wp_rwf_sec_authority_installation' ) && '1' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( $pd_s ) );
+pd_test( 'L1 an owned release then adopts the new key', true === RW_Authority_Publisher::release( (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions' ) ) && $GLOBALS['pd_gen'] === pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' ) && true === pd_admit( pd_stamp( 81 ) ) );
+$GLOBALS['pd_gen'] = str_repeat( 'b2', 16 );
+pd_test( 'L1 an old generation is refused with historical_key', false === RW_Authority_Publisher::adopt_rotated_key() && 'historical_key' === RW_Authority_Publisher::$last_error && false === pd_admit( pd_stamp( 81 ) ) );
+$GLOBALS['pd_gen'] = str_repeat( 'f6', 16 );
+pd_test( 'L1 a new key is adopted', true === RW_Authority_Publisher::adopt_rotated_key() && true === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'L1 error codes are bounded (no driver text)', in_array( RW_Authority_Publisher::$last_error, array_merge( array( '' ), RW_Authority_Publisher::ERRORS ), true ) );
+
 // ---- Epochs never reused ----
 $pd_s = pd_stamp( 81 );
 $admin->exec( 'DELETE FROM wp_rwf_sec_authority_site WHERE site_id = 81' );
@@ -306,7 +346,7 @@ pd_test( 'a shared table missing an approved column is refused', null === RW_Aut
 $admin->exec( 'ALTER TABLE wp_rwf_sec_authority_site ADD COLUMN open_transitions int unsigned NOT NULL DEFAULT 0' );
 pd_test( 'with the schema restored, writers work again', null !== RW_Authority_Publisher::connection() && true === RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'restored' ) ) );
 
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch' ) as $t ) {
+foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden' ) as $t ) {
 	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 }
 if ( $GLOBALS['pd_fail'] > 0 ) {

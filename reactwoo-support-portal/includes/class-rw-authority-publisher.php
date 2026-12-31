@@ -76,7 +76,10 @@ final class RW_Authority_Publisher {
 	/** @var string|null Table prefix. Tests only; default $wpdb->prefix. */
 	public static $prefix = null;
 
-	/** @var string Last storage error message (diagnostics; never shown to customers). */
+	/** Bounded error codes for $last_error (never raw driver messages). */
+	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage' );
+
+	/** @var string Last error code from ERRORS ('' after success). */
 	public static $last_error = '';
 
 	/** @var callable|null fn( string $step ): void. Tests only: deterministic barriers. */
@@ -117,26 +120,49 @@ final class RW_Authority_Publisher {
 	 * @return bool True only when the source change committed.
 	 */
 	public static function mutate( array $scope, callable $source, $owner = '' ) {
-		$scope = self::scope( $scope );
+		$r = self::run( $scope, $source, (string) $owner );
+		return true === $r['source'];
+	}
+
+	/**
+	 * The protocol, reporting each step.
+	 *
+	 * @param array<string,mixed> $scope  Scope.
+	 * @param callable            $source Source write.
+	 * @param string              $owner  Owner.
+	 * @return array{source:bool,closed:bool}
+	 */
+	private static function run( array $scope, callable $source, $owner ) {
+		self::$last_error = '';
+		$out              = array( 'source' => false, 'closed' => false );
+		$scope            = self::scope( $scope );
 		if ( null === $scope ) {
-			return false;
+			self::fail( 'storage' );
+			return $out;
 		}
 		$db = self::connection();
 		if ( null === $db ) {
-			return false;
+			self::fail( 'connection' );
+			return $out;
 		}
-		$token = self::t1( $db, $scope, (string) $owner );
+		$token = self::t1( $db, $scope, $owner );
 		if ( false === $token ) {
-			return false; // No shared deny: the source is not touched.
+			return $out; // No shared deny: the source is not touched.
 		}
 		self::pause( 'after_t1' );
 		$done = self::t2( $db, $token, $source );
 		if ( 'released' === $done ) {
-			return false; // Recovery took over this writer's transition and closed it.
+			self::fail( 'released' );
+			return $out; // Recovery took over this writer's transition and closed it.
 		}
+		$error = self::$last_error;
 		self::pause( 'before_t3' );
-		self::t3( $db, $scope, $token );
-		return true === $done;
+		$out['source'] = true === $done;
+		$out['closed'] = self::t3( $db, $scope, $token );
+		if ( '' !== $error && $out['closed'] ) {
+			self::$last_error = $error; // Keep the T2 failure code.
+		}
+		return $out;
 	}
 
 	/**
@@ -208,13 +234,35 @@ final class RW_Authority_Publisher {
 	 * @return bool Whether the new generation was adopted.
 	 */
 	public static function adopt_rotated_key() {
-		self::mutate( array( 'type' => 'installation' ), static function () {} );
-		$db = self::connection();
-		if ( null === $db ) {
+		$gen = self::key_generation();
+		if ( '' === $gen ) {
+			self::fail( 'key_mismatch' );
 			return false;
 		}
-		$row = self::stmt( $db, 'SELECT credential_generation, enabled FROM ' . self::table( 'installation' ) . ' WHERE installation_id = ?', array( self::installation() ) )->fetch( PDO::FETCH_ASSOC );
-		return is_array( $row ) && '1' === (string) $row['enabled'] && hash_equals( (string) $row['credential_generation'], self::key_generation() );
+		// QA L1: success needs the fenced protocol to have completed (T1, T2
+		// and T3), not merely a matching state left by an earlier adoption.
+		$r = self::run( array( 'type' => 'installation' ), static function () {}, 'adopt_rotated_key' );
+		if ( true !== $r['source'] || true !== $r['closed'] ) {
+			return false;
+		}
+		$code = self::$last_error;
+		$db   = self::connection();
+		if ( null === $db ) {
+			self::fail( 'connection' );
+			return false;
+		}
+		try {
+			$row = self::stmt( $db, 'SELECT credential_generation, enabled FROM ' . self::table( 'installation' ) . ' WHERE installation_id = ?', array( self::installation() ) )->fetch( PDO::FETCH_ASSOC );
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			return false;
+		}
+		if ( ! is_array( $row ) || '1' !== (string) $row['enabled'] || ! hash_equals( (string) $row['credential_generation'], $gen ) ) {
+			self::fail( '' !== $code ? $code : 'historical_key' );
+			return false;
+		}
+		self::$last_error = '';
+		return true;
 	}
 
 	// ------------------------------------------------------------------
@@ -293,7 +341,7 @@ final class RW_Authority_Publisher {
 			self::stmt( $db, 'INSERT INTO ' . self::table( 'generations' ) . ' (generation, first_used) VALUES (?, UTC_TIMESTAMP())', array( $gen ) );
 			$db->commit();
 		} catch ( Throwable $e ) {
-			self::$last_error = $e->getMessage();
+			self::fail( $e );
 			self::rollback( $db );
 			return false;
 		}
@@ -338,7 +386,7 @@ final class RW_Authority_Publisher {
 			$db->commit();
 			return $token;
 		} catch ( Throwable $e ) {
-			self::$last_error = $e->getMessage();
+			self::fail( $e );
 			self::rollback( $db );
 			return false;
 		}
@@ -369,12 +417,12 @@ final class RW_Authority_Publisher {
 			call_user_func( $source, $db );
 			$db->exec( "RELEASE SAVEPOINT {$savepoint}" );
 			if ( ! $db->inTransaction() ) {
-				throw new RuntimeException( 'source ended the transaction' );
+				throw new RuntimeException( 'implicit_commit' );
 			}
 			$db->commit();
 			return true;
 		} catch ( Throwable $e ) {
-			self::$last_error = $e->getMessage();
+			self::fail( $e );
 			self::rollback( $db );
 			return false;
 		}
@@ -401,6 +449,7 @@ final class RW_Authority_Publisher {
 			$del = self::stmt( $db, "DELETE FROM {$t} WHERE token = ? AND scope = ? AND site_id = ?", array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0 ) );
 			if ( 1 !== $del->rowCount() ) {
 				$db->rollBack();
+				self::fail( 'already_closed' );
 				return false; // Already closed (by release, or the writer's own T3).
 			}
 			if ( 'site' === $scope['type'] ) {
@@ -423,11 +472,13 @@ final class RW_Authority_Publisher {
 						self::stmt( $db, 'UPDATE ' . self::table( 'portal' ) . ' SET portal_epoch = portal_epoch + 1 WHERE id = 1 AND portal_epoch < ?', array( self::MAX ) );
 					}
 					$republish = true;
-				} // A missing or historical key leaves the installation disabled.
+				} else {
+					self::fail( '' === $gen ? 'key_mismatch' : 'historical_key' ); // The installation stays disabled.
+				}
 			}
 			$db->commit();
 		} catch ( Throwable $e ) {
-			self::$last_error = $e->getMessage();
+			self::fail( $e );
 			self::rollback( $db );
 			return false; // The token stays: denied until an owned release.
 		}
@@ -525,7 +576,7 @@ final class RW_Authority_Publisher {
 		$p = self::table( 'portal' );
 		$u = self::stmt( $db, "UPDATE {$p} SET issued = issued + 1 WHERE id = 1 AND issued < ?", array( self::MAX ) );
 		if ( 1 !== $u->rowCount() ) {
-			throw new RuntimeException( 'epoch counter exhausted' );
+			throw new RuntimeException( 'exhausted' );
 		}
 		return (int) self::stmt( $db, "SELECT issued FROM {$p} WHERE id = 1", array() )->fetchColumn();
 	}
@@ -690,6 +741,35 @@ final class RW_Authority_Publisher {
 		$st = $db->prepare( $sql );
 		$st->execute( $values );
 		return $st;
+	}
+
+	/**
+	 * Record a bounded error code for an exception.
+	 *
+	 * @param Throwable|string $e Exception, or a code from ERRORS.
+	 * @return void
+	 */
+	private static function fail( $e ) {
+		if ( is_string( $e ) ) {
+			self::$last_error = in_array( $e, self::ERRORS, true ) ? $e : 'storage';
+			return;
+		}
+		$code = 'storage';
+		if ( $e instanceof PDOException ) {
+			$driver = isset( $e->errorInfo[1] ) ? (int) $e->errorInfo[1] : 0;
+			if ( 1205 === $driver ) {
+				$code = 'lock_timeout';
+			} elseif ( 1213 === $driver ) {
+				$code = 'deadlock';
+			} elseif ( 1305 === $driver ) {
+				$code = 'implicit_commit'; // The T2 savepoint no longer exists.
+			}
+		} elseif ( $e instanceof RuntimeException && in_array( $e->getMessage(), self::ERRORS, true ) ) {
+			$code = $e->getMessage();
+		} elseif ( ! $e instanceof RuntimeException ) {
+			$code = 'source_failed';
+		}
+		self::$last_error = $code;
 	}
 
 	/**

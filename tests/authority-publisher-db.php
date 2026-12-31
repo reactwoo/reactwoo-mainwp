@@ -696,6 +696,38 @@ pd_test( 'W a concurrent save of the same subscription uses its own tokens and d
 pd_test( 'W after both, exactly one closer per token: nothing left open, the grants republished', in_array( $pd_rel_out, array( 'released', 'refused:already_closed' ), true ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 82 ) ) );
 pd_test( 'W operators can list the recorded events', count( RW_Authority_Publisher::woo_events( 905 ) ) >= 3 && array( 'subscription_id', 'site_id', 'code', 'created_at' ) === array_keys( RW_Authority_Publisher::woo_events()[0] ) );
 
+// ---- Maintenance windows (migrations, direct SQL) ----
+$pd_s81 = pd_stamp( 81 );
+$pd_s83 = pd_stamp( 83 );
+$pd_mt  = RW_Authority_Publisher::maintenance_begin( 'direct-sql' );
+pd_test( 'M a maintenance window denies every site (portal ready = 0)', is_string( $pd_mt ) && '0' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && false === pd_admit( $pd_s81 ) && false === pd_admit( $pd_s83 ) );
+pd_test( 'M release() refuses a maintenance token (unfenced work)', false === RW_Authority_Publisher::release( $pd_mt ) && 'unfenced_writer' === RW_Authority_Publisher::$last_error );
+$admin->exec( "UPDATE wp_rw_managed_sites SET status = 'suspended' WHERE id = 83" ); // The direct-SQL fix.
+$pd_mt2 = RW_Authority_Publisher::maintenance_begin( 'second' );
+RW_Authority_Publisher::maintenance_end( $pd_mt );
+pd_test( 'M overlapping windows: closing one leaves the portal denied while another is open', '0' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) );
+pd_test( 'M closing the last window re-opens the portal and republishes every site from fresh facts', true === RW_Authority_Publisher::maintenance_end( $pd_mt2 ) && '1' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && true === pd_admit( pd_stamp( 81 ) ) && false === pd_admit( pd_stamp( 83 ) ) && false === pd_admit( $pd_s81 ) );
+pd_test( 'M closing a window twice does nothing', false === RW_Authority_Publisher::maintenance_end( $pd_mt2 ) );
+$pd_t1  = new ReflectionMethod( 'RW_Authority_Publisher', 't1' );
+$pd_t1->setAccessible( true );
+$pd_pt = $pd_t1->invoke( null, RW_Authority_Publisher::connection(), array( 'type' => 'portal' ), 'pause-form' );
+pd_test( 'M M110-2 maintenance_end() refuses another portal writer\'s in-flight token (not_maintenance); it stays open and denied', is_string( $pd_pt ) && false === RW_Authority_Publisher::maintenance_end( $pd_pt ) && 'not_maintenance' === RW_Authority_Publisher::$last_error && 1 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) );
+pd_test( 'M M110-2 that token is still closed normally by its owner path (operator release here)', true === RW_Authority_Publisher::operator_release( $pd_pt ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
+$admin->exec( "UPDATE wp_rw_managed_sites SET status = 'connected' WHERE id = 83" );
+$pd_ran = false;
+pd_test( 'M maintenance() runs the work inside a window and republishes afterwards', true === RW_Authority_Publisher::maintenance( 'db-upgrade', static function () use ( &$pd_ran ) {
+	$pd_ran = pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' );
+} ) && '0' === (string) $pd_ran && true === pd_admit( pd_stamp( 83 ) ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+$pd_f                                = RW_Authority_Publisher::$pdo_factory;
+RW_Authority_Publisher::$pdo_factory = static function () {
+	return null;
+};
+$pd_ran                              = false;
+pd_test( 'M if the window cannot be opened, maintenance() does not run the work', false === RW_Authority_Publisher::maintenance( 'db-upgrade', static function () use ( &$pd_ran ) {
+	$pd_ran = true;
+} ) && false === $pd_ran );
+RW_Authority_Publisher::$pdo_factory = $pd_f;
+
 RW_Authority_Publisher::$pdo_factory = static function () {
 	return null; // The publisher cannot connect.
 };

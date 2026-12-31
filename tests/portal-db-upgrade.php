@@ -31,6 +31,18 @@ function update_option( $k, $v ) {
 	$GLOBALS['rw_options'][ $k ] = $v;
 	return true;
 }
+$GLOBALS['rw_did']   = array( 'wp_loaded' => 1 );
+$GLOBALS['rw_hooks'] = array();
+function did_action( $h ) {
+	return isset( $GLOBALS['rw_did'][ $h ] ) ? $GLOBALS['rw_did'][ $h ] : 0;
+}
+function has_action( $h, $cb ) {
+	return in_array( $cb, isset( $GLOBALS['rw_hooks'][ $h ] ) ? $GLOBALS['rw_hooks'][ $h ] : array(), true ) ? 0 : false;
+}
+function add_action( $h, $cb ) {
+	$GLOBALS['rw_hooks'][ $h ][] = $cb;
+	return true;
+}
 function delete_option( $k ) {
 	unset( $GLOBALS['rw_options'][ $k ] );
 	return true;
@@ -133,7 +145,12 @@ final class RW_Authority_Publisher {
 RW_DB::maybe_upgrade();
 rw_upgrade_test( 'M110-1 publisher loaded but without a verified connection: still waits', array() === $GLOBALS['rw_delta_sql'] && '1.13' === get_option( 'rw_portal_db_version' ) );
 RW_Authority_Publisher::$conn = new stdClass();
+$GLOBALS['rw_did']            = array(); // Boot: plugins_loaded, before wp_loaded.
 RW_DB::maybe_upgrade();
+RW_DB::maybe_upgrade(); // A second boot-time call registers nothing twice.
+rw_upgrade_test( 'M110-3 at plugins_loaded the windowed upgrade waits for wp_loaded (WooCommerce Subscriptions not initialised yet)', 0 === RW_Authority_Publisher::$ran && array() === $GLOBALS['rw_delta_sql'] && '1.13' === get_option( 'rw_portal_db_version' ) && array( array( 'RW_DB', 'maybe_upgrade' ) ) === $GLOBALS['rw_hooks']['wp_loaded'] );
+$GLOBALS['rw_did'] = array( 'wp_loaded' => 1 );
+call_user_func( $GLOBALS['rw_hooks']['wp_loaded'][0] );
 rw_upgrade_test( 'M110-1 with a usable publisher the upgrade runs inside a maintenance window and clears the marker', 1 === RW_Authority_Publisher::$ran && array() !== $GLOBALS['rw_delta_sql'] && RW_DB::DB_VERSION === get_option( 'rw_portal_db_version' ) && false === get_option( 'rw_portal_db_upgrade_deferred' ) );
 RW_Authority_Publisher::$conn                  = null;
 $GLOBALS['wpdb']->tables                       = array();

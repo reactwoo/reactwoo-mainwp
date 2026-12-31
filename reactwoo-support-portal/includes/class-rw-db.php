@@ -33,6 +33,17 @@ class RW_DB {
 		// upgrade waits for a later request.
 		if ( class_exists( 'RW_Site_Authority' ) && RW_Site_Authority::fenced_writers() ) {
 			if ( class_exists( 'RW_Authority_Publisher' ) && RW_Authority_Publisher::connection() ) {
+				// QA #110 M110-3: closing the window republishes every site,
+				// which reads subscriptions. On plugins_loaded WooCommerce
+				// Subscriptions is not initialised (wcs_get_subscription()
+				// throws), every republish rolls back, and all sites stay
+				// denied. Run the windowed upgrade once WordPress has loaded.
+				if ( function_exists( 'did_action' ) && ! did_action( 'wp_loaded' ) ) {
+					if ( function_exists( 'add_action' ) && false === has_action( 'wp_loaded', array( __CLASS__, 'maybe_upgrade' ) ) ) { // Priority 0 is a valid result.
+						add_action( 'wp_loaded', array( __CLASS__, 'maybe_upgrade' ), 0, 0 );
+					}
+					return;
+				}
 				if ( RW_Authority_Publisher::maintenance( 'db-upgrade', $upgrade ) ) {
 					delete_option( 'rw_portal_db_upgrade_deferred' );
 				} else {

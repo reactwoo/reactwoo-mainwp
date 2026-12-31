@@ -855,11 +855,14 @@ final class RW_Site_Authority {
 	 * @return bool Whether the flag is committed.
 	 */
 	private static function degrade() {
-		if ( '' !== (string) self::fresh_option( self::DEGRADED, '' ) ) {
+		$before = self::fresh_option( self::DEGRADED, '' );
+		if ( '' !== (string) $before ) {
 			return true;
 		}
 		update_option( self::DEGRADED, gmdate( 'c' ), false );
-		return '' !== (string) self::fresh_option( self::DEGRADED, '' );
+		$after = self::fresh_option( self::DEGRADED, null ); // Read back: committed or not.
+
+		return is_scalar( $after ) && '' !== (string) $after;
 	}
 
 	/**

@@ -711,6 +711,25 @@ $pd_hold->query( 'SELECT site_id FROM wp_rwf_sec_authority_site WHERE site_id = 
 $pd_fb = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
 $pd_hold->rollBack();
 pd_test( 'S all or nothing: a T1 failure on a later subscription fails the fence and closes what the action already took (no orphans)', false === $pd_fb && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 91 ) ) );
+$pd_f                                = RW_Authority_Publisher::$pdo_factory;
+$GLOBALS['pd_fail_next']             = 0;
+RW_Authority_Publisher::$pdo_factory = static function () {
+	if ( $GLOBALS['pd_fail_next'] > 0 ) {
+		--$GLOBALS['pd_fail_next'];
+		return null; // The lease connection cannot be opened.
+	}
+	return pd_connect();
+};
+RW_Authority_Publisher::$barrier     = static function ( $step ) {
+	if ( 'woo_after_t1' === $step ) {
+		$GLOBALS['pd_fail_next'] = 1; // Only the next connection: the lease (T1 is done).
+	}
+};
+$pd_lf0                              = pd_events( 'lease_failed' );
+$pd_fb                               = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
+RW_Authority_Publisher::$pdo_factory = $pd_f;
+RW_Authority_Publisher::$barrier     = null;
+pd_test( 'S a lease-acquisition failure fails the fence (lease_failed recorded), closes every token the action took and leaves all sites as they were', false === $pd_fb && $pd_lf0 + 1 === pd_events( 'lease_failed' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 91 ) ) );
 pd_test( 'S and a later action can fence normally (no stale nesting state)', true === RW_Authority_Scheduled::fence_begin( array( 900 ) ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
 RW_Authority_Publisher::woo_abandon( 900 );
 pd_test( 'S an abandoned action (a callback threw) keeps its tokens denied and records them unfinished; release() still refuses them', 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) && false === RW_Authority_Publisher::release( (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions ORDER BY site_id LIMIT 1' ) ) && 'unfenced_writer' === RW_Authority_Publisher::$last_error );

@@ -766,6 +766,8 @@ final class RW_Authority_Publisher {
 			self::stmt( $db, "INSERT INTO {$p} (id, portal_epoch, paused, ready, issued, fingerprint) VALUES (1, ?, ?, 1, ?, '')", array( $max + 1, self::paused() ? 1 : 0, $max + 1 ) );
 			self::stmt( $db, 'INSERT INTO ' . self::table( 'installation' ) . ' (installation_id, credential_generation, enabled) VALUES (?, ?, 1)', array( $ins, $gen ) );
 			self::stmt( $db, 'INSERT INTO ' . self::table( 'generations' ) . ' (generation, first_used) VALUES (?, UTC_TIMESTAMP())', array( $gen ) );
+			self::outbox( $db, 'installation', 0 ); // Initial state (QA #113 N4); sites follow via republish_all().
+			self::outbox( $db, 'portal', 0 );
 			$db->commit();
 		} catch ( Throwable $e ) {
 			self::fail( $e );
@@ -774,6 +776,42 @@ final class RW_Authority_Publisher {
 		}
 		self::republish_all( $db );
 		return true;
+	}
+
+	/**
+	 * Operator resync (dormant; nothing calls it): record a complete marker
+	 * snapshot of the current authority state, for when the API lost its
+	 * markers or to bootstrap after enabling the outbox on a provisioned
+	 * portal. One transaction, Flow's lock order (portal, installation,
+	 * then every site by id); changes nothing but the outbox. The API
+	 * applies it like any other rows (monotonic; equal epochs with
+	 * identical content are idempotent).
+	 *
+	 * @return bool
+	 */
+	public static function marker_resync() {
+		$db = self::connection();
+		if ( null === $db || ! self::marker_outbox_enabled() ) {
+			return false;
+		}
+		try {
+			$db->beginTransaction();
+			if ( null === self::lock( $db, array( 'type' => 'installation' ) ) ) {
+				throw new RuntimeException( 'unprovisioned' );
+			}
+			self::outbox( $db, 'installation', 0 );
+			self::outbox( $db, 'portal', 0 );
+			$ids = self::stmt( $db, 'SELECT site_id FROM ' . self::table( 'site' ) . ' ORDER BY site_id FOR UPDATE', array() )->fetchAll( PDO::FETCH_COLUMN );
+			foreach ( $ids as $id ) {
+				self::outbox( $db, 'site', (int) $id );
+			}
+			$db->commit();
+			return true;
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			self::rollback( $db );
+			return false;
+		}
 	}
 
 	// ------------------------------------------------------------------

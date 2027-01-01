@@ -293,7 +293,13 @@ pd_test( 'before provisioning, a profile option is refused', false === RW_Author
 pd_test( 'before provisioning, key adoption is refused and nothing is recorded', false === RW_Authority_Publisher::adopt_rotated_key() && '0' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
 
 // ---- Provision and first grants ----
-pd_test( 'provision() creates the portal and installation rows and records the generation', true === RW_Authority_Publisher::provision() && '1' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && $GLOBALS['pd_gen'] === pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' ) && '1' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_generations' ) );
+RW_Authority_Publisher::$marker_outbox = true; // MK N4: provisioning publishes the initial marker state.
+$pd_prov = RW_Authority_Publisher::provision();
+RW_Authority_Publisher::$marker_outbox = null;
+$pd_mk0 = $admin->query( 'SELECT scope, state FROM wp_rw_authority_marker_outbox ORDER BY id' )->fetchAll( PDO::FETCH_ASSOC );
+pd_test( 'MK N4 provision() records the initial installation and portal grants, then every site it publishes', count( $pd_mk0 ) >= 2 && array( 'installation', 'grant' ) === array_values( $pd_mk0[0] ) && array( 'portal', 'grant' ) === array_values( $pd_mk0[1] ) && count( $pd_mk0 ) - 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rwf_sec_authority_site' ) );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+pd_test( 'provision() creates the portal and installation rows and records the generation', true === $pd_prov && '1' === (string) pd_val( 'SELECT ready FROM wp_rwf_sec_authority_portal' ) && $GLOBALS['pd_gen'] === pd_val( 'SELECT credential_generation FROM wp_rwf_sec_authority_installation' ) && '1' === (string) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_generations' ) );
 pd_test( 'provision() refuses a second run', false === RW_Authority_Publisher::provision() );
 foreach ( array( 81, 82, 83 ) as $pd_id ) {
 	pd_mutate( array( 'type' => 'site', 'site_id' => $pd_id ), pd_noop() );
@@ -802,7 +808,19 @@ $pd_before = pd_stamp( 81 );
 $pd_r      = RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'mk-fail' ) );
 $admin->exec( 'RENAME TABLE pd_mk_hidden TO wp_rw_authority_marker_outbox' );
 pd_test( 'MK enabled but the outbox unavailable: the authority change fails closed (no deny, no write, no grant)', false === $pd_r && 'mk-fail' !== pd_val( 'SELECT site_name FROM wp_rw_managed_sites WHERE id = 81' ) && $pd_before === pd_stamp( 81 ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+$pd_before = $admin->query( 'SELECT * FROM wp_rwf_sec_authority_site ORDER BY site_id' )->fetchAll( PDO::FETCH_ASSOC );
+$pd_rs     = RW_Authority_Publisher::marker_resync();
+$pd_rows   = $pd_mk();
+$pd_sites  = array_slice( $pd_rows, 2 );
+$pd_match  = count( $pd_sites ) === count( $pd_before );
+foreach ( $pd_before as $i => $site ) {
+	$m        = json_decode( $pd_sites[ $i ]['payload'] ?? 'null', true );
+	$pd_match = $pd_match && (int) $site['site_id'] === (int) $pd_sites[ $i ]['site_id'] && ( '1' === (string) $site['writes_allowed'] ? RW_Authority_Publisher::canonical_stamp( $site ) === $m['stamp'] : 'revoke' === $pd_sites[ $i ]['state'] );
+}
+pd_test( 'MK marker_resync() records installation, portal and every site exactly as committed, changing nothing else', true === $pd_rs && 'installation' === $pd_rows[0]['scope'] && 'portal' === $pd_rows[1]['scope'] && $pd_match && $pd_before === $admin->query( 'SELECT * FROM wp_rwf_sec_authority_site ORDER BY site_id' )->fetchAll( PDO::FETCH_ASSOC ) );
 RW_Authority_Publisher::$marker_outbox = null;
+pd_test( 'MK marker_resync() does nothing while the outbox is off', false === RW_Authority_Publisher::marker_resync() );
 $admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
 
 // ---- Maintenance windows (migrations, direct SQL) ----

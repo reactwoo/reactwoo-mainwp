@@ -83,6 +83,14 @@ function update_option( $k, $v ) {
 	$GLOBALS['sc_options'][ $k ] = $v;
 	return true;
 }
+function delete_option( $k ) {
+	unset( $GLOBALS['sc_options'][ $k ] );
+	return true;
+}
+function sc_attempts_option( $hook, $args ) {
+	ksort( $args );
+	return RW_Authority_Scheduled::ATTEMPTS_OPTION . md5( $hook . '|' . json_encode( $args ) );
+}
 function wp_json_encode( $v ) {
 	return json_encode( $v );
 }
@@ -91,9 +99,15 @@ function wp_json_encode( $v ) {
 $GLOBALS['sc_pending'] = array();
 $GLOBALS['sc_now']     = 1000000;
 $GLOBALS['sc_as_fail'] = false;
+$GLOBALS['sc_race'] = null;
 function as_schedule_single_action( $ts, $hook, $args, $group ) {
 	if ( $GLOBALS['sc_as_fail'] ) {
 		return 0;
+	}
+	if ( is_callable( $GLOBALS['sc_race'] ) ) {
+		$race              = $GLOBALS['sc_race'];
+		$GLOBALS['sc_race'] = null;
+		$race(); // Another process arrives while this one is inserting.
 	}
 	$GLOBALS['sc_pending'][] = compact( 'ts', 'hook', 'args', 'group' );
 	return count( $GLOBALS['sc_pending'] );
@@ -183,6 +197,29 @@ do_action( 'woocommerce_scheduled_subscription_payment', 41 );
 sc_test( 'dormant (not registered): WCS callbacks run unchanged', array( 'repair:41', 'prepare_renewal:41', 'gateway_charge:41' ) === $GLOBALS['sc_log'] );
 
 RW_Authority_Scheduled::register();
+// A named-lock model: a second caller for a held name waits, then runs after the holder releases.
+$GLOBALS['sc_locks']   = array();
+$GLOBALS['sc_waiting'] = array();
+$GLOBALS['sc_lock_ok'] = true;
+RW_Authority_Scheduled::$locker = function ( $name, $work ) {
+	if ( ! $GLOBALS['sc_lock_ok'] ) {
+		return false;
+	}
+	if ( isset( $GLOBALS['sc_locks'][ $name ] ) ) {
+		$GLOBALS['sc_waiting'][ $name ][] = $work; // Blocks until the holder releases.
+		return true;
+	}
+	$GLOBALS['sc_locks'][ $name ] = true;
+	$work();
+	unset( $GLOBALS['sc_locks'][ $name ] );
+	while ( ! empty( $GLOBALS['sc_waiting'][ $name ] ) ) {
+		$next                         = array_shift( $GLOBALS['sc_waiting'][ $name ] );
+		$GLOBALS['sc_locks'][ $name ] = true;
+		$next();
+		unset( $GLOBALS['sc_locks'][ $name ] );
+	}
+	return true;
+};
 $GLOBALS['sc_fence']        = true;
 RW_Authority_Scheduled::$begin = function ( $subs ) {
 	$GLOBALS['sc_log'][] = 'fence_begin:' . implode( ',', $subs );
@@ -237,7 +274,7 @@ ActionScheduler::$running->a = array( 'subscription_id' => 41 );
 do_action( 'action_scheduler_begin_execute', 8 );
 do_action( 'woocommerce_scheduled_subscription_payment', 41 );
 do_action( 'action_scheduler_after_execute', 8 );
-sc_test( 'cond 5: once the fence is available the action runs exactly once and the attempt count is cleared', array( 'fence_begin:41', 'repair:41', 'prepare_renewal:41', 'gateway_charge:41', 'fence_end:41' ) === $GLOBALS['sc_log'] && array() === get_option( RW_Authority_Scheduled::ATTEMPTS_OPTION ) );
+sc_test( 'cond 5: once the fence is available the action runs exactly once and the attempt count is cleared', array( 'fence_begin:41', 'repair:41', 'prepare_renewal:41', 'gateway_charge:41', 'fence_end:41' ) === $GLOBALS['sc_log'] && false === get_option( sc_attempts_option( 'woocommerce_scheduled_subscription_payment', array( 'subscription_id' => 41 ) ) ) );
 
 // 5. Payment retry: subscriptions come from the renewal order; deferral keeps the retry's own group and args.
 $GLOBALS['sc_log'] = array();
@@ -285,6 +322,44 @@ RW_Authority_Scheduled::$begin = function () {
 $GLOBALS['sc_log'] = array();
 do_action( 'woocommerce_scheduled_subscription_payment', 45 );
 sc_test( 'cond 7: an error opening the fence defers the action instead of running it', array() === $GLOBALS['sc_log'] && 1 === count( $GLOBALS['sc_pending'] ) );
+
+RW_Authority_Scheduled::$begin = function ( $subs ) {
+	$GLOBALS['sc_log'][] = 'fence_begin:' . implode( ',', $subs );
+	return $GLOBALS['sc_fence'];
+};
+$GLOBALS['sc_pending'] = array();
+$GLOBALS['sc_fence']   = true;
+
+// 9. Payment retry whose renewal order maps to no subscription: fail closed.
+$GLOBALS['sc_log'] = array();
+do_action( 'woocommerce_scheduled_subscription_payment_retry', 88 );
+sc_test( 'review (2): a retry with no mapped subscription runs no callback (no charge), opens no fence and is deferred', array() === $GLOBALS['sc_log'] && 1 === count( $GLOBALS['sc_pending'] ) && array( 'order_id' => 88 ) === $GLOBALS['sc_pending'][0]['args'] );
+$GLOBALS['sc_pending'] = array();
+
+// 10. Overlapping deferrals of the same action (AS worker + admin "Process renewal").
+$GLOBALS['sc_fence'] = false;
+$GLOBALS['sc_race']  = function () {
+	do_action( 'woocommerce_scheduled_subscription_payment', 46 ); // Arrives mid-insert of the first.
+};
+do_action( 'woocommerce_scheduled_subscription_payment', 46 );
+$pd_46 = array_values( array_filter( $GLOBALS['sc_pending'], function ( $a ) {
+	return array( 'subscription_id' => 46 ) === $a['args'];
+} ) );
+sc_test( 'review (1): overlapping deferrals are serialised by the lock: exactly one pending copy, counter 1 (not 2)', 1 === count( $pd_46 ) && 1 === (int) get_option( sc_attempts_option( 'woocommerce_scheduled_subscription_payment', array( 'subscription_id' => 46 ) ) ) );
+
+// 11. Lock unavailable: never insert blind.
+$GLOBALS['sc_pending'] = array();
+$GLOBALS['sc_lock_ok'] = true;
+$GLOBALS['sc_lock_ok'] = false;
+$GLOBALS['sc_fired']   = array();
+do_action( 'woocommerce_scheduled_subscription_payment', 47 );
+$GLOBALS['sc_lock_ok'] = true;
+sc_test( 'review (1): if the deferral lock cannot be taken, nothing is inserted; defer_failed is recorded and operators alerted', array() === $GLOBALS['sc_pending'] && 'defer_failed' === end( RW_Authority_Publisher::$events ) && in_array( 'rw_authority_scheduled_action_alert', array_column( $GLOBALS['sc_fired'], 0 ), true ) );
+
+// 12. Counters are per action: deferring one action does not touch another's count.
+$GLOBALS['sc_pending'] = array();
+do_action( 'woocommerce_scheduled_subscription_payment', 48 );
+sc_test( 'counters are per action (no shared read-modify-write option)', 1 === (int) get_option( sc_attempts_option( 'woocommerce_scheduled_subscription_payment', array( 'subscription_id' => 48 ) ) ) && 1 === (int) get_option( sc_attempts_option( 'woocommerce_scheduled_subscription_payment', array( 'subscription_id' => 46 ) ) ) );
 
 if ( $failures > 0 ) {
 	echo $failures . " failed\n";

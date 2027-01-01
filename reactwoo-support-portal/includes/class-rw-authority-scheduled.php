@@ -53,8 +53,11 @@ final class RW_Authority_Scheduled {
 	const BACKOFF_BASE = 300;
 	const BACKOFF_CAP  = 3600;
 
-	/** Option holding deferral counts, keyed by action signature. */
-	const ATTEMPTS_OPTION = 'rw_authority_defer_attempts';
+	/** Prefix of the per-action deferral counter options (one option per action signature). */
+	const ATTEMPTS_OPTION = 'rw_authority_defer_attempts_';
+
+	/** Seconds to wait for the per-action deferral lock. */
+	const LOCK_TIMEOUT = 5;
 
 	/** @var array<string,array<int,array{0:callable,1:int,2:int}>> Callbacks detached for a deferred run, by hook. */
 	private static $detached = array();
@@ -70,6 +73,9 @@ final class RW_Authority_Scheduled {
 
 	/** @var callable|null fn( array $subs ): void. Tests only; default fence_end(). */
 	public static $end = null;
+
+	/** @var callable|null fn( string $name, callable $work ): bool. Tests only; default MySQL GET_LOCK. */
+	public static $locker = null;
 
 	/** @return void */
 	public static function register() {
@@ -136,7 +142,10 @@ final class RW_Authority_Scheduled {
 		}
 		self::restore(); // A previous deferred run whose end we never saw.
 		$subs = self::subscriptions( $hook, $id );
-		$ok   = class_exists( 'RW_Authority_Publisher' ) && self::call_begin( $subs );
+		// No subscriptions found (a payment retry whose renewal order cannot
+		// be mapped, or mapping unavailable): nothing can be fenced, so the
+		// action must not run. Fail closed and defer (ChatGPT review of #111).
+		$ok = array() !== $subs && class_exists( 'RW_Authority_Publisher' ) && self::call_begin( $subs );
 		if ( $ok ) {
 			self::$open[] = array(
 				'hook' => $hook,
@@ -314,7 +323,11 @@ final class RW_Authority_Scheduled {
 	}
 
 	/**
-	 * Schedule exactly one deferred copy, with bounded backoff.
+	 * Schedule exactly one deferred copy, with bounded backoff. The pending
+	 * check, the insert and the counter update run under a per-action
+	 * database lock, so overlapping deferrals (an Action Scheduler worker and
+	 * an admin "Process renewal", or two workers) cannot both insert or lose
+	 * a count (ChatGPT review of #111: check-then-insert race).
 	 *
 	 * @param string         $hook Hook.
 	 * @param mixed          $id   Argument.
@@ -322,38 +335,75 @@ final class RW_Authority_Scheduled {
 	 * @return void
 	 */
 	private static function defer( $hook, $id, array $subs ) {
-		$args  = self::$current ? self::$current['args'] : array( self::HOOKS[ $hook ] => (int) $id );
-		$group = self::$current && '' !== self::$current['group'] ? self::$current['group'] : self::GROUP;
-		$sub   = isset( $subs[0] ) ? $subs[0] : 0;
-		$key   = self::signature( $hook, $args );
-		$all   = self::attempts();
-		$n     = isset( $all[ $key ] ) ? (int) $all[ $key ] : 0;
-		if ( $n >= self::MAX_ATTEMPTS ) {
-			self::record( $sub, 'defer_exhausted' );
-			self::alert( $hook, $args, 'defer_exhausted' );
-			return;
-		}
-		if ( self::pending( $hook, $args, $group ) ) {
-			self::record( $sub, 'action_deferred' ); // A pending copy will run it: never two.
-			return;
-		}
-		$delay = (int) min( self::BACKOFF_CAP, self::BACKOFF_BASE * ( 2 ** $n ) );
-		$ok    = false;
-		if ( function_exists( 'as_schedule_single_action' ) ) {
-			try {
-				$ok = 0 < (int) as_schedule_single_action( time() + $delay, $hook, $args, $group );
-			} catch ( Throwable $e ) {
-				$ok = false;
+		$args    = self::$current ? self::$current['args'] : array( self::HOOKS[ $hook ] => (int) $id );
+		$group   = self::$current && '' !== self::$current['group'] ? self::$current['group'] : self::GROUP;
+		$sub     = isset( $subs[0] ) ? $subs[0] : 0;
+		$key     = self::signature( $hook, $args );
+		$outcome = '';
+		$locked  = self::locked(
+			$key,
+			static function () use ( $hook, $args, $group, $key, &$outcome ) {
+				$n = (int) get_option( self::ATTEMPTS_OPTION . $key, 0 );
+				if ( $n >= self::MAX_ATTEMPTS ) {
+					$outcome = 'defer_exhausted';
+					return;
+				}
+				if ( self::pending( $hook, $args, $group ) ) {
+					$outcome = 'action_deferred'; // A pending copy will run it: never two.
+					return;
+				}
+				$delay = (int) min( self::BACKOFF_CAP, self::BACKOFF_BASE * ( 2 ** $n ) );
+				$ok    = false;
+				if ( function_exists( 'as_schedule_single_action' ) ) {
+					try {
+						$ok = 0 < (int) as_schedule_single_action( time() + $delay, $hook, $args, $group );
+					} catch ( Throwable $e ) {
+						$ok = false;
+					}
+				}
+				if ( ! $ok ) {
+					$outcome = 'defer_failed';
+					return;
+				}
+				update_option( self::ATTEMPTS_OPTION . $key, $n + 1, false );
+				$outcome = 'action_deferred';
 			}
+		);
+		if ( ! $locked ) {
+			$outcome = 'defer_failed'; // Could not serialise the deferral: do not insert blind.
 		}
-		if ( ! $ok ) {
-			self::record( $sub, 'defer_failed' );
-			self::alert( $hook, $args, 'defer_failed' );
-			return;
+		self::record( $sub, $outcome );
+		if ( 'action_deferred' !== $outcome ) {
+			self::alert( $hook, $args, $outcome );
 		}
-		$all[ $key ] = $n + 1;
-		update_option( self::ATTEMPTS_OPTION, $all, false );
-		self::record( $sub, 'action_deferred' );
+	}
+
+	/**
+	 * Run $work under a per-action MySQL named lock.
+	 *
+	 * @param string   $key  Action signature.
+	 * @param callable $work Critical section.
+	 * @return bool Whether the lock was held and the work ran.
+	 */
+	private static function locked( $key, callable $work ) {
+		if ( is_callable( self::$locker ) ) {
+			return (bool) call_user_func( self::$locker, 'rw_auth_defer_' . $key, $work );
+		}
+		global $wpdb;
+		if ( ! isset( $wpdb ) ) {
+			return false;
+		}
+		$name = 'rw_auth_defer_' . $key; // 14 + 32 chars, under MySQL's 64.
+		$got  = '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $name, self::LOCK_TIMEOUT ) );
+		if ( ! $got ) {
+			return false;
+		}
+		try {
+			call_user_func( $work );
+		} finally {
+			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
+		}
+		return true;
 	}
 
 	/**
@@ -381,23 +431,15 @@ final class RW_Authority_Scheduled {
 		return ! empty( $found );
 	}
 
-	/** @return array<string,int> */
-	private static function attempts() {
-		$all = get_option( self::ATTEMPTS_OPTION, array() );
-		return is_array( $all ) ? $all : array();
-	}
-
 	/**
 	 * @param string              $hook Hook.
 	 * @param array<string,mixed> $args Args.
 	 * @return void
 	 */
 	private static function forget_attempts( $hook, array $args ) {
-		$all = self::attempts();
-		$key = self::signature( $hook, $args );
-		if ( isset( $all[ $key ] ) ) {
-			unset( $all[ $key ] );
-			update_option( self::ATTEMPTS_OPTION, $all, false );
+		$option = self::ATTEMPTS_OPTION . self::signature( $hook, $args );
+		if ( false !== get_option( $option, false ) ) {
+			delete_option( $option );
 		}
 	}
 

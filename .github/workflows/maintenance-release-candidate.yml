@@ -1,0 +1,27 @@
+name: Standalone Maintenance release packages
+on:
+  pull_request:
+    branches:
+      - release/maintenance-stable-2027-01
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Build and verify packages twice from the exact candidate
+        run: |
+          python3 scripts/package_maintenance_release.py --output "$RUNNER_TEMP/maintenance-a"
+          python3 scripts/package_maintenance_release.py --output "$RUNNER_TEMP/maintenance-b"
+          diff -r "$RUNNER_TEMP/maintenance-a" "$RUNNER_TEMP/maintenance-b"
+          cd "$RUNNER_TEMP/maintenance-a"
+          sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: maintenance-portal-0.5.50-bridge-0.9.15
+          path: ${{ runner.temp }}/maintenance-a/*
+          if-no-files-found: error
+          retention-days: 30

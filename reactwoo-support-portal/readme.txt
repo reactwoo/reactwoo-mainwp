@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.45
+Stable tag: 0.5.50
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,11 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.50 =
+* Maintenance plans are detected even when their products are not among the newest 20 in the catalogue (#98).
+* Reconnecting an existing website on a plan that is already over its site allowance reuses the existing slot; adding a new site still respects plan limits (#99).
+* Standalone maintenance update with bridge 0.9.15. Portal DB remains 1.9; bridge DB remains 1.8. No new security scanning or support reservation activation.
 
 = 0.5.45 =
 Stable maintenance release candidate (with bridge 0.9.14). No database change (portal DB 1.9, bridge DB 1.8).

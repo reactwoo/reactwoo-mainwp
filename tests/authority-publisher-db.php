@@ -29,6 +29,7 @@ function maybe_serialize( $d ) {
 }
 require __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-authority.php';
 require __DIR__ . '/../reactwoo-support-portal/includes/class-rw-authority-publisher.php';
+require __DIR__ . '/../reactwoo-support-portal/includes/class-rw-authority-scheduled.php';
 
 $GLOBALS['pd_fail'] = 0;
 function pd_test( $name, $ok ) {
@@ -695,6 +696,63 @@ pd_test( 'W while an operator release waits on site 81\'s live lease, an unrelat
 pd_test( 'W a concurrent save of the same subscription uses its own tokens and does not publish while this save is open', 'saved' === $pd_mid[2] && false === $pd_mid[3] );
 pd_test( 'W after both, exactly one closer per token: nothing left open, the grants republished', in_array( $pd_rel_out, array( 'released', 'refused:already_closed' ), true ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 82 ) ) );
 pd_test( 'W operators can list the recorded events', count( RW_Authority_Publisher::woo_events( 905 ) ) >= 3 && array( 'subscription_id', 'site_id', 'code', 'created_at' ) === array_keys( RW_Authority_Publisher::woo_events()[0] ) );
+
+// ---- Scheduled WCS actions (RW-AUTH-2026-12-31-03 A): the whole action is fenced ----
+pd_reset_tokens();
+pd_test( 'S fence_begin() denies every site of every subscription of the action and holds the lease', true === RW_Authority_Scheduled::fence_begin( array( 900, 905 ) ) && 5 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) && false === pd_admit( pd_stamp( 93 ) ) );
+RW_Authority_Publisher::woo_before_save( 905 ); // An inner subscription save nests under the action lease.
+RW_Authority_Publisher::woo_after_save( 905 );
+pd_test( 'S an inner subscription save nests: no new tokens, nothing closed or republished early', 5 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 91 ) ) );
+RW_Authority_Scheduled::fence_end( array( 900, 905 ) );
+pd_test( 'S fence_end() after the last callback closes every token and republishes from fresh facts', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 93 ) ) );
+$pd_hold = pd_connect();
+$pd_hold->beginTransaction();
+$pd_hold->query( 'SELECT site_id FROM wp_rwf_sec_authority_site WHERE site_id = 92 FOR UPDATE' )->fetchAll();
+$pd_fb = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
+$pd_hold->rollBack();
+pd_test( 'S all or nothing: a T1 failure on a later subscription fails the fence and closes what the action already took (no orphans)', false === $pd_fb && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 91 ) ) );
+$pd_f                                = RW_Authority_Publisher::$pdo_factory;
+$GLOBALS['pd_fail_next']             = 0;
+RW_Authority_Publisher::$pdo_factory = static function () {
+	if ( $GLOBALS['pd_fail_next'] > 0 ) {
+		--$GLOBALS['pd_fail_next'];
+		return null; // The lease connection cannot be opened.
+	}
+	return pd_connect();
+};
+RW_Authority_Publisher::$barrier     = static function ( $step ) {
+	if ( 'woo_after_t1' === $step ) {
+		$GLOBALS['pd_fail_next'] = 1; // Only the next connection: the lease (T1 is done).
+	}
+};
+$pd_lf0                              = pd_events( 'lease_failed' );
+$pd_fb                               = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
+RW_Authority_Publisher::$pdo_factory = $pd_f;
+RW_Authority_Publisher::$barrier     = null;
+pd_test( 'S a lease-acquisition failure fails the fence (lease_failed recorded), closes every token the action took and leaves all sites as they were', false === $pd_fb && $pd_lf0 + 1 === pd_events( 'lease_failed' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 91 ) ) );
+$GLOBALS['pd_t1_seen']               = 0;
+RW_Authority_Publisher::$pdo_factory = static function () {
+	if ( $GLOBALS['pd_fail_next'] > 0 ) {
+		--$GLOBALS['pd_fail_next'];
+		return null;
+	}
+	return pd_connect();
+};
+RW_Authority_Publisher::$barrier     = static function ( $step ) {
+	if ( 'woo_after_t1' === $step && 2 === ++$GLOBALS['pd_t1_seen'] ) {
+		$GLOBALS['pd_fail_next'] = 1; // Fail only the second subscription's lease.
+	}
+};
+$pd_lf0                              = pd_events( 'lease_failed' );
+$pd_fb                               = RW_Authority_Scheduled::fence_begin( array( 900, 905 ) );
+RW_Authority_Publisher::$pdo_factory = $pd_f;
+RW_Authority_Publisher::$barrier     = null;
+pd_test( 'S a lease failure on a later subscription also closes the earlier subscription\'s tokens and ends its lease (all or nothing)', false === $pd_fb && $pd_lf0 + 1 === pd_events( 'lease_failed' ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) && true === pd_admit( pd_stamp( 93 ) ) );
+pd_test( 'S and a later action can fence normally (no stale nesting state)', true === RW_Authority_Scheduled::fence_begin( array( 900 ) ) && 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+RW_Authority_Publisher::woo_abandon( 900 );
+pd_test( 'S an abandoned action (a callback threw) keeps its tokens denied and records them unfinished; release() still refuses them', 2 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && false === pd_admit( pd_stamp( 81 ) ) && false === RW_Authority_Publisher::release( (string) pd_val( 'SELECT token FROM wp_rw_authority_transitions ORDER BY site_id LIMIT 1' ) ) && 'unfenced_writer' === RW_Authority_Publisher::$last_error );
+pd_reset_tokens();
+pd_test( 'S operator release recovers them', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
 
 // ---- Maintenance windows (migrations, direct SQL) ----
 $pd_s81 = pd_stamp( 81 );

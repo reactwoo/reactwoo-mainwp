@@ -112,6 +112,12 @@ final class RW_Site_Authority {
 		if ( self::fenced_writers() && class_exists( 'RW_Authority_Publisher' ) ) {
 			add_action( 'shutdown', array( 'RW_Authority_Publisher', 'woo_shutdown' ), 0, 0 );
 		}
+		// Decision RW-AUTH-2026-12-31-03 A: fence whole scheduled WCS actions
+		// (renewals, retries, expiry, trial end). With the publisher missing
+		// they are deferred, never run unfenced.
+		if ( self::fenced_writers() && class_exists( 'RW_Authority_Scheduled' ) ) {
+			RW_Authority_Scheduled::register();
+		}
 		// An earlier draft (caab3cf) scheduled automatic recovery; drop any
 		// leftover event so nothing ever fires it (QA Round 4 note).
 		if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_clear_scheduled_hook' ) && false !== wp_next_scheduled( 'rw_site_authority_recover' ) ) {

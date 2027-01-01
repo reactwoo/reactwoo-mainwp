@@ -85,7 +85,7 @@ final class RW_Authority_Publisher {
 	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer', 'not_maintenance' );
 
 	/** Bounded codes recorded in rw_authority_events for Woo saves. */
-	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished' );
+	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished', 'action_deferred', 'defer_failed', 'defer_exhausted' );
 
 	/** Owner prefix of tokens held by a WooCommerce save (an unfenced writer). */
 	const WOO_OWNER = 'woo-save:';
@@ -520,6 +520,40 @@ final class RW_Authority_Publisher {
 			}
 			unset( self::$woo[ $sub ] );
 		}
+	}
+
+	/**
+	 * A fenced scheduled action whose after-hook will never run (a callback
+	 * threw and Action Scheduler caught it): end the lease connection but
+	 * keep the tokens denied (fence gate: only an owned release closes them),
+	 * and record them as unfinished.
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @return void
+	 */
+	public static function woo_abandon( $subscription_id ) {
+		$sub = (int) $subscription_id;
+		if ( ! isset( self::$woo[ $sub ] ) ) {
+			return;
+		}
+		$live = self::$woo[ $sub ];
+		unset( self::$woo[ $sub ] );
+		self::rollback( $live['lease'] );
+		foreach ( $live['tokens'] as $t ) {
+			self::event( $sub, $t[0], 'save_unfinished' );
+		}
+	}
+
+	/**
+	 * Record a bounded event for a scheduled action (RW_Authority_Scheduled).
+	 *
+	 * @param int    $sub  Subscription.
+	 * @param int    $site Site.
+	 * @param string $code Code from EVENTS.
+	 * @return void
+	 */
+	public static function record( $sub, $site, $code ) {
+		self::event( (int) $sub, (int) $site, (string) $code );
 	}
 
 	/**

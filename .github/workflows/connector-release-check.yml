@@ -31,4 +31,5 @@ jobs:
       - name: Run plugin tests
         run: |
           php tests/run.php
+          php tests/authority-scheduled.php
           php tests/security-collector-runtime.php

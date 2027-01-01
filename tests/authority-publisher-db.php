@@ -786,19 +786,35 @@ $admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
 $pd_mt = RW_Authority_Publisher::maintenance_begin( 'mk' );
 $pd_rows = $pd_mk();
 pd_test( 'MK a maintenance window records a portal revoke in the deny transaction', 1 === count( $pd_rows ) && 'portal' === $pd_rows[0]['scope'] && 'revoke' === $pd_rows[0]['state'] );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+RW_Authority_Publisher::update_site( 82, array( 'site_name' => 'mk-stale' ) ); // A site change while the portal is denied.
+$pd_sr = array_values( array_filter( $pd_mk(), static function ( $r ) {
+	return 'site' === $r['scope'];
+} ) );
+$pd_cur = (int) pd_val( 'SELECT portal_epoch FROM wp_rwf_sec_authority_portal' );
+pd_test( 'MK a site revoke carries the CURRENT portal epoch, even when the site row is stale after a portal change', count( $pd_sr ) >= 1 && array() === array_filter( $pd_sr, static function ( $r ) { return 'revoke' !== $r['state']; } ) && $pd_cur === json_decode( $pd_sr[0]['payload'], true )['portal_epoch'] && $pd_cur > (int) pd_val( 'SELECT portal_epoch FROM wp_rwf_sec_authority_site WHERE site_id = 82' ) );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
 RW_Authority_Publisher::maintenance_end( $pd_mt );
 $pd_rows  = $pd_mk();
 $pd_kinds = array_map( static function ( $r ) {
 	return $r['scope'] . ':' . $r['state'];
 }, $pd_rows );
-$pd_pe    = json_decode( $pd_rows[1]['payload'], true )['portal_epoch'] ?? 0;
-pd_test( 'MK closing it records the portal grant, then every site re-published at the new portal epoch', 'portal:grant' === ( $pd_kinds[1] ?? '' ) && count( $pd_rows ) >= 2 + 5 && (int) pd_val( 'SELECT portal_epoch FROM wp_rwf_sec_authority_portal' ) === $pd_pe );
+$pd_pe    = json_decode( $pd_rows[0]['payload'], true )['portal_epoch'] ?? 0;
+pd_test( 'MK closing it records the portal grant, then every site re-published at the new portal epoch', 'portal:grant' === ( $pd_kinds[0] ?? '' ) && count( $pd_rows ) >= 1 + 5 && (int) pd_val( 'SELECT portal_epoch FROM wp_rwf_sec_authority_portal' ) === $pd_pe );
 $pd_ok = true;
-foreach ( array_slice( $pd_rows, 2 ) as $r ) {
+foreach ( array_slice( $pd_rows, 1 ) as $r ) {
 	$m     = json_decode( $r['payload'], true );
 	$pd_ok = $pd_ok && 'site' === $r['scope'] && ( 'revoke' === $r['state'] || $pd_pe === $m['stamp']['portal_epoch'] );
 }
 pd_test( 'MK re-published site grants all carry the new portal epoch', $pd_ok );
+$pd_seq = array_map( static function ( $r ) {
+	return json_decode( $r['payload'], true )['seq'];
+}, $pd_rows );
+$pd_mono = true;
+for ( $i = 1; $i < count( $pd_seq ); $i++ ) {
+	$pd_mono = $pd_mono && is_int( $pd_seq[ $i ] ) && $pd_seq[ $i ] > $pd_seq[ $i - 1 ];
+}
+pd_test( 'MK every marker row carries a strictly increasing seq across scopes (orders equal-epoch opposite states)', $pd_mono && count( $pd_seq ) > 2 );
 $pd_ids = RW_Authority_Publisher::marker_rows( 3 );
 pd_test( 'MK marker_rows() returns the oldest rows in commit order, bounded', 3 === count( $pd_ids ) && $pd_ids[0]['id'] < $pd_ids[1]['id'] && $pd_ids[1]['id'] < $pd_ids[2]['id'] && $pd_rows[0]['payload'] === $pd_ids[0]['payload'] );
 $pd_n = count( $pd_rows );

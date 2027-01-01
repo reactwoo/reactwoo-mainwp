@@ -1030,12 +1030,19 @@ final class RW_Authority_Publisher {
 			throw new RuntimeException( 'unprovisioned' );
 		}
 		$portal_ok = '1' === (string) $portal['ready'] && '0' === (string) $portal['paused'];
+		// One strictly increasing, never-reused sequence across ALL marker
+		// rows (the portal's issued counter, under the portal row lock every
+		// caller holds). The API applies a scope only for a higher seq than
+		// it has applied, so equal epochs with opposite states (installation
+		// disable/re-enable at the same generation) are ordered (ChatGPT
+		// review of #113).
+		$seq = self::next_epoch( $db );
 		if ( 'portal' === $scope ) {
 			$state   = $portal_ok ? 'grant' : 'revoke';
-			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'portal', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'] );
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'seq' => $seq, 'scope' => 'portal', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'] );
 		} elseif ( 'installation' === $scope ) {
 			$state   = '1' === (string) $inst['enabled'] ? 'grant' : 'revoke';
-			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'installation', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'], 'credential_generation' => (string) $inst['credential_generation'] );
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'seq' => $seq, 'scope' => 'installation', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'], 'credential_generation' => (string) $inst['credential_generation'] );
 		} else {
 			$row = self::stmt( $db, 'SELECT site_id, installation_id, tenant_id, subscription_id, site_epoch, portal_epoch, credential_generation, security_enabled, writes_allowed FROM ' . self::table( 'site' ) . ' WHERE site_id = ?', array( (int) $site_id ) )->fetch( PDO::FETCH_ASSOC );
 			if ( ! is_array( $row ) ) {
@@ -1044,8 +1051,12 @@ final class RW_Authority_Publisher {
 			$grant = '1' === (string) $row['writes_allowed'] && '1' === (string) $row['security_enabled'] && $portal_ok && '1' === (string) $inst['enabled']
 				&& (int) $row['tenant_id'] > 0 && (int) $row['subscription_id'] > 0 && self::installation() === $row['installation_id']
 				&& hash_equals( (string) $inst['credential_generation'], (string) $row['credential_generation'] ) && (string) $row['portal_epoch'] === (string) $portal['portal_epoch'];
-			$state   = $grant ? 'grant' : 'revoke';
-			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'site', 'state' => $state, 'installation_id' => self::installation(), 'portal_site_id' => (int) $row['site_id'], 'site_epoch' => (int) $row['site_epoch'], 'portal_epoch' => (int) $row['portal_epoch'], 'stamp' => $grant ? self::canonical_stamp( $row ) : null );
+			$state = $grant ? 'grant' : 'revoke';
+			// A grant is exact (its portal_epoch equals the current one). A
+			// revoke carries the CURRENT portal epoch, not the row's possibly
+			// stale one (a site not yet re-published after a portal change),
+			// so a strict API never refuses a revoke as stale.
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'seq' => $seq, 'scope' => 'site', 'state' => $state, 'installation_id' => self::installation(), 'portal_site_id' => (int) $row['site_id'], 'site_epoch' => (int) $row['site_epoch'], 'portal_epoch' => $grant ? (int) $row['portal_epoch'] : (int) $portal['portal_epoch'], 'stamp' => $grant ? self::canonical_stamp( $row ) : null );
 		}
 		$json = json_encode( $payload, JSON_UNESCAPED_SLASHES );
 		if ( ! is_string( $json ) || strlen( $json ) > 2048 ) {

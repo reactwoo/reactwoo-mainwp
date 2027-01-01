@@ -101,6 +101,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-authority.php'; // Dormant: records epochs; no route or fence uses it.
 		require_once RW_PORTAL_DIR . 'includes/class-rw-authority-publisher.php'; // Dormant: used only when RW_AUTHORITY_FENCED_WRITERS is on (QA #110 M110-1).
 		require_once RW_PORTAL_DIR . 'includes/class-rw-authority-scheduled.php'; // Dormant: registered only when RW_AUTHORITY_FENCED_WRITERS is on.
+		require_once RW_PORTAL_DIR . 'includes/class-rw-authority-marker-sender.php'; // Dormant: never scheduled; sends only when RW_AUTHORITY_MARKER_OUTBOX and fenced writers are on.
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-identity.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-security.php';

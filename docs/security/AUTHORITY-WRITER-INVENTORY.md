@@ -37,3 +37,7 @@ Decision RW-AUTH-2026-12-31-01, D1 (phased deny-first adapters; 3/3 A). Every po
 - `adopt_rotated_key()`.
 
 Nothing accepts an arbitrary callback, DDL or commit.
+
+## API authority markers (dormant; decision RW-AUTH-2027-01-01-02, piece 1)
+
+With `RW_AUTHORITY_MARKER_OUTBOX` set to true (default off), every publisher transaction that changes authority rows also inserts a snapshot into `rw_authority_marker_outbox`, on the same PDO and in the same transaction. That covers T1 denies (site, portal, installation), site publication (T3 and `republish_all`), the portal grant, and key adoption. If the outbox is enabled but unavailable, the authority change rolls back (fail closed). A site grant carries the exact canonical stamp, and anything non-affirmative is a `revoke`. `RW_Authority_Marker_Sender::send_once()` is never scheduled. It sends the oldest rows in commit order using the existing portal → API signature and deletes them only after a verified, attempt-bound ACK. Applying markers in the API (piece 2) is owned by ChatGPT.

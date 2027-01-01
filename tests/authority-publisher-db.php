@@ -81,7 +81,7 @@ if ( isset( $argv[1] ) && in_array( $argv[1], array( '--release', '--operator-re
 	$GLOBALS['pd_child'] = true;
 }
 if ( empty( $GLOBALS['pd_child'] ) ) {
-	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events' ) as $t ) {
+	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox' ) as $t ) {
 		$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 	}
 	foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
@@ -754,6 +754,57 @@ pd_test( 'S an abandoned action (a callback threw) keeps its tokens denied and r
 pd_reset_tokens();
 pd_test( 'S operator release recovers them', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && true === pd_admit( pd_stamp( 81 ) ) );
 
+// ---- Marker outbox (RW-AUTH-2027-01-01-02 piece 1; dormant, off by default) ----
+pd_reset_tokens();
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'mk0' ) );
+pd_test( 'MK off by default: an authority change writes no marker rows', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_marker_outbox' ) && false === RW_Authority_Publisher::marker_outbox_enabled() );
+RW_Authority_Publisher::$marker_outbox = true;
+$pd_mk = static function () {
+	return $GLOBALS['admin']->query( 'SELECT id, scope, site_id, state, payload FROM wp_rw_authority_marker_outbox ORDER BY id' )->fetchAll( PDO::FETCH_ASSOC );
+};
+RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'mk1' ) );
+$pd_rows = $pd_mk();
+$pd_rev  = json_decode( $pd_rows[0]['payload'] ?? 'null', true );
+$pd_gr   = json_decode( $pd_rows[1]['payload'] ?? 'null', true );
+$pd_site = $admin->query( 'SELECT * FROM wp_rwf_sec_authority_site WHERE site_id = 81' )->fetch( PDO::FETCH_ASSOC );
+pd_test( 'MK a fenced site write records its T1 revoke, then its T3 grant, in commit order', 2 === count( $pd_rows ) && 'site' === $pd_rows[0]['scope'] && 'revoke' === $pd_rows[0]['state'] && 'grant' === $pd_rows[1]['state'] && (int) $pd_rows[0]['id'] < (int) $pd_rows[1]['id'] && 81 === $pd_gr['portal_site_id'] && null === $pd_rev['stamp'] );
+pd_test( 'MK the grant carries the exact canonical stamp of the committed site row (Flow #15 field order)', RW_Authority_Publisher::canonical_stamp( $pd_site ) === $pd_gr['stamp'] && array( 'schema', 'installation_id', 'portal_site_id', 'tenant_id', 'subscription_id', 'site_epoch', 'portal_epoch', 'portal_paused', 'credential_generation', 'security_enabled', 'writes_allowed', 'reasons' ) === array_keys( $pd_gr['stamp'] ) && (int) $pd_site['site_epoch'] === $pd_gr['site_epoch'] && $pd_gr['site_epoch'] > $pd_rev['site_epoch'] );
+pd_test( 'MK payloads are canonical JSON of security.authority-marker/v1', json_encode( $pd_gr, JSON_UNESCAPED_SLASHES ) === $pd_rows[1]['payload'] && 'security.authority-marker/v1' === $pd_gr['schema'] );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+RW_Authority_Publisher::update_site( 83, array( 'status' => 'suspended' ) );
+$pd_rows = $pd_mk();
+pd_test( 'MK a change that removes the grant records revoke, revoke (never a grant)', 2 === count( $pd_rows ) && 'revoke' === $pd_rows[0]['state'] && 'revoke' === $pd_rows[1]['state'] );
+RW_Authority_Publisher::update_site( 83, array( 'status' => 'connected' ) );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+$pd_mt = RW_Authority_Publisher::maintenance_begin( 'mk' );
+$pd_rows = $pd_mk();
+pd_test( 'MK a maintenance window records a portal revoke in the deny transaction', 1 === count( $pd_rows ) && 'portal' === $pd_rows[0]['scope'] && 'revoke' === $pd_rows[0]['state'] );
+RW_Authority_Publisher::maintenance_end( $pd_mt );
+$pd_rows  = $pd_mk();
+$pd_kinds = array_map( static function ( $r ) {
+	return $r['scope'] . ':' . $r['state'];
+}, $pd_rows );
+$pd_pe    = json_decode( $pd_rows[1]['payload'], true )['portal_epoch'] ?? 0;
+pd_test( 'MK closing it records the portal grant, then every site re-published at the new portal epoch', 'portal:grant' === ( $pd_kinds[1] ?? '' ) && count( $pd_rows ) >= 2 + 5 && (int) pd_val( 'SELECT portal_epoch FROM wp_rwf_sec_authority_portal' ) === $pd_pe );
+$pd_ok = true;
+foreach ( array_slice( $pd_rows, 2 ) as $r ) {
+	$m     = json_decode( $r['payload'], true );
+	$pd_ok = $pd_ok && 'site' === $r['scope'] && ( 'revoke' === $r['state'] || $pd_pe === $m['stamp']['portal_epoch'] );
+}
+pd_test( 'MK re-published site grants all carry the new portal epoch', $pd_ok );
+$pd_ids = RW_Authority_Publisher::marker_rows( 3 );
+pd_test( 'MK marker_rows() returns the oldest rows in commit order, bounded', 3 === count( $pd_ids ) && $pd_ids[0]['id'] < $pd_ids[1]['id'] && $pd_ids[1]['id'] < $pd_ids[2]['id'] && $pd_rows[0]['payload'] === $pd_ids[0]['payload'] );
+$pd_n = count( $pd_rows );
+pd_test( 'MK marker_delete() removes exactly the acknowledged rows', true === RW_Authority_Publisher::marker_delete( array_column( $pd_ids, 'id' ) ) && $pd_n - 3 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_marker_outbox' ) && false === RW_Authority_Publisher::marker_delete( array_column( $pd_ids, 'id' ) ) );
+$admin->exec( 'RENAME TABLE wp_rw_authority_marker_outbox TO pd_mk_hidden' );
+$pd_before = pd_stamp( 81 );
+$pd_r      = RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'mk-fail' ) );
+$admin->exec( 'RENAME TABLE pd_mk_hidden TO wp_rw_authority_marker_outbox' );
+pd_test( 'MK enabled but the outbox unavailable: the authority change fails closed (no deny, no write, no grant)', false === $pd_r && 'mk-fail' !== pd_val( 'SELECT site_name FROM wp_rw_managed_sites WHERE id = 81' ) && $pd_before === pd_stamp( 81 ) && 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) );
+RW_Authority_Publisher::$marker_outbox = null;
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+
 // ---- Maintenance windows (migrations, direct SQL) ----
 $pd_s81 = pd_stamp( 81 );
 $pd_s83 = pd_stamp( 83 );
@@ -815,7 +866,7 @@ pd_test( 'a shared table missing an approved column is refused', null === RW_Aut
 $admin->exec( 'ALTER TABLE wp_rwf_sec_authority_site ADD COLUMN open_transitions int unsigned NOT NULL DEFAULT 0' );
 pd_test( 'with the schema restored, writers work again', null !== RW_Authority_Publisher::connection() && true === RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'restored' ) ) );
 
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events' ) as $t ) {
+foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox' ) as $t ) {
 	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 }
 if ( $GLOBALS['pd_fail'] > 0 ) {

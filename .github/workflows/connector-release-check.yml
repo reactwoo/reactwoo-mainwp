@@ -32,4 +32,5 @@ jobs:
         run: |
           php tests/run.php
           php tests/authority-scheduled.php
+          php tests/authority-marker-sender.php
           php tests/security-collector-runtime.php

@@ -81,6 +81,15 @@ final class RW_Authority_Publisher {
 	/** @var string|null Table prefix. Tests only; default $wpdb->prefix. */
 	public static $prefix = null;
 
+	/** @var bool|null Tests only; default: RW_AUTHORITY_MARKER_OUTBOX constant (off). */
+	public static $marker_outbox = null;
+
+	/** Canonical stamp schema shared with Flow #15 and API #62. */
+	const STAMP_SCHEMA = 'connect.security-authority/v1';
+
+	/** Marker outbox row schema (decision RW-AUTH-2027-01-01-02, piece 1). */
+	const MARKER_SCHEMA = 'security.authority-marker/v1';
+
 	/** Bounded error codes for $last_error (never raw driver messages). */
 	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer', 'not_maintenance' );
 
@@ -119,6 +128,7 @@ final class RW_Authority_Publisher {
 			"CREATE TABLE {$prefix}rw_authority_transitions (token char(32) {$a} NOT NULL, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, owner varchar(64) {$a} NOT NULL DEFAULT '', phase varchar(10) {$a} NOT NULL DEFAULT 'active', started_at datetime NOT NULL, PRIMARY KEY (token), KEY scope_site (scope, site_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_generations (generation char(32) {$a} NOT NULL, first_used datetime NOT NULL, PRIMARY KEY (generation)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_events (id bigint unsigned NOT NULL AUTO_INCREMENT, subscription_id bigint unsigned NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, code varchar(32) {$a} NOT NULL, created_at datetime NOT NULL, PRIMARY KEY (id), KEY subscription_id (subscription_id)) ENGINE=InnoDB",
+			"CREATE TABLE {$prefix}rw_authority_marker_outbox (id bigint unsigned NOT NULL AUTO_INCREMENT, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, state varchar(6) {$a} NOT NULL, payload text {$a} NOT NULL, created_at datetime NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB",
 		);
 	}
 
@@ -799,6 +809,7 @@ final class RW_Authority_Publisher {
 			} else {
 				self::stmt( $db, 'UPDATE ' . self::table( 'installation' ) . ' SET enabled = 0 WHERE installation_id = ?', array( self::installation() ) );
 			}
+			self::outbox( $db, $scope['type'], 'site' === $scope['type'] ? (int) $scope['site_id'] : 0 ); // The deny, in the same transaction.
 			self::stmt( $db, 'INSERT INTO ' . self::table( 'transitions' ) . ' (token, scope, site_id, owner, phase, started_at) VALUES (?, ?, ?, ?, \'active\', UTC_TIMESTAMP())', array( $token, $scope['type'], 'site' === $scope['type'] ? $scope['site_id'] : 0, substr( preg_replace( '/[^A-Za-z0-9._:-]/', '', $owner ), 0, 64 ) ) );
 			$db->commit();
 			return $token;
@@ -878,6 +889,7 @@ final class RW_Authority_Publisher {
 				if ( 0 === self::open_count( $db, 'portal', 0 ) ) {
 					$paused = self::paused();
 					self::stmt( $db, 'UPDATE ' . self::table( 'portal' ) . ' SET ready = 1, paused = ?, portal_epoch = portal_epoch + 1, fingerprint = ? WHERE id = 1 AND portal_epoch < ?', array( $paused ? 1 : 0, $paused ? 'paused' : 'running', self::MAX ) );
+					self::outbox( $db, 'portal', 0 );
 					$republish = true;
 				}
 			} elseif ( 0 === self::open_count( $db, 'installation', 0 ) ) {
@@ -890,6 +902,8 @@ final class RW_Authority_Publisher {
 						self::stmt( $db, 'INSERT INTO ' . self::table( 'generations' ) . ' (generation, first_used) VALUES (?, UTC_TIMESTAMP())', array( $gen ) );
 						self::stmt( $db, 'UPDATE ' . self::table( 'portal' ) . ' SET portal_epoch = portal_epoch + 1 WHERE id = 1 AND portal_epoch < ?', array( self::MAX ) );
 					}
+					self::outbox( $db, 'installation', 0 );
+					self::outbox( $db, 'portal', 0 ); // Its epoch may have moved with the key.
 					$republish = true;
 				} else {
 					self::fail( '' === $gen ? 'key_mismatch' : 'historical_key' ); // The installation stays disabled.
@@ -926,6 +940,7 @@ final class RW_Authority_Publisher {
 		$epoch  = self::next_epoch( $db );
 		if ( ! is_array( $facts ) || ! is_array( $portal ) || ! is_array( $inst ) ) {
 			self::stmt( $db, "UPDATE {$s} SET writes_allowed = 0, site_epoch = ? WHERE site_id = ?", array( $epoch, $site_id ) );
+			self::outbox( $db, 'site', $site_id );
 			return;
 		}
 		$allow = $facts['writes_allowed'] && $facts['security_enabled'] && ! $facts['paused']
@@ -936,6 +951,136 @@ final class RW_Authority_Publisher {
 			"UPDATE {$s} SET installation_id = ?, tenant_id = ?, subscription_id = ?, site_epoch = ?, portal_epoch = ?, credential_generation = ?, security_enabled = ?, writes_allowed = ?, fingerprint = ? WHERE site_id = ?",
 			array( self::installation(), (int) $facts['tenant_id'], (int) $facts['subscription_id'], $epoch, (int) $portal['portal_epoch'], (string) $inst['credential_generation'], $facts['security_enabled'] ? 1 : 0, $allow ? 1 : 0, (string) $facts['fingerprint'], $site_id )
 		);
+		self::outbox( $db, 'site', $site_id );
+	}
+
+	// ------------------------------------------------------------------
+	// Marker outbox (dormant; decision RW-AUTH-2027-01-01-02, piece 1)
+	// ------------------------------------------------------------------
+
+	/** @return bool Whether authority changes also record API markers. Off by default. */
+	public static function marker_outbox_enabled() {
+		if ( null !== self::$marker_outbox ) {
+			return (bool) self::$marker_outbox;
+		}
+		return defined( 'RW_AUTHORITY_MARKER_OUTBOX' ) && true === constant( 'RW_AUTHORITY_MARKER_OUTBOX' );
+	}
+
+	/**
+	 * Record the committed-to-be state of one scope, on the caller's PDO
+	 * inside the caller's open transaction, so the marker commits with the
+	 * authority change or not at all. Enabled but failing (table missing):
+	 * the exception rolls the authority change back, so a deny never takes
+	 * effect without its marker and a grant is never published unannounced
+	 * (fail closed). The row is a snapshot of the locked row(s) after the
+	 * update: a site grant carries the exact canonical stamp; anything not
+	 * affirmative is a revoke. Epochs come from the portal's never-reused
+	 * counter, so the API can apply rows monotonically.
+	 *
+	 * @param PDO    $db      Connection, in a transaction holding the scope's locks.
+	 * @param string $scope   portal | installation | site.
+	 * @param int    $site_id Site (0 otherwise).
+	 * @return void
+	 */
+	private static function outbox( PDO $db, $scope, $site_id ) {
+		if ( ! self::marker_outbox_enabled() ) {
+			return;
+		}
+		$portal = self::stmt( $db, 'SELECT portal_epoch, paused, ready FROM ' . self::table( 'portal' ) . ' WHERE id = 1', array() )->fetch( PDO::FETCH_ASSOC );
+		$inst   = self::stmt( $db, 'SELECT credential_generation, enabled FROM ' . self::table( 'installation' ) . ' WHERE installation_id = ?', array( self::installation() ) )->fetch( PDO::FETCH_ASSOC );
+		if ( ! is_array( $portal ) || ! is_array( $inst ) ) {
+			throw new RuntimeException( 'unprovisioned' );
+		}
+		$portal_ok = '1' === (string) $portal['ready'] && '0' === (string) $portal['paused'];
+		if ( 'portal' === $scope ) {
+			$state   = $portal_ok ? 'grant' : 'revoke';
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'portal', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'] );
+		} elseif ( 'installation' === $scope ) {
+			$state   = '1' === (string) $inst['enabled'] ? 'grant' : 'revoke';
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'installation', 'state' => $state, 'installation_id' => self::installation(), 'portal_epoch' => (int) $portal['portal_epoch'], 'credential_generation' => (string) $inst['credential_generation'] );
+		} else {
+			$row = self::stmt( $db, 'SELECT site_id, installation_id, tenant_id, subscription_id, site_epoch, portal_epoch, credential_generation, security_enabled, writes_allowed FROM ' . self::table( 'site' ) . ' WHERE site_id = ?', array( (int) $site_id ) )->fetch( PDO::FETCH_ASSOC );
+			if ( ! is_array( $row ) ) {
+				throw new RuntimeException( 'storage' );
+			}
+			$grant = '1' === (string) $row['writes_allowed'] && '1' === (string) $row['security_enabled'] && $portal_ok && '1' === (string) $inst['enabled']
+				&& (int) $row['tenant_id'] > 0 && (int) $row['subscription_id'] > 0 && self::installation() === $row['installation_id']
+				&& hash_equals( (string) $inst['credential_generation'], (string) $row['credential_generation'] ) && (string) $row['portal_epoch'] === (string) $portal['portal_epoch'];
+			$state   = $grant ? 'grant' : 'revoke';
+			$payload = array( 'schema' => self::MARKER_SCHEMA, 'scope' => 'site', 'state' => $state, 'installation_id' => self::installation(), 'portal_site_id' => (int) $row['site_id'], 'site_epoch' => (int) $row['site_epoch'], 'portal_epoch' => (int) $row['portal_epoch'], 'stamp' => $grant ? self::canonical_stamp( $row ) : null );
+		}
+		$json = json_encode( $payload, JSON_UNESCAPED_SLASHES );
+		if ( ! is_string( $json ) || strlen( $json ) > 2048 ) {
+			throw new RuntimeException( 'storage' );
+		}
+		self::stmt( $db, 'INSERT INTO ' . self::table( 'marker_outbox' ) . ' (scope, site_id, state, payload, created_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())', array( $scope, 'site' === $scope ? (int) $site_id : 0, $state, $json ) );
+	}
+
+	/**
+	 * The exact canonical affirmative stamp (field order of Flow #15's
+	 * RWF_Security_Authority_Fence::FIELDS and API #62's stamp).
+	 *
+	 * @param array<string,mixed> $row Locked site row.
+	 * @return array<string,mixed>
+	 */
+	public static function canonical_stamp( array $row ) {
+		return array(
+			'schema'                => self::STAMP_SCHEMA,
+			'installation_id'       => (string) $row['installation_id'],
+			'portal_site_id'        => (int) $row['site_id'],
+			'tenant_id'             => (int) $row['tenant_id'],
+			'subscription_id'       => (int) $row['subscription_id'],
+			'site_epoch'            => (int) $row['site_epoch'],
+			'portal_epoch'          => (int) $row['portal_epoch'],
+			'portal_paused'         => false,
+			'credential_generation' => (string) $row['credential_generation'],
+			'security_enabled'      => true,
+			'writes_allowed'        => true,
+			'reasons'               => array(),
+		);
+	}
+
+	/**
+	 * Oldest unsent outbox rows, in commit order. For the sender only.
+	 *
+	 * @param int $limit Max rows (1-50).
+	 * @return array<int,array{id:int,payload:string}>|null Null when unavailable.
+	 */
+	public static function marker_rows( $limit ) {
+		$db = self::connection();
+		if ( null === $db ) {
+			return null;
+		}
+		try {
+			$rows = self::stmt( $db, 'SELECT id, payload FROM ' . self::table( 'marker_outbox' ) . ' ORDER BY id LIMIT ' . max( 1, min( 50, (int) $limit ) ), array() )->fetchAll( PDO::FETCH_ASSOC );
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			return null;
+		}
+		return array_map( static function ( $r ) {
+			return array( 'id' => (int) $r['id'], 'payload' => (string) $r['payload'] );
+		}, $rows );
+	}
+
+	/**
+	 * Remove exactly the rows a verified ACK covered.
+	 *
+	 * @param int[] $ids Row ids.
+	 * @return bool
+	 */
+	public static function marker_delete( array $ids ) {
+		$db  = self::connection();
+		$ids = array_values( array_unique( array_map( 'intval', $ids ) ) );
+		if ( null === $db || array() === $ids || count( $ids ) > 50 ) {
+			return false;
+		}
+		try {
+			$d = self::stmt( $db, 'DELETE FROM ' . self::table( 'marker_outbox' ) . ' WHERE id IN (' . implode( ',', array_fill( 0, count( $ids ), '?' ) ) . ')', $ids );
+			return $d->rowCount() === count( $ids );
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			return false;
+		}
 	}
 
 	/**
@@ -1234,7 +1379,7 @@ final class RW_Authority_Publisher {
 	 */
 	private static function table( $kind ) {
 		$prefix = self::prefix();
-		return in_array( $kind, array( 'transitions', 'generations', 'events' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
+		return in_array( $kind, array( 'transitions', 'generations', 'events', 'marker_outbox' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
 	}
 
 	/**

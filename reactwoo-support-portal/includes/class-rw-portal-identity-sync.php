@@ -188,7 +188,7 @@ class RW_Portal_Identity_Sync {
 	}
 
 	private static function resolve_report_email( $site, array $identity ) {
-		if ( ! empty( $site->report_email ) && $site->report_email !== $site->client_email ) {
+		if ( ! empty( $site->report_email ) && $site->report_email !== $site->client_email && RW_Site_Customer::contact_is_theirs( $site ) ) {
 			return $site->report_email;
 		}
 

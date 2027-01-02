@@ -124,6 +124,7 @@ class RW_Portal_Reports {
 				break;
 			}
 			if ( null !== self::get( (int) $site->id, $ym ) ) {
+				self::index( (int) $site->id, $ym ); // In case a run stopped between the two.
 				continue;
 			}
 			$report = self::build( $site, $ym, $now );
@@ -137,7 +138,10 @@ class RW_Portal_Reports {
 				++$out['held'];
 				continue;
 			}
-			self::save( $report );
+			if ( ! self::save( $report ) ) {
+				++$out['failed'];
+				continue;
+			}
 			self::maybe_email( $fresh, $report );
 			++$out['built'];
 		}
@@ -454,14 +458,13 @@ class RW_Portal_Reports {
 	/**
 	 * Whether a stored report was made for this customer.
 	 *
-	 * @param object $site    Managed site.
-	 * @param string $ym      Month.
-	 * @param int    $user_id Customer.
+	 * @param object                   $site    Managed site.
+	 * @param array<string,mixed>|null $report  The stored report itself: what is checked is what is shown.
+	 * @param int                      $user_id Customer.
 	 * @return bool
 	 */
-	public static function made_for( $site, $ym, $user_id ) {
+	private static function made_for( $site, $report, $user_id ) {
 		$user_id = (int) $user_id;
-		$report  = self::get( (int) $site->id, $ym );
 		if ( $user_id <= 0 || null === $report ) {
 			return false;
 		}
@@ -473,17 +476,36 @@ class RW_Portal_Reports {
 	}
 
 	/**
+	 * Store a new report. A month that already has one keeps it, whoever it
+	 * was made for.
+	 *
 	 * @param array<string,mixed> $report report.v1 naming its customer.
-	 * @return void
+	 * @return bool Whether this very report is now stored.
 	 */
 	public static function save( array $report ) {
 		$site = (int) $report['site']['id'];
 		$ym   = (string) $report['period']['month'];
-		update_option( self::key( $site, $ym ), $report, false );
-		$index = self::months( $site );
-		if ( ! in_array( $ym, $index, true ) ) {
-			$index[] = $ym;
+		if ( ! RW_DB::add_option_once( self::key( $site, $ym ), $report ) || self::get( $site, $ym ) !== $report ) {
+			return false;
 		}
+		self::index( $site, $ym );
+
+		return true;
+	}
+
+	/**
+	 * List a stored month for its site, and drop the oldest beyond the limit.
+	 *
+	 * @param int    $site Site.
+	 * @param string $ym   Month.
+	 * @return void
+	 */
+	private static function index( $site, $ym ) {
+		$index = self::months( $site );
+		if ( in_array( $ym, $index, true ) ) {
+			return;
+		}
+		$index[] = $ym;
 		rsort( $index );
 		foreach ( array_slice( $index, self::KEEP_MONTHS ) as $old ) {
 			delete_option( self::key( $site, $old ) );
@@ -530,11 +552,8 @@ class RW_Portal_Reports {
 		$out     = array();
 		$site_id = (int) $site->id;
 		foreach ( self::months( $site_id ) as $ym ) {
-			if ( ! self::made_for( $site, $ym, $user_id ) ) {
-				continue;
-			}
 			$r = self::get( $site_id, $ym );
-			if ( null === $r ) {
+			if ( ! self::made_for( $site, $r, $user_id ) ) {
 				continue;
 			}
 			$base  = class_exists( 'RW_Portal_Account' ) ? RW_Portal_Account::maintenance_url( (int) $subscription_id ) : '';
@@ -558,11 +577,12 @@ class RW_Portal_Reports {
 	 */
 	public static function requested( $site, $user_id ) {
 		$ym = isset( $_GET['rw_report'] ) ? sanitize_text_field( wp_unslash( $_GET['rw_report'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only view.
-		if ( '' === $ym || ! $site || ! self::can_view( $site, $user_id ) || ! self::made_for( $site, $ym, $user_id ) ) {
+		if ( '' === $ym || ! $site || ! self::can_view( $site, $user_id ) ) {
 			return null;
 		}
+		$report = self::get( (int) $site->id, $ym );
 
-		return self::get( (int) $site->id, $ym );
+		return self::made_for( $site, $report, $user_id ) ? $report : null;
 	}
 
 	/**
@@ -734,6 +754,11 @@ class RW_Portal_Reports {
 	 */
 	public static function maybe_email( $site, array $report ) {
 		if ( '1' !== (string) get_option( self::EMAIL_OPTION, '0' ) || ! class_exists( 'RW_Maintenance_Emails' ) ) {
+			return false;
+		}
+		// The report's own customer, still, and nobody else.
+		$site = RW_Sites::get_site( (int) $site->id );
+		if ( ! $site || ! isset( $report['owner'] ) || (int) $site->subscription_id !== (int) $report['owner']['subscription'] || RW_Site_Customer::current( $site ) !== (int) $report['owner']['customer'] ) {
 			return false;
 		}
 		$to = RW_Maintenance_Emails::recipient_for( $site );

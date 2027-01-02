@@ -119,6 +119,7 @@ delete_option( RW_Hub_Events::NOTICE_OPTION );
 $mw_off = RW_Hub_Events::file( $mw_ev1 );
 rw_test( 'P3-04 the portal files no incident for "still down", and sends nothing by default', array( 'received' => true, 'filed' => false, 'notified' => false ) === $mw_off && array() === $mw_flow && array() === $GLOBALS['rw_mail'] );
 update_option( RW_Hub_Events::NOTICE_OPTION, '1' );
+update_option( 'rw_site_contact_of_4', 61 ); // The address is this customer's own.
 $mw_on   = RW_Hub_Events::file( $mw_ev1 );
 $mw_mail = isset( $GLOBALS['rw_mail'][0] ) ? $GLOBALS['rw_mail'][0] : array();
 rw_test( 'P3-04 turned on, the customer gets a "we\'re on it" email', true === $mw_on['notified'] && 'owner@client.example.com' === $mw_mail['to'] && false !== strpos( $mw_mail['subject'], 'client.example.com is down: we are on it' ) && false !== strpos( $mw_mail['message'], "You don't need to do anything" ) && false !== strpos( $mw_mail['message'], 'ReactWoo Support' ) && false === stripos( $mw_mail['message'], 'mainwp' ) );

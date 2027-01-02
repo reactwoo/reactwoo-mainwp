@@ -24,12 +24,60 @@ class RW_Site_Customer {
 		if ( $sub_id <= 0 || $owner <= 0 || ! function_exists( 'wcs_get_subscription' ) ) {
 			return 0;
 		}
-		if ( function_exists( 'clean_post_cache' ) ) {
-			clean_post_cache( $sub_id );
-		}
-		$sub = wcs_get_subscription( $sub_id );
 
-		return is_object( $sub ) && method_exists( $sub, 'get_user_id' ) && (int) $sub->get_user_id() === $owner ? $owner : 0;
+		return wcs_get_subscription( $sub_id ) && RW_DB::subscription_customer( $sub_id ) === $owner ? $owner : 0;
+	}
+
+	/**
+	 * Note whose contact details a site record now holds. Called wherever
+	 * they are written.
+	 *
+	 * @param int $site_id Managed site.
+	 * @return void
+	 */
+	public static function record_contact( $site_id ) {
+		$site = RW_Sites::get_site( (int) $site_id );
+		if ( $site ) {
+			update_option( 'rw_site_contact_of_' . (int) $site_id, (int) $site->user_id, false );
+		}
+	}
+
+	/**
+	 * Whether the contact details on a site record are its present customer's
+	 * own. Details older than that note count only if the log shows nobody
+	 * else has had the site.
+	 *
+	 * @param object $site Managed site.
+	 * @return bool
+	 */
+	public static function contact_is_theirs( $site ) {
+		$of = (int) get_option( 'rw_site_contact_of_' . (int) $site->id, 0 );
+		if ( $of > 0 ) {
+			return (int) $site->user_id === $of;
+		}
+
+		return true === RW_Audit::only_customer_of_site( (int) $site->id, (int) $site->subscription_id, (int) $site->user_id, time() );
+	}
+
+	/**
+	 * The site with its customer's own contact details: as stored, or from
+	 * their account when the stored ones may be somebody else's.
+	 *
+	 * @param object $site Managed site.
+	 * @return object
+	 */
+	public static function with_own_contact( $site ) {
+		if ( self::contact_is_theirs( $site ) ) {
+			return $site;
+		}
+		$own = clone $site;
+		foreach ( RW_Identity::from_user( (int) $site->user_id ) as $field => $value ) {
+			if ( 'report_enabled' !== $field ) {
+				$own->$field = $value;
+			}
+		}
+
+		return $own;
 	}
 
 	/**

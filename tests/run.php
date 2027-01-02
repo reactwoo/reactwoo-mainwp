@@ -115,6 +115,15 @@ class WP_REST_Response {
 }
 
 class RW_DB {
+	/** @var bool Another request wrote the option first, or the write failed. */
+	public static $refuse_once = false;
+	public static function subscription_customer( $subscription_id ) {
+		$sub = wcs_get_subscription( $subscription_id );
+		return $sub ? $sub->get_user_id() : 0;
+	}
+	public static function add_option_once( $name, $value ) {
+		return ! self::$refuse_once && add_option( $name, $value );
+	}
 	public static function table( $name ) {
 		return 'rw_' . $name;
 	}
@@ -3245,6 +3254,9 @@ if ( ! class_exists( 'RW_Sites' ) ) {
 				if ( (int) $site->id === (int) $site_id ) {
 					foreach ( $identity as $key => $value ) {
 						$site->$key = $value;
+					}
+					if ( isset( $identity['report_email'] ) || isset( $identity['client_email'] ) ) {
+						RW_Site_Customer::record_contact( $site_id ); // As the real class does.
 					}
 				}
 			}

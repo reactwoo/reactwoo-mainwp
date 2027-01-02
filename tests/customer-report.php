@@ -227,6 +227,37 @@ $cr_half  = $cr_run( 71, static function () {
 	$GLOBALS['rw_sub_owner'][9108] = 72;
 } );
 rw_test( 'report isolation: a change while the figures are being fetched stores nothing', array( 0, 0, 1, false ) === $cr_moved && array( 0, 0, 1, false ) === $cr_half );
+$cr_order = array();
+update_option( RW_Portal_Reports::EMAIL_OPTION, '1' );
+update_option( 'rw_site_contact_of_48', 71 );
+$GLOBALS['rw_mail']      = array();
+$cr_mail_fail0           = isset( $GLOBALS['rw_mail_fail'] ) ? $GLOBALS['rw_mail_fail'] : null;
+$GLOBALS['rw_mail_fail'] = false;
+RW_DB::$refuse_once      = true;
+$cr_order[]              = $cr_run( 71 );
+RW_DB::$refuse_once      = false;
+$cr_order[]              = count( $GLOBALS['rw_mail'] );
+rw_test( 'report isolation: a report that was not stored is not counted or emailed', array( array( 0, 1, 0, false ), 0 ) === $cr_order );
+$cr_theirs = null;
+$cr_race   = $cr_run( 71, static function () use ( $cr_mk, $cr_site8, &$cr_theirs ) { // Another request finishes first, for another customer.
+	$cr_mk( $cr_site8, '2026-11', 72 );
+	$cr_theirs = RW_Portal_Reports::get( 48, '2026-11' );
+} );
+rw_test( 'report isolation: a month that already has a report keeps it, and no email goes out', array( 0, 1, 0, true ) === $cr_race && $cr_theirs === RW_Portal_Reports::get( 48, '2026-11' ) && array() === $GLOBALS['rw_mail'] );
+$cr_run( 71 );
+$cr_ok_mail = count( $GLOBALS['rw_mail'] );
+$cr_mine    = RW_Portal_Reports::get( 48, '2026-11' );
+$cr_stale   = clone RW_Sites::$sites[0];
+$cr_sends   = array();
+foreach ( array( array( 71, 72 ), array( 72, 72 ) ) as $cr_now_owner ) {
+	RW_Sites::$sites[0]->user_id   = $cr_now_owner[0];
+	$GLOBALS['rw_sub_owner'][9108] = $cr_now_owner[1];
+	$cr_sends[]                    = RW_Portal_Reports::maybe_email( $cr_stale, $cr_mine );
+}
+rw_test( "report isolation: a report is emailed once, and never after the site or its subscription has moved", 1 === $cr_ok_mail && array( false, false ) === $cr_sends && 1 === count( $GLOBALS['rw_mail'] ) );
+delete_option( RW_Portal_Reports::EMAIL_OPTION );
+$GLOBALS['rw_mail']      = array();
+$GLOBALS['rw_mail_fail'] = $cr_mail_fail0;
 $cr_part = array();
 foreach ( array( true, null ) as $cr_state ) {
 	RW_Audit::$changed_customer = $cr_state;
@@ -235,6 +266,7 @@ foreach ( array( true, null ) as $cr_state ) {
 RW_Audit::$changed_customer = false;
 rw_test( 'report isolation: no report for a month the site changed customer in, or when that cannot be read', array( array( 0, 0, 1, false ), array( 0, 0, 1, false ) ) === $cr_part );
 $GLOBALS['rw_sub_owner'] = array( 9108 => 72, 9101 => 61 );
+update_option( 'rw_site_contact_of_4', 61 );
 rw_test( 'report isolation: no customer email while the two disagree or the subscription cannot be read', '' === RW_Maintenance_Emails::recipient_for( $cr_site8 ) && '' === RW_Maintenance_Emails::recipient_for( (object) array_merge( (array) $cr_site8, array( 'subscription_id' => 9199 ) ) ) && 'owner@client.example.com' === RW_Maintenance_Emails::recipient_for( $cr_site ) );
 RW_Sites::$sites = $cr_keep_sites;
 update_option( 'rw_portal_maint_url', $cr_maint_url );
@@ -252,7 +284,10 @@ update_option( RW_Portal_Reports::EMAIL_OPTION, '1' );
 update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '1' );
 update_user_meta( 61, RW_Agency_Branding::PROFILE_META, array( 'name' => 'Acme Web', 'support_name' => 'Acme Support' ) );
 $cr_branded = RW_Portal_Reports::compose( $cr_site, '2026-11', $cr_tz, $cr_data, $cr_t, $cr_now );
-$cr_sent    = RW_Portal_Reports::maybe_email( $cr_site, $cr_branded );
+$cr_branded['owner'] = $cr_report['owner'];
+RW_Sites::$sites     = array( $cr_site );
+$cr_sent             = RW_Portal_Reports::maybe_email( $cr_site, $cr_branded );
+RW_Sites::$sites     = $cr_keep_sites;
 $cr_mail    = isset( $GLOBALS['rw_mail'][0] ) ? $GLOBALS['rw_mail'][0] : array();
 rw_test( 'P3-08 turned on, the email has a summary and a link, signed by the agency, no attachment', true === $cr_sent && 'owner@client.example.com' === $cr_mail['to'] && 'November 2026 report for client.example.com' === $cr_mail['subject'] && false !== strpos( $cr_mail['message'], 'Uptime: ' ) && false !== strpos( $cr_mail['message'], 'rw_report=2026-11' ) && false !== strpos( $cr_mail['message'], 'Acme Support' ) && false === strpos( $cr_mail['message'], 'ReactWoo' ) && false === stripos( $cr_mail['message'], 'mainwp' ) && false === strpos( $cr_mail['message'], 'Not measured yet' ) && 'Acme Web' === $cr_branded['brand']['name'] );
 update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '' );
@@ -260,6 +295,33 @@ delete_option( RW_Portal_Reports::EMAIL_OPTION );
 $GLOBALS['rw_mail']      = array();
 $GLOBALS['rw_mail_fail'] = $cr_mail_fail;
 unset( $GLOBALS['rw_sub_owner'] );
+
+// Contact details left behind by a change nobody recorded.
+$rw_left = (object) array( 'id' => 77, 'user_id' => 77, 'subscription_id' => 9177, 'status' => 'connected', 'site_url' => 'https://left.example.com', 'report_enabled' => 1 );
+$rw_kept = array( RW_Sites::$sites, get_option( 'rw_portal_maint_url' ), get_option( 'rw_portal_maint_secret' ), RW_Audit::$only_customer );
+update_option( 'rw_portal_maint_url', 'https://maint.example.com' );
+update_option( 'rw_portal_maint_secret', 'test-secret' );
+RW_Audit::$only_customer = false;
+foreach ( array( 'known to be another customer\'s' => 8, 'of unknown origin' => 0 ) as $rw_case => $rw_of ) {
+	RW_Sites::$sites = array( clone $rw_left );
+	foreach ( array( 'client_name' => 'Old Customer', 'client_email' => 'old@old-customer.example.com', 'report_email' => 'reports@old-customer.example.com' ) as $rw_k => $rw_v ) {
+		RW_Sites::$sites[0]->$rw_k = $rw_v;
+	}
+	update_option( 'rw_site_contact_of_' . $rw_left->id, $rw_of );
+	$rw_to                  = RW_Maintenance_Emails::recipient_for( RW_Sites::$sites[0] );
+	$GLOBALS['rw_requests'] = array();
+	RW_Maint_Client::enroll_site( RW_Sites::$sites[0] );
+	$rw_sent = end( $GLOBALS['rw_requests'] );
+	rw_test( "contact details {$rw_case} are not used for email or sent to the hub", 'ada@example.com' === $rw_to && false !== strpos( $rw_sent['args']['body'], 'ada@example.com' ) && false === strpos( $rw_sent['args']['body'], 'old-customer' ) && false === strpos( $rw_sent['args']['body'], 'Old Customer' ) );
+	RW_Portal_Identity_Sync::handle_profile_update( 77 );
+	rw_test( "and a profile update replaces contact details {$rw_case}", 'ada@example.com' === RW_Sites::$sites[0]->report_email && 'ada@example.com' === RW_Sites::$sites[0]->client_email );
+	RW_Sites::$sites[0]->report_email = 'chosen@example.com';
+	rw_test( "after which the customer's own choice is used again ({$rw_case})", 'chosen@example.com' === RW_Maintenance_Emails::recipient_for( RW_Sites::$sites[0] ) );
+}
+RW_Sites::$sites = $rw_kept[0];
+update_option( 'rw_portal_maint_url', $rw_kept[1] );
+update_option( 'rw_portal_maint_secret', $rw_kept[2] );
+RW_Audit::$only_customer = $rw_kept[3];
 
 // Templates: page and print page, escaped, sourced, no MainWP.
 $rw_report = $cr_v;

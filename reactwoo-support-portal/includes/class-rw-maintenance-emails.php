@@ -153,6 +153,7 @@ class RW_Maintenance_Emails {
 			RW_Site_Customer::flag( $site, 'email' );
 			return '';
 		}
+		$site = RW_Site_Customer::with_own_contact( $site );
 		if ( ! empty( $site->report_email ) && is_email( $site->report_email ) ) {
 			return $site->report_email;
 		}

@@ -40,6 +40,14 @@ final class HO_Wpdb {
 		$s = $this->go( $q );
 		return false === $s ? false : ( preg_match( '/^(UPDATE|INSERT|DELETE)/', $q ) ? $s->rowCount() : true );
 	}
+	public function update( $table, array $data, array $where, $formats = null, $where_formats = null ) {
+		unset( $formats, $where_formats );
+		$set = array();
+		foreach ( $data as $k => $v ) {
+			$set[] = $k . ' = ' . ( null === $v ? 'NULL' : $this->pdo->quote( (string) $v ) );
+		}
+		return $this->query( "UPDATE {$table} SET " . implode( ', ', $set ) . ' WHERE ' . key( $where ) . ' = ' . (int) current( $where ) );
+	}
 	public function get_var( $q ) {
 		$s = $this->go( $q );
 		$v = $s ? $s->fetchColumn() : false;

@@ -104,6 +104,16 @@ class RW_Tokens {
 		return '' === $opened['value'] ? false : $opened['value'];
 	}
 
+	/**
+	 * Forget a site's key for good.
+	 *
+	 * @param int $site_id Site ID.
+	 * @return void
+	 */
+	public static function delete_site_secret( $site_id ) {
+		delete_option( self::secret_option_key( $site_id ) );
+	}
+
 	public static function cleanup_expired_tokens() {
 		global $wpdb;
 

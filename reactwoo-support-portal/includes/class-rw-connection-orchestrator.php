@@ -477,18 +477,18 @@ class RW_Connection_Orchestrator {
 		}
 
 		$site   = RW_Sites::get_site( (int) $site->id );
-		$enroll = RW_Maint_Client::enroll_site(
-			$site,
-			array(
-				'connection' => array(
-					'admin'     => $admin,
-					'uniqueid'  => $uniqueid,
-					'auth_mode' => 'unique_id',
-				),
-				'maintenance_entitlements' => self::public_entitlements( $entitlement ),
+		$extra  = array(
+			'connection' => array(
+				'admin'     => $admin,
+				'uniqueid'  => $uniqueid,
+				'auth_mode' => 'unique_id',
 			),
-			'conn-' . $attempt->public_id
+			'maintenance_entitlements' => self::public_entitlements( $entitlement ),
 		);
+		// Dormant: the class is not loaded until customer reconnection is activated.
+		$enroll = class_exists( 'RW_Site_Switch', false ) && RW_Site_Switch::waiting_for( (int) $site->id )
+			? RW_Site_Switch::begin( (int) $site->id, (string) $attempt->public_id, $extra )
+			: RW_Maint_Client::enroll_site( $site, $extra, 'conn-' . $attempt->public_id );
 		$uniqueid = '';
 
 		$operational = ! is_wp_error( $enroll )

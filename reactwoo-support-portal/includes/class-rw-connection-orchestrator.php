@@ -40,6 +40,10 @@ class RW_Connection_Orchestrator {
 			if ( ! RW_Site_Url::same_site( $site->site_url, $canonical ) ) {
 				return new WP_Error( 'rw_site_url_mismatch', 'Use the website address already saved for this connection.', array( 'status' => 409 ) );
 			}
+			$may = class_exists( 'RW_Site_Replacement', false ) ? RW_Site_Replacement::may_connect( $site ) : true; // Dormant: not loaded.
+			if ( is_wp_error( $may ) ) {
+				return $may;
+			}
 		} else {
 			$split = RW_Sites::slot_split_for_subscription( $subscription_id );
 			$site  = null;
@@ -59,6 +63,11 @@ class RW_Connection_Orchestrator {
 					$site = $row;
 					break;
 				}
+			}
+
+			$may = $site && class_exists( 'RW_Site_Replacement', false ) ? RW_Site_Replacement::may_connect( $site ) : true; // Dormant: not loaded.
+			if ( is_wp_error( $may ) ) {
+				return $may;
 			}
 
 			if ( ! $site ) {
@@ -364,6 +373,11 @@ class RW_Connection_Orchestrator {
 		$site = RW_Sites::get_site( (int) $attempt->managed_site_id );
 		if ( ! $site ) {
 			self::finish_redirect( 'Managed site not found.', 'error' );
+		}
+		$may = class_exists( 'RW_Site_Replacement', false ) ? RW_Site_Replacement::may_connect( $site ) : true; // Dormant: not loaded.
+		if ( is_wp_error( $may ) ) { // Retired while the customer was approving.
+			self::mark_attempt_site( $attempt, RW_Connection_State::FAILED, $may->get_error_code(), $may->get_error_message() );
+			self::finish_redirect( $may->get_error_message(), 'error' );
 		}
 
 		$subscription = RW_Subscriptions::validate_subscription_for_user( (int) $attempt->subscription_id, (int) $attempt->user_id );

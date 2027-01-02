@@ -66,11 +66,24 @@ class RW_Sites {
 		}
 		$open = class_exists( 'RW_Connection_Attempts' ) ? RW_Connection_Attempts::open_site_ids( $ids ) : array();
 
-		return RW_Connection_Orchestrator::slot_split( $rows, $open );
+		$split = RW_Connection_Orchestrator::slot_split( $rows, $open );
+
+		// Dormant: the class is not loaded until customer reconnection is activated.
+		return class_exists( 'RW_Site_Replacement', false ) ? RW_Site_Replacement::adjust_split( $split ) : $split;
 	}
 
 	public static function count_other_sites_for_subscription( $subscription_id, $except_site_id ) {
 		global $wpdb;
+
+		if ( class_exists( 'RW_Site_Replacement', false ) ) { // Dormant, as above.
+			$others = array_filter(
+				(array) self::get_sites_by_subscription( (int) $subscription_id ),
+				static function ( $r ) use ( $except_site_id ) {
+					return 'disconnected' !== $r->status && (int) $r->id !== (int) $except_site_id;
+				}
+			);
+			return count( RW_Site_Replacement::without_replaced( $others ) );
+		}
 
 		$table = RW_DB::table( 'managed_sites' );
 

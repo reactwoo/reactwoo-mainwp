@@ -16,6 +16,7 @@ define( 'MS_KEY', str_repeat( 'k', 40 ) ); // Synthetic fixture (same shape as A
 
 final class RW_Authority_Publisher {
 	const MARKER_SCHEMA = 'security.authority-marker/v1';
+	const RETIREMENT_SCHEMA = 'security.authority-site-retirement/v1';
 	public static $on      = true;
 	public static $rows    = array();
 	public static $deleted = array();
@@ -80,6 +81,15 @@ RW_Authority_Marker_Sender::$key_reader = function () {
 RW_Authority_Marker_Sender::$url_reader = function () {
 	return 'https://api.example.test';
 };
+
+// Site retirement: its own schema, site scope, no stamp.
+$ms_ret  = static function ( array $change = array() ) {
+	$m = array_merge( array( 'schema' => 'security.authority-site-retirement/v1', 'seq' => 9, 'scope' => 'site', 'state' => 'retire', 'installation_id' => MS_ID, 'portal_site_id' => 42, 'site_epoch' => 101, 'portal_epoch' => 3, 'stamp' => null ), $change );
+	return RW_Authority_Marker_Sender::body( MS_ID, array( array( 'id' => 1, 'payload' => json_encode( $m, JSON_UNESCAPED_SLASHES ) ) ) );
+};
+ms_test( 'a site retirement is sent byte for byte', is_string( $ms_ret() ) && false !== strpos( $ms_ret(), '"marker":{"schema":"security.authority-site-retirement/v1","seq":9,"scope":"site","state":"retire",' ) );
+$ms_bad = array( array( 'schema' => 'security.authority-marker/v1' ), array( 'state' => 'revoke' ), array( 'scope' => 'portal' ), array( 'stamp' => array( 'tenant_id' => 1 ) ) );
+ms_test( 'a mixed retirement and ordinary marker blocks the queue', array( null, null, null, null ) === array_map( $ms_ret, $ms_bad ) );
 
 // Dormant gates.
 RW_Authority_Publisher::$on = false;

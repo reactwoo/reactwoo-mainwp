@@ -126,8 +126,7 @@ final class RW_Authority_Marker_Sender {
 		foreach ( $rows as $r ) {
 			$m = json_decode( $r['payload'], true, 6 );
 			if ( $r['id'] <= $prev || ! is_array( $m ) || json_encode( $m, JSON_UNESCAPED_SLASHES ) !== $r['payload'] ||
-				RW_Authority_Publisher::MARKER_SCHEMA !== ( $m['schema'] ?? null ) || $installation !== ( $m['installation_id'] ?? null ) ||
-				! in_array( $m['scope'] ?? null, array( 'portal', 'installation', 'site' ), true ) || ! in_array( $m['state'] ?? null, array( 'grant', 'revoke' ), true ) ) {
+				$installation !== ( $m['installation_id'] ?? null ) || ! self::known( $m ) ) {
 				return null;
 			}
 			$prev  = $r['id'];
@@ -135,6 +134,21 @@ final class RW_Authority_Marker_Sender {
 		}
 		$body = json_encode( array( 'schema' => self::BATCH_SCHEMA, 'installation_id' => $installation, 'rows' => $out ), JSON_UNESCAPED_SLASHES );
 		return is_string( $body ) && strlen( $body ) <= 131072 ? $body : null;
+	}
+
+	/**
+	 * An ordinary marker, or a site retirement under its own schema. Nothing
+	 * may claim retirement under the ordinary one, or the reverse.
+	 *
+	 * @param array<string,mixed> $m Decoded payload.
+	 * @return bool
+	 */
+	private static function known( array $m ) {
+		if ( RW_Authority_Publisher::RETIREMENT_SCHEMA === ( $m['schema'] ?? null ) ) {
+			return 'site' === ( $m['scope'] ?? null ) && 'retire' === ( $m['state'] ?? null ) && array_key_exists( 'stamp', $m ) && null === $m['stamp'];
+		}
+		return RW_Authority_Publisher::MARKER_SCHEMA === ( $m['schema'] ?? null ) &&
+			in_array( $m['scope'] ?? null, array( 'portal', 'installation', 'site' ), true ) && in_array( $m['state'] ?? null, array( 'grant', 'revoke' ), true );
 	}
 
 	/**

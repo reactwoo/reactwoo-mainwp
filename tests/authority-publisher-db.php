@@ -81,7 +81,7 @@ if ( isset( $argv[1] ) && in_array( $argv[1], array( '--release', '--operator-re
 	$GLOBALS['pd_child'] = true;
 }
 if ( empty( $GLOBALS['pd_child'] ) ) {
-	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox' ) as $t ) {
+	foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox', 'wp_rw_authority_site_tenants' ) as $t ) {
 		$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 	}
 	foreach ( RW_Authority_Publisher::schema( 'wp_' ) as $ddl ) {
@@ -839,6 +839,61 @@ RW_Authority_Publisher::$marker_outbox = null;
 pd_test( 'MK marker_resync() does nothing while the outbox is off', false === RW_Authority_Publisher::marker_resync() );
 $admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
 
+// ---- Site ownership (RW-AUTH-2027-01-02-01: A and S1) ----
+$pd_raw   = static function ( $id ) {
+	return pd_connect()->query( 'SELECT tenant_id, subscription_id, writes_allowed FROM wp_rwf_sec_authority_site WHERE site_id = ' . (int) $id )->fetch( PDO::FETCH_ASSOC );
+};
+$pd_ten   = static function ( $id ) {
+	return pd_connect()->query( 'SELECT tenant_id, retired_at FROM wp_rw_authority_site_tenants WHERE site_id = ' . (int) $id )->fetch( PDO::FETCH_ASSOC );
+};
+$pd_allow = static function ( $id ) {
+	return true === pd_admit( pd_stamp( $id ) );
+};
+$admin->exec( "INSERT INTO pd_subs (id, status) VALUES (950, 'active'), (951, 'active'), (952, 'active')" );
+$admin->exec( "INSERT INTO wp_rw_managed_sites (id, user_id, subscription_id, status) VALUES (71, 40, 950, 'connected'), (72, 40, 950, 'connected'), (73, 40, 950, 'connected'), (74, 40, 950, 'connected')" );
+$admin->exec( "INSERT INTO wp_rw_security_sites (managed_site_id, enabled, connector_state) VALUES (71, 1, 'available'), (72, 1, 'available'), (73, 0, 'available'), (74, 1, 'available')" );
+RW_Authority_Publisher::$marker_outbox = true;
+foreach ( array( 71, 72, 73, 74 ) as $pd_id ) {
+	RW_Authority_Publisher::update_site( $pd_id, array( 'site_name' => 'own' ) );
+}
+pd_test( 'OWN the first grant binds the site id to its customer; a site never granted stays unbound', $pd_allow( 71 ) && 40 === (int) $pd_ten( 71 )['tenant_id'] && null === $pd_ten( 71 )['retired_at'] && false === $pd_allow( 73 ) && false === $pd_ten( 73 ) );
+pd_test( 'OWN S1 the same customer may change subscription and keeps its grant', true === RW_Authority_Publisher::update_site( 71, array( 'subscription_id' => 951 ) ) && $pd_allow( 71 ) && 951 === (int) $pd_raw( 71 )['subscription_id'] && false === RW_Authority_Publisher::site_retired( 71 ) );
+$pd_old = pd_stamp( 71 );
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+pd_test( 'OWN A a customer change (the update_user_by_subscription path) commits, retires the site id and denies it', 1 === RW_Authority_Publisher::update_sites( array( 71 ), array( 'user_id' => 41 ) ) && 41 === (int) pd_val( 'SELECT user_id FROM wp_rw_managed_sites WHERE id = 71' ) && true === RW_Authority_Publisher::site_retired( 71 ) && false === $pd_allow( 71 ) && false === pd_admit( $pd_old ) );
+pd_test( 'OWN the old site id never carries the new customer: authority row unchanged, markers only revoke', 40 === (int) $pd_raw( 71 )['tenant_id'] && 951 === (int) $pd_raw( 71 )['subscription_id'] && 0 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_marker_outbox WHERE state = 'grant'" ) && 2 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_marker_outbox WHERE state = 'revoke' AND site_id = 71" ) );
+pd_test( 'OWN A to B to A stays retired, through later writes, a portal window and a resync', 1 === RW_Authority_Publisher::update_sites( array( 71 ), array( 'user_id' => 40 ) ) && true === RW_Authority_Publisher::update_site( 71, array( 'subscription_id' => 950 ) ) && true === RW_Authority_Publisher::maintenance_end( RW_Authority_Publisher::maintenance_begin( 'own' ) ) && true === RW_Authority_Publisher::marker_resync() && false === $pd_allow( 71 ) && 0 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_marker_outbox WHERE state = 'grant' AND site_id = 71" ) );
+pd_test( 'OWN other sites of the first customer are unaffected, and the event is recorded once', $pd_allow( 72 ) && 1 === (int) pd_val( "SELECT COUNT(*) FROM wp_rw_authority_events WHERE code = 'site_retired' AND site_id = 71" ) );
+pd_test( 'OWN a site that was never granted may change customer, then binds to the new one', true === RW_Authority_Publisher::update_site( 73, array( 'user_id' => 41 ) ) && true === RW_Authority_Publisher::set_security( 73, array( 'enabled' => 1 ) ) && $pd_allow( 73 ) && 41 === (int) $pd_ten( 73 )['tenant_id'] );
+// Overlap: A -> B commits, and B -> A commits before either run publishes.
+$pd_open = new ReflectionMethod( 'RW_Authority_Publisher', 't1' );
+$pd_open->setAccessible( true );
+$pd_tok = $pd_open->invoke( null, RW_Authority_Publisher::connection(), array( 'type' => 'site', 'site_id' => 72 ), 'own-overlap' );
+RW_Authority_Publisher::update_site( 72, array( 'user_id' => 41 ) );
+RW_Authority_Publisher::update_site( 72, array( 'user_id' => 40 ) );
+RW_Authority_Publisher::release( $pd_tok );
+pd_test( 'OWN overlapping A to B to A writes that publish once, from A, are still retired', 0 === (int) pd_val( 'SELECT COUNT(*) FROM wp_rw_authority_transitions' ) && 40 === (int) pd_val( 'SELECT user_id FROM wp_rw_managed_sites WHERE id = 72' ) && true === RW_Authority_Publisher::site_retired( 72 ) && false === $pd_allow( 72 ) );
+// Direct SQL inside a window never passes a typed writer: publication catches it.
+$pd_w = RW_Authority_Publisher::maintenance_begin( 'own-sql' );
+$admin->exec( 'UPDATE wp_rw_managed_sites SET user_id = 41 WHERE id = 74' );
+RW_Authority_Publisher::maintenance_end( $pd_w );
+pd_test( 'OWN a customer change by direct SQL in a maintenance window is retired at publication', true === RW_Authority_Publisher::site_retired( 74 ) && false === $pd_allow( 74 ) );
+// A customer change that does not commit retires nothing.
+$pd_before = $pd_ten( 73 );
+RW_Authority_Publisher::$barrier = static function ( $step ) {
+	if ( 't2_locked' === $step ) {
+		RW_Authority_Publisher::$barrier = null;
+		throw new RuntimeException( 'source_failed' );
+	}
+};
+pd_test( 'OWN a failed customer write retires nothing and keeps the grant', false === RW_Authority_Publisher::update_site( 73, array( 'user_id' => 42 ) ) && $pd_before === $pd_ten( 73 ) && $pd_allow( 73 ) );
+RW_Authority_Publisher::$barrier = null;
+$admin->exec( 'RENAME TABLE wp_rw_authority_site_tenants TO pd_scratch_tenants' );
+pd_test( 'OWN without the ownership table every writer is refused and nothing changes (fail closed)', null === RW_Authority_Publisher::connection() && false === RW_Authority_Publisher::update_site( 73, array( 'user_id' => 42 ) ) && 41 === (int) pd_val( 'SELECT user_id FROM wp_rw_managed_sites WHERE id = 73' ) && null === RW_Authority_Publisher::site_retired( 73 ) );
+$admin->exec( 'RENAME TABLE pd_scratch_tenants TO wp_rw_authority_site_tenants' );
+RW_Authority_Publisher::$marker_outbox = null;
+$admin->exec( 'DELETE FROM wp_rw_authority_marker_outbox' );
+
 // ---- Maintenance windows (migrations, direct SQL) ----
 $pd_s81 = pd_stamp( 81 );
 $pd_s83 = pd_stamp( 83 );
@@ -900,7 +955,7 @@ pd_test( 'a shared table missing an approved column is refused', null === RW_Aut
 $admin->exec( 'ALTER TABLE wp_rwf_sec_authority_site ADD COLUMN open_transitions int unsigned NOT NULL DEFAULT 0' );
 pd_test( 'with the schema restored, writers work again', null !== RW_Authority_Publisher::connection() && true === RW_Authority_Publisher::update_site( 81, array( 'site_name' => 'restored' ) ) );
 
-foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox' ) as $t ) {
+foreach ( array( 'wp_rwf_sec_authority_portal', 'wp_rwf_sec_authority_installation', 'wp_rwf_sec_authority_site', 'wp_rw_authority_transitions', 'wp_rw_authority_generations', 'wp_rw_managed_sites', 'wp_rw_security_sites', 'wp_options', 'pd_scratch', 'pd_tr_hidden', 'pd_subs', 'wp_rw_authority_events', 'wp_rw_authority_marker_outbox', 'wp_rw_authority_site_tenants' ) as $t ) {
 	$admin->exec( "DROP TABLE IF EXISTS {$t}" );
 }
 if ( $GLOBALS['pd_fail'] > 0 ) {

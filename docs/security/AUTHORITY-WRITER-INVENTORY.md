@@ -40,4 +40,16 @@ Nothing accepts an arbitrary callback, DDL or commit.
 
 ## API authority markers (dormant; decision RW-AUTH-2027-01-01-02, piece 1)
 
-With `RW_AUTHORITY_MARKER_OUTBOX` set to true (default off), every publisher transaction that changes authority rows also inserts a snapshot into `rw_authority_marker_outbox`, on the same PDO and in the same transaction. That covers T1 denies (site, portal, installation), site publication (T3 and `republish_all`), the portal grant, and key adoption. If the outbox is enabled but unavailable, the authority change rolls back (fail closed). A site grant carries the exact canonical stamp, and anything non-affirmative is a `revoke`. `RW_Authority_Marker_Sender::send_once()` is never scheduled. It sends the oldest rows in commit order using the existing portal → API signature and deletes them only after a verified, attempt-bound ACK. Applying markers in the API (piece 2) is owned by ChatGPT.
+With `RW_AUTHORITY_MARKER_OUTBOX` set to true (default off), every publisher transaction that changes authority rows also inserts a snapshot into `rw_authority_marker_outbox`, on the same PDO and in the same transaction. That covers T1 denies (site, portal, installation), site publication (T3 and `republish_all`), the portal grant, and key adoption. If the outbox is enabled but unavailable, the authority change rolls back (fail closed). A site grant carries the exact canonical stamp, and anything non-affirmative is a `revoke`. `RW_Authority_Marker_Sender::send_once()` is never scheduled. It sends the oldest rows in commit order using the existing portal → API signature and deletes them only after a verified, attempt-bound ACK. The API side is API #69–#71.
+
+## Site ownership (dormant; vote RW-AUTH-2027-01-02-01, A and S1)
+
+API receipts and Flow findings are keyed by managed-site id, so an id must never serve two customers.
+
+- **Binding:** the first grant records the site's customer in `rw_authority_site_tenants`. An id that was never granted is not bound and may change customer freely.
+- **Different customer:** the id is retired permanently, even if the first customer returns. The portal record still changes customer, but security authority for that id is only ever denied, and the new customer's identifiers never reach its authority row or markers. `rw_authority_events` records `site_retired` once; `site_retired( $site_id )` reads the state. The new customer needs a **new managed-site record** and a fresh scan.
+- **Same customer, new subscription:** an ordinary fenced change.
+- **Where it is checked:** in the T2 transaction of a customer change (`update_site()` / `update_sites()`, which `RW_Sites::update_user_by_subscription()` uses), and again at every publication, which also covers direct SQL in a maintenance window.
+- **Not covered:** direct SQL that changes a customer and back again within one maintenance window leaves no trace to detect.
+- **Needs the table:** if `rw_authority_site_tenants` is missing, every publisher write is refused. Only the test fixture creates it. Any grant that already exists when the table is added binds to the site's customer at its next publication, so create it before the first grant.
+- **No customer-facing step yet:** nothing in the portal prompts for the new site record.

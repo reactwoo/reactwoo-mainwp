@@ -87,6 +87,18 @@ rw_test( 'disconnect removes the site from MainWP', ! is_wp_error( $dl_res ) && 
 rw_test( 'and forgets the MainWP id, so re-enrolment adds one fresh site', 0 === $dl_bsite->mainwp_site_id && in_array( 'mainwp_site_removed', $dl_evs, true ) );
 
 $dl_mw_calls = array();
+RW_Maint_Audit::$events = array();
+$dl_bsite3 = (object) array( 'id' => 8, 'portal_site_id' => 74, 'subscription_id' => 900, 'user_id' => 12, 'mainwp_site_id' => 32 );
+RW_Maint_Sites::$shared = true;
+$dl_kept = RW_Maint_MainWP_Client::disconnect_site( $dl_bsite3 );
+rw_test( 'a MainWP entry another site id is working with is kept; this id only lets go', ! is_wp_error( $dl_kept ) && array() === $dl_mw_calls && 0 === $dl_bsite3->mainwp_site_id && array( 'mainwp_site_kept' ) === array_column( RW_Maint_Audit::$events, 'event' ) );
+RW_Maint_Sites::$shared    = null;
+$dl_bsite3->mainwp_site_id = 32;
+$dl_kept                   = RW_Maint_MainWP_Client::disconnect_site( $dl_bsite3 );
+RW_Maint_Sites::$shared    = false;
+rw_test( 'when that cannot be read, nothing is removed', is_wp_error( $dl_kept ) && array() === $dl_mw_calls && 32 === $dl_bsite3->mainwp_site_id );
+
+$dl_mw_calls = array();
 $dl_mw_fail  = true;
 RW_Maint_Audit::$events = array();
 $dl_bsite2 = (object) array( 'id' => 6, 'portal_site_id' => 72, 'subscription_id' => 900, 'user_id' => 12, 'mainwp_site_id' => 33 );

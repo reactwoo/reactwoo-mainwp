@@ -232,7 +232,18 @@ class RW_Maint_Client {
 	/**
 	 * Bridge actions that change customer sites; refused while paused.
 	 */
-	const PAUSE_BLOCKED_ACTIONS = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan' );
+	const PAUSE_BLOCKED_ACTIONS = array( 'enroll', 'resume', 'reconnect', 'backup', 'run-updates', 'security-scan', 'site-handover' );
+
+	/**
+	 * Dormant: ask the hub to move a website to its new site id. The hub has
+	 * no such route until customer reconnection is activated.
+	 *
+	 * @param array<string,mixed> $payload maint.site-handover/v1.
+	 * @return array<string,mixed>|WP_Error
+	 */
+	public static function hand_over_site( array $payload ) {
+		return self::post( 'site-handover', $payload );
+	}
 
 	private static function post( $action, array $payload, $idempotency_key = '' ) {
 		if ( class_exists( 'RW_Portal_Settings' ) && RW_Portal_Settings::remote_actions_paused()

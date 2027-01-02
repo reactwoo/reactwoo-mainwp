@@ -43,4 +43,4 @@ jobs:
           RW_AUTHORITY_TEST_USER: root
           RW_AUTHORITY_TEST_PASS: fixture-only
           RW_AUTHORITY_TEST_REQUIRED: '1'
-        run: php tests/authority-publisher-db.php && php tests/site-handover-db.php && php tests/site-replacement-db.php
+        run: php tests/authority-publisher-db.php && php tests/site-handover-db.php && php tests/site-replacement-db.php && php tests/site-switch-db.php

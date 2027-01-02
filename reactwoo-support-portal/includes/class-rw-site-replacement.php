@@ -12,7 +12,8 @@
  * orchestrator do nothing while the class is not loaded.
  *
  * States: pending (created, not connected; may be cancelled), switching (the
- * hub may have been told; only forwards from here), complete.
+ * hub may have been told; only forwards from here), held (stopped as unsafe,
+ * staff must look), complete. RW_Site_Switch moves it along.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -21,7 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class RW_Site_Replacement {
 	/** @return string */
-	private static function table() {
+	public static function table() {
 		return RW_DB::table( 'site_replacements' );
 	}
 
@@ -33,7 +34,7 @@ class RW_Site_Replacement {
 	public static function install() {
 		global $wpdb;
 
-		$wpdb->query( 'CREATE TABLE IF NOT EXISTS ' . self::table() . " (old_site_id BIGINT UNSIGNED NOT NULL, new_site_id BIGINT UNSIGNED NOT NULL, user_id BIGINT UNSIGNED NOT NULL, subscription_id BIGINT UNSIGNED NOT NULL, state ENUM('pending','switching','complete') NOT NULL DEFAULT 'pending', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (old_site_id), UNIQUE KEY new_site_id (new_site_id)) ENGINE=InnoDB" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- own table, constants only.
+		$wpdb->query( 'CREATE TABLE IF NOT EXISTS ' . self::table() . " (old_site_id BIGINT UNSIGNED NOT NULL, new_site_id BIGINT UNSIGNED NOT NULL, user_id BIGINT UNSIGNED NOT NULL, subscription_id BIGINT UNSIGNED NOT NULL, state ENUM('pending','switching','held','complete') NOT NULL DEFAULT 'pending', attempt VARCHAR(64) NOT NULL DEFAULT '', tries INT UNSIGNED NOT NULL DEFAULT 0, switching_at DATETIME DEFAULT NULL, next_at DATETIME DEFAULT NULL, lease_token CHAR(32) DEFAULT NULL, lease_until DATETIME DEFAULT NULL, alerted TINYINT UNSIGNED NOT NULL DEFAULT 0, last_code VARCHAR(64) NOT NULL DEFAULT '', created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL, PRIMARY KEY (old_site_id), UNIQUE KEY new_site_id (new_site_id)) ENGINE=InnoDB" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- own table, constants only.
 
 		return self::ready();
 	}
@@ -51,8 +52,8 @@ class RW_Site_Replacement {
 
 	/**
 	 * Whether a record may go through the ordinary connection journey. A
-	 * retired one may not: the website needs a new record. Nor may that new
-	 * record, until the switch-over that must follow it is built (step 3).
+	 * retired one may not: the website needs a new record. Its
+	 * new record may, if the switch-over that must follow is loaded too.
 	 *
 	 * @param object $site Managed site.
 	 * @return true|WP_Error
@@ -65,7 +66,7 @@ class RW_Site_Replacement {
 
 		if ( ! $retired ) {
 			$pairs = self::pairs( array( (int) $site->id ) );
-			return array() === $pairs ? true : new WP_Error( 'rw_reconnect_not_ready', 'This website can’t be reconnected yet. Contact support.', array( 'status' => 503 ) );
+			return array() === $pairs || ( is_array( $pairs ) && class_exists( 'RW_Site_Switch', false ) ) ? true : new WP_Error( 'rw_reconnect_not_ready', 'This website can’t be reconnected yet. Contact support.', array( 'status' => 503 ) );
 		}
 
 		return new WP_Error( 'rw_reconnect_needed', 'This website needs to be reconnected to your account before security monitoring can resume.', array( 'status' => 409 ) );

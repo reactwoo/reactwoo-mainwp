@@ -34,6 +34,7 @@ class RW_Portal_Reports {
 	const EMAIL_OPTION = 'rw_portal_reports_email';
 	const PER_RUN      = 10;
 	const KEEP_MONTHS  = 13;
+	const RECORDED     = 'rw_portal_report_customers_recorded';
 	const DONE         = array( 'resolved', 'closed', 'released' );
 
 	/**
@@ -100,6 +101,7 @@ class RW_Portal_Reports {
 	 * @return void
 	 */
 	public static function run_monthly() {
+		self::record_existing();
 		self::catch_up( time() );
 	}
 
@@ -381,8 +383,33 @@ class RW_Portal_Reports {
 	}
 
 	/**
-	 * Before a site changes customer: record who its existing reports were
-	 * made for. Reports built before this record existed have none.
+	 * Once after an update: record the customer of reports built before that
+	 * was stored, so a later change made any other way cannot move them.
+	 *
+	 * @return bool Whether every site has been covered.
+	 */
+	public static function record_existing() {
+		if ( get_option( self::RECORDED ) ) {
+			return true;
+		}
+		if ( ! class_exists( 'RW_Sites' ) ) {
+			return false;
+		}
+		list( $sites, $total ) = RW_Sites::query_sites( array(), 5000, 0 );
+		if ( ! is_array( $sites ) || count( $sites ) < (int) $total ) {
+			return false;
+		}
+		foreach ( $sites as $site ) {
+			self::keep_for_current_customer( $site );
+		}
+		update_option( self::RECORDED, '1', false );
+
+		return true;
+	}
+
+	/**
+	 * Record who a site's existing reports were made for, where that is known.
+	 * One that may be an earlier customer's stays unrecorded, and so hidden.
 	 *
 	 * @param object $site Managed site, still with its current owner.
 	 * @return void
@@ -391,11 +418,13 @@ class RW_Portal_Reports {
 		$map   = self::customers( (int) $site->id );
 		$owner = isset( $site->user_id ) ? (int) $site->user_id : 0;
 		foreach ( self::months( (int) $site->id ) as $ym ) {
-			if ( ! isset( $map[ $ym ] ) ) {
+			if ( ! isset( $map[ $ym ] ) && self::made_for( $site, $ym, $owner ) ) {
 				$map[ $ym ] = $owner;
 			}
 		}
-		update_option( 'rw_portal_report_customers_' . (int) $site->id, $map, false );
+		if ( $map ) {
+			update_option( 'rw_portal_report_customers_' . (int) $site->id, $map, false );
+		}
 	}
 
 	/**

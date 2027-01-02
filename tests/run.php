@@ -3183,6 +3183,10 @@ if ( ! class_exists( 'RW_Sites' ) ) {
 			return $found;
 		}
 
+		public static function query_sites( array $filters, $limit, $offset ) {
+			unset( $filters );
+			return array( array_slice( self::$sites, $offset, $limit ), count( self::$sites ) );
+		}
 		public static function get_sites_by_subscription( $subscription_id ) {
 			return array_values( array_filter( self::$sites, static function ( $s ) use ( $subscription_id ) {
 				return (int) $s->subscription_id === (int) $subscription_id;

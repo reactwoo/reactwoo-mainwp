@@ -139,6 +139,29 @@ $cr_mk( '2026-11', 71 );
 rw_test( 'report isolation: after the move the new customer sees only reports made for them, by link or address', ! $cr_open( $cr_new, '2026-09', 71 ) && ! $cr_open( $cr_new, '2026-10', 71 ) && $cr_open( $cr_new, '2026-11', 71 ) && array( 'November 2026' ) === array_column( RW_Portal_Reports::links( $cr_new, 9101, 71 ), 'month' ) );
 RW_Portal_Reports::keep_for_current_customer( $cr_new );
 rw_test( 'report isolation: a second move does not reassign earlier reports, and a returning customer finds their own', ! $cr_open( $cr_new, '2026-09', 71 ) && $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && ! $cr_open( $cr_old, '2026-11', 61 ) );
+// Reports older than the records: recorded once, and never guessed.
+$cr_legacy = static function ( $id, $owner ) use ( $cr_site, $cr_report ) {
+	$r                    = $cr_report;
+	$r['site']['id']      = $id;
+	$r['period']['month'] = '2026-09';
+	RW_Portal_Reports::save( $r );
+	return (object) array_merge( (array) $cr_site, array( 'id' => $id, 'user_id' => $owner ) );
+};
+$cr_a = $cr_legacy( 45, 61 );
+RW_Audit::$changed_customer = true;
+RW_Portal_Reports::keep_for_current_customer( (object) array_merge( (array) $cr_a, array( 'user_id' => 71 ) ) );
+RW_Audit::$changed_customer = false;
+rw_test( "report isolation: a second move does not record the first customer's older report as the second's", array() === get_option( 'rw_portal_report_customers_45', array() ) );
+$cr_keep_sites   = RW_Sites::$sites;
+RW_Sites::$sites = array( $cr_a );
+$cr_once         = RW_Portal_Reports::record_existing();
+$cr_b            = $cr_legacy( 46, 61 );
+RW_Sites::$sites = array( $cr_a, $cr_b );
+RW_Portal_Reports::record_existing();
+RW_Sites::$sites = $cr_keep_sites;
+rw_test( 'report isolation: after an update older reports are recorded, once', $cr_once && array( '2026-09' => 61 ) === get_option( 'rw_portal_report_customers_45' ) && array() === get_option( 'rw_portal_report_customers_46', array() ) );
+$cr_direct = (object) array_merge( (array) $cr_a, array( 'user_id' => 71 ) );
+rw_test( 'report isolation: a later change with no event and no log entry does not move an older report', ! $cr_open( $cr_direct, '2026-09', 71 ) && array() === RW_Portal_Reports::links( $cr_direct, 9101, 71 ) && $cr_open( $cr_a, '2026-09', 61 ) );
 $GLOBALS['rw_filters']['rw_portal_report_tickets'] = static function () use ( $cr_from ) {
 	return array(
 		array( 'title' => 'Old customer', 'status' => 'resolved', 'changed_at' => $cr_from + 10, 'customer' => 61 ),

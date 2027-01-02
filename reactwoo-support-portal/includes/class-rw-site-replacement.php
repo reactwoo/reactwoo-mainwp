@@ -228,6 +228,32 @@ class RW_Site_Replacement {
 	}
 
 	/**
+	 * The replacement a site is part of, as the old or the new record.
+	 *
+	 * @param int $site_id Site.
+	 * @return array{old:int,new:int,state:string}|null|false Null: none. False: not known.
+	 */
+	public static function find( $site_id ) {
+		$pairs = self::pairs( array( (int) $site_id ) );
+		if ( null === $pairs ) {
+			return false;
+		}
+		$open = null;
+		foreach ( $pairs as $p ) {
+			$found = array(
+				'old'   => (int) $p->old_site_id,
+				'new'   => (int) $p->new_site_id,
+				'state' => (string) $p->state,
+			);
+			if ( 'complete' !== $found['state'] || null === $open ) {
+				$open = $found; // A site replaced twice: the unfinished one matters.
+			}
+		}
+
+		return $open;
+	}
+
+	/**
 	 * Which sites use the plan: a replacement stands in for the retired
 	 * record from the moment it exists, so the two never use two places and
 	 * nobody else can take the one they share.

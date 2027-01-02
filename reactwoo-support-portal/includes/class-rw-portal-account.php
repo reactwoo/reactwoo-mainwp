@@ -728,7 +728,17 @@ class RW_Portal_Account {
 			$classes[] = 'rw-maint-plan-block--dashboard';
 		}
 
+		$rw_reconnect = isset( $rw_view['reconnect'] ) ? $rw_view['reconnect'] : null;
+		if ( is_array( $rw_reconnect ) && $rw_reconnect['whole_page'] ) { // In place of the dashboard, not above it.
+			echo '<article class="rw-maint-plan-block">';
+			include RW_PORTAL_DIR . 'templates/partials/reconnect-card.php';
+			echo '</article>';
+			return;
+		}
 		echo '<article class="' . esc_attr( implode( ' ', $classes ) ) . '">';
+		if ( is_array( $rw_reconnect ) ) {
+			include RW_PORTAL_DIR . 'templates/partials/reconnect-card.php';
+		}
 		if ( 'attention' !== $rw_view['state'] && 'connected' !== $rw_view['state'] ) {
 			echo '<header class="rw-maint-plan-block-heading">';
 			echo '<h2>' . esc_html( $host ) . '</h2>';
@@ -1240,6 +1250,8 @@ class RW_Portal_Account {
 			'included_for_site'          => $included_for_site,
 			'show_included_minutes'      => $show_included,
 			'site'            => $site,
+			// Dormant: the class is not loaded until customer reconnection is activated.
+			'reconnect'       => class_exists( 'RW_Site_Reconnect', false ) ? RW_Site_Reconnect::view( (array) $sites, get_userdata( $user_id ), self::subscription_can_connect( $subscription ), $message ) : null,
 			'sites'           => self::site_summaries( $sites ),
 			'state'           => $state,
 			'lifecycle'       => $lifecycle,
@@ -1776,6 +1788,22 @@ class RW_Portal_Account {
 		}
 
 		$action = sanitize_key( wp_unslash( $_POST['rw_portal_action'] ) );
+
+		if ( class_exists( 'RW_Site_Reconnect', false ) ) { // Dormant, as above.
+			$rw_target = $site_id > 0 ? RW_Sites::get_site( $site_id ) : null;
+			if ( RW_Site_Reconnect::blocks( $rw_target, $action ) ) {
+				self::add_notice( 'Reconnect this website to your account first.', 'error' );
+				return;
+			}
+			if ( RW_Site_Reconnect::ACTION === $action ) {
+				$rw_target = self::load_site_for_user( $user_id );
+				$rw_said   = $rw_target ? RW_Site_Reconnect::handle( $user_id, $rw_target ) : '';
+				if ( '' !== $rw_said ) {
+					self::add_notice( $rw_said, 'notice' );
+				}
+				return;
+			}
+		}
 
 		switch ( $action ) {
 			case 'create_site':

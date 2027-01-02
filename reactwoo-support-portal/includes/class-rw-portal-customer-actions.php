@@ -1083,6 +1083,9 @@ class RW_Portal_Customer_Actions {
 	 * @return void
 	 */
 	public static function stream_report_pdf( $site, $user_id ) {
+		if ( class_exists( 'RW_Site_Reconnect', false ) && RW_Site_Reconnect::blocks( $site, 'download_report' ) ) { // Dormant: not loaded.
+			wp_die( 'Reconnect this website to your account first.', '', array( 'response' => 409 ) );
+		}
 		$snapshot = class_exists( 'RW_Portal_Maintenance_Status' )
 			? RW_Portal_Maintenance_Status::for_site( $site )
 			: array();

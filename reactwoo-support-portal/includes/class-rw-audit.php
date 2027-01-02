@@ -61,6 +61,39 @@ class RW_Audit {
 		return is_numeric( $n ) ? (int) $n > 0 : null;
 	}
 
+	/**
+	 * Whether the log shows this customer on a site by a given time, and
+	 * nobody else on the site or its subscription at any time. An empty log is
+	 * not evidence. Entries that name the staff member are left aside.
+	 *
+	 * @param int $site_id         Managed site.
+	 * @param int $subscription_id Subscription.
+	 * @param int $user_id         Customer.
+	 * @param int $by              Unix time.
+	 * @return bool|null Null when the log cannot be read.
+	 */
+	public static function only_customer_of_site( $site_id, $subscription_id, $user_id, $by ) {
+		global $wpdb;
+
+		$table = RW_DB::table( 'audit_log' );
+		if ( (int) $by <= 0 || (int) $site_id <= 0 || (int) $subscription_id <= 0 || (int) $user_id <= 0 || ! RW_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$row = $wpdb->get_row(
+			$wpdb->prepare(
+				"SELECT COALESCE(SUM(user_id = %d AND managed_site_id = %d AND created_at <= %s), 0) AS seen, COALESCE(SUM(user_id > 0 AND user_id <> %d AND event_type NOT IN ('url_override_toggled_admin', 'site_secret_rotated', 'site_secret_rotation_refused', 'site_secret_rotation_unconfirmed')), 0) AS others FROM {$table} WHERE managed_site_id = %d OR subscription_id = %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
+				(int) $user_id,
+				(int) $site_id,
+				gmdate( 'Y-m-d H:i:s', (int) $by ),
+				(int) $user_id,
+				(int) $site_id,
+				(int) $subscription_id
+			)
+		);
+
+		return is_object( $row ) && is_numeric( $row->seen ) && is_numeric( $row->others ) ? (int) $row->seen > 0 && 0 === (int) $row->others : null;
+	}
+
 	public static function get_recent( $limit = 10 ) {
 		global $wpdb;
 

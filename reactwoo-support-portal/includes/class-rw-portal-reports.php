@@ -19,8 +19,8 @@
  * rw_portal_reports_email = '1' turns it on).
  *
  * Storage: one non-autoloaded option per site and month, plus an index of
- * months per site and the customer each report was made for. A site can move
- * to another customer; its earlier reports never move with it.
+ * months per site. Each stored report names the customer it was made for. A
+ * site can move to another customer; its earlier reports never move with it.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -34,7 +34,8 @@ class RW_Portal_Reports {
 	const EMAIL_OPTION = 'rw_portal_reports_email';
 	const PER_RUN      = 10;
 	const KEEP_MONTHS  = 13;
-	const RECORDED     = 'rw_portal_report_customers_recorded';
+	const CURSOR       = 'rw_portal_report_owner_cursor';
+	const SITES_A_RUN  = 50;
 	const DONE         = array( 'resolved', 'closed', 'released' );
 
 	/**
@@ -101,17 +102,17 @@ class RW_Portal_Reports {
 	 * @return void
 	 */
 	public static function run_monthly() {
-		self::record_existing();
+		self::record_existing_owners();
 		self::catch_up( time() );
 	}
 
 	/**
 	 * @param int $now Time.
-	 * @return array{built:int,failed:int}
+	 * @return array{built:int,failed:int,held:int}
 	 */
 	public static function catch_up( $now ) {
 		$tz    = self::timezone();
-		$out   = array( 'built' => 0, 'failed' => 0 );
+		$out   = array( 'built' => 0, 'failed' => 0, 'held' => 0 );
 		$local = ( new DateTimeImmutable( '@' . (int) $now ) )->setTimezone( new DateTimeZone( $tz ) );
 		if ( (int) $local->format( 'j' ) > 5 || ! class_exists( 'RW_Sites' ) ) {
 			return $out;
@@ -127,11 +128,17 @@ class RW_Portal_Reports {
 			}
 			$report = self::build( $site, $ym, $now );
 			if ( is_wp_error( $report ) ) {
-				++$out['failed'];
+				++$out[ 'rw_report_customer' === $report->get_error_code() ? 'held' : 'failed' ];
 				continue;
 			}
-			self::save( $report, self::customer_of( $site ) );
-			self::maybe_email( $site, $report );
+			// The figures took a while to fetch: same customer still?
+			$fresh = RW_Sites::get_site( (int) $site->id );
+			if ( ! $fresh || (int) $fresh->subscription_id !== $report['owner']['subscription'] || RW_Site_Customer::current( $fresh ) !== $report['owner']['customer'] ) {
+				++$out['held'];
+				continue;
+			}
+			self::save( $report );
+			self::maybe_email( $fresh, $report );
 			++$out['built'];
 		}
 
@@ -152,6 +159,14 @@ class RW_Portal_Reports {
 		if ( null === $bounds ) {
 			return new WP_Error( 'rw_report_month', 'Unknown month.' );
 		}
+		// One customer for the whole month, or no report.
+		$customer = RW_Site_Customer::current( $site );
+		if ( ! $customer ) {
+			RW_Site_Customer::flag( $site, 'report' );
+		}
+		if ( ! $customer || false !== RW_Audit::subscription_changed_customer_since( (int) $site->subscription_id, $bounds[0] ) ) {
+			return new WP_Error( 'rw_report_customer', 'The customer for this month is not certain.' );
+		}
 		$data = RW_Maint_Client::fetch_site_report( $site, $bounds[0], $bounds[1] );
 		if ( is_wp_error( $data ) ) {
 			return $data;
@@ -159,9 +174,13 @@ class RW_Portal_Reports {
 		if ( ! is_array( $data ) || ! isset( $data['schema'] ) || 'maint.report-data/v1' !== $data['schema'] ) {
 			return new WP_Error( 'rw_report_data', 'The maintenance hub did not send report figures.' );
 		}
-		$tickets = self::tickets( (int) $site->id, $bounds[0], $bounds[1], self::customer_of( $site ) );
+		$report          = self::compose( $site, $ym, $tz, $data, self::tickets( (int) $site->id, $bounds[0], $bounds[1], $customer ), $now );
+		$report['owner'] = array(
+			'customer'     => $customer,
+			'subscription' => (int) $site->subscription_id,
+		);
 
-		return self::compose( $site, $ym, $tz, $data, $tickets, $now );
+		return $report;
 	}
 
 	/**
@@ -247,11 +266,11 @@ class RW_Portal_Reports {
 	 * @param int $site_id Managed site.
 	 * @param int $from    Start.
 	 * @param int $to      End.
-	 * @param int $customer Customer the report is for. Tickets recorded for
-	 *                      another customer are left out (0: no customer known).
+	 * @param int $customer Customer the report is for. Only tickets recorded
+	 *                      for them are used.
 	 * @return array<string,mixed>
 	 */
-	public static function tickets( $site_id, $from, $to, $customer = 0 ) {
+	public static function tickets( $site_id, $from, $to, $customer ) {
 		$out    = array(
 			'state'       => 'unknown',
 			'completed'   => null,
@@ -293,8 +312,8 @@ class RW_Portal_Reports {
 		$items = array();
 		foreach ( $rows as $r ) {
 			$at = isset( $r['changed_at'] ) ? (int) $r['changed_at'] : 0;
-			if ( ! empty( $r['customer'] ) && (int) $r['customer'] !== (int) $customer ) {
-				continue; // A previous customer's ticket on this site.
+			if ( (int) $customer <= 0 || empty( $r['customer'] ) || (int) $r['customer'] !== (int) $customer ) {
+				continue; // Another customer's ticket, or nobody's we can name.
 			}
 			if ( in_array( isset( $r['status'] ) ? $r['status'] : '', self::DONE, true ) && $at >= $from && $at < $to ) {
 				$items[] = array(
@@ -357,82 +376,83 @@ class RW_Portal_Reports {
 	}
 
 	/**
-	 * The customer a site's reports are for now: whoever holds its
-	 * subscription, or the site record's owner when that cannot be read.
+	 * Reports made before the customer was stored in them: store it, where the
+	 * log establishes it. Otherwise mark the customer unknown (0), which keeps
+	 * the report but shows it to nobody, and leave a note for staff.
 	 *
-	 * @param object $site Managed site.
-	 * @return int 0 when unknown.
+	 * @param object $site Managed site, still with its current customer.
+	 * @return bool False when the log could not be read; try again later.
 	 */
-	public static function customer_of( $site ) {
-		$sub = ! empty( $site->subscription_id ) && function_exists( 'wcs_get_subscription' ) ? wcs_get_subscription( (int) $site->subscription_id ) : null;
-		$id  = is_object( $sub ) && method_exists( $sub, 'get_user_id' ) ? (int) $sub->get_user_id() : 0;
-
-		return $id > 0 ? $id : ( isset( $site->user_id ) ? (int) $site->user_id : 0 );
-	}
-
-	/**
-	 * Recorded customer per month for a site.
-	 *
-	 * @param int $site_id Site.
-	 * @return array<string,int>
-	 */
-	private static function customers( $site_id ) {
-		$map = get_option( 'rw_portal_report_customers_' . (int) $site_id, array() );
-
-		return is_array( $map ) ? array_map( 'intval', $map ) : array();
-	}
-
-	/**
-	 * Once after an update: record the customer of reports built before that
-	 * was stored, so a later change made any other way cannot move them.
-	 *
-	 * @return bool Whether every site has been covered.
-	 */
-	public static function record_existing() {
-		if ( get_option( self::RECORDED ) ) {
-			return true;
+	public static function record_owners( $site ) {
+		$unknown = 0;
+		foreach ( self::months( (int) $site->id ) as $ym ) {
+			$report = self::get( (int) $site->id, $ym );
+			if ( null === $report || isset( $report['owner'] ) ) {
+				continue;
+			}
+			$known = self::established( $site, $report );
+			if ( null === $known ) {
+				return false;
+			}
+			$report['owner'] = array(
+				'customer'     => $known ? (int) $site->user_id : 0,
+				'subscription' => (int) $site->subscription_id,
+			);
+			$unknown        += $known ? 0 : 1;
+			update_option( self::key( (int) $site->id, $ym ), $report, false );
 		}
-		if ( ! class_exists( 'RW_Sites' ) ) {
-			return false;
+		if ( $unknown ) {
+			RW_Audit::log(
+				'report_customer_unknown',
+				array(
+					'managed_site_id' => (int) $site->id,
+					'reports'         => $unknown,
+				)
+			);
 		}
-		list( $sites, $total ) = RW_Sites::query_sites( array(), 5000, 0 );
-		if ( ! is_array( $sites ) || count( $sites ) < (int) $total ) {
-			return false;
-		}
-		foreach ( $sites as $site ) {
-			self::keep_for_current_customer( $site );
-		}
-		update_option( self::RECORDED, '1', false );
 
 		return true;
 	}
 
 	/**
-	 * Record who a site's existing reports were made for, where that is known.
-	 * One that may be an earlier customer's stays unrecorded, and so hidden.
+	 * Work through all sites once, a few per run, calling record_owners().
 	 *
-	 * @param object $site Managed site, still with its current owner.
 	 * @return void
 	 */
-	public static function keep_for_current_customer( $site ) {
-		$map   = self::customers( (int) $site->id );
-		$owner = isset( $site->user_id ) ? (int) $site->user_id : 0;
-		foreach ( self::months( (int) $site->id ) as $ym ) {
-			if ( ! isset( $map[ $ym ] ) && self::made_for( $site, $ym, $owner ) ) {
-				$map[ $ym ] = $owner;
+	public static function record_existing_owners() {
+		$at = get_option( self::CURSOR, '0' );
+		if ( 'done' === $at || ! class_exists( 'RW_Sites' ) ) {
+			return;
+		}
+		$sites = RW_Sites::sites_after( (int) $at, self::SITES_A_RUN );
+		if ( null === $sites ) {
+			return;
+		}
+		foreach ( $sites as $site ) {
+			if ( ! self::record_owners( $site ) ) {
+				break;
 			}
+			$at = (int) $site->id;
 		}
-		if ( $map ) {
-			update_option( 'rw_portal_report_customers_' . (int) $site->id, $map, false );
-		}
+		update_option( self::CURSOR, $sites ? (string) $at : 'done', false );
+	}
+
+	/**
+	 * Whether the log establishes that an older report, which does not name
+	 * its customer, was made for the site's present one.
+	 *
+	 * @param object              $site   Managed site.
+	 * @param array<string,mixed> $report report.v1.
+	 * @return bool|null Null when the log cannot be read.
+	 */
+	private static function established( $site, array $report ) {
+		$made = empty( $report['generated_at'] ) ? 0 : (int) strtotime( (string) $report['generated_at'] );
+
+		return $made > 0 ? RW_Audit::only_customer_of_site( (int) $site->id, (int) $site->subscription_id, (int) $site->user_id, $made ) : false;
 	}
 
 	/**
 	 * Whether a stored report was made for this customer.
-	 *
-	 * A report without a record is older than the records: it belongs to the
-	 * site's present owner, unless the site has changed customer since it was
-	 * made. When that cannot be established, the report is not shown.
 	 *
 	 * @param object $site    Managed site.
 	 * @param string $ym      Month.
@@ -441,27 +461,22 @@ class RW_Portal_Reports {
 	 */
 	public static function made_for( $site, $ym, $user_id ) {
 		$user_id = (int) $user_id;
-		$map     = self::customers( (int) $site->id );
-		if ( $user_id <= 0 ) {
+		$report  = self::get( (int) $site->id, $ym );
+		if ( $user_id <= 0 || null === $report ) {
 			return false;
 		}
-		if ( isset( $map[ $ym ] ) ) {
-			return $map[ $ym ] === $user_id;
-		}
-		$report = self::get( (int) $site->id, $ym );
-		if ( null === $report || (int) $site->user_id !== $user_id || empty( $report['generated_at'] ) ) {
-			return false;
+		if ( isset( $report['owner'] ) ) {
+			return isset( $report['owner']['customer'] ) && (int) $report['owner']['customer'] === $user_id;
 		}
 
-		return false === RW_Audit::subscription_changed_customer_since( (int) $site->subscription_id, (int) strtotime( (string) $report['generated_at'] ) );
+		return (int) $site->user_id === $user_id && true === self::established( $site, $report );
 	}
 
 	/**
-	 * @param array<string,mixed> $report   report.v1.
-	 * @param int                 $customer Customer the report was made for.
+	 * @param array<string,mixed> $report report.v1 naming its customer.
 	 * @return void
 	 */
-	public static function save( array $report, $customer = 0 ) {
+	public static function save( array $report ) {
 		$site = (int) $report['site']['id'];
 		$ym   = (string) $report['period']['month'];
 		update_option( self::key( $site, $ym ), $report, false );
@@ -473,13 +488,7 @@ class RW_Portal_Reports {
 		foreach ( array_slice( $index, self::KEEP_MONTHS ) as $old ) {
 			delete_option( self::key( $site, $old ) );
 		}
-		$index = array_slice( $index, 0, self::KEEP_MONTHS );
-		update_option( 'rw_portal_report_index_' . $site, $index, false );
-		if ( (int) $customer > 0 ) {
-			$map        = self::customers( $site );
-			$map[ $ym ] = (int) $customer;
-			update_option( 'rw_portal_report_customers_' . $site, array_intersect_key( $map, array_flip( $index ) ), false );
-		}
+		update_option( 'rw_portal_report_index_' . $site, array_slice( $index, 0, self::KEEP_MONTHS ), false );
 	}
 
 	/**

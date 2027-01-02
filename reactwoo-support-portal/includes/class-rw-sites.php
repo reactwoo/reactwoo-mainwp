@@ -146,6 +146,22 @@ class RW_Sites {
 		);
 	}
 
+	/**
+	 * Sites in id order, for working through all of them in small steps.
+	 *
+	 * @param int $after Last id already handled.
+	 * @param int $limit Sites.
+	 * @return object[]|null Null when they cannot be read.
+	 */
+	public static function sites_after( $after, $limit ) {
+		global $wpdb;
+
+		$table = RW_DB::table( 'managed_sites' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d", (int) $after, (int) $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
+
+		return is_array( $rows ) && '' === (string) $wpdb->last_error ? $rows : null;
+	}
+
 	public static function query_sites( array $filters, $limit, $offset ) {
 		global $wpdb;
 

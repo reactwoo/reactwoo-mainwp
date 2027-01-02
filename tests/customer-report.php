@@ -59,16 +59,16 @@ $cr_tickets = static function () use ( $cr_from ) {
 	return static function ( $ignored, $site_id ) use ( $cr_from ) {
 		unset( $ignored, $site_id );
 		return array(
-			array( 'title' => 'Change the footer phone number', 'status' => 'resolved', 'changed_at' => $cr_from + 600000 ),
-			array( 'title' => 'Website down: client.example.com', 'status' => 'closed', 'changed_at' => $cr_from + 90000 ),
-			array( 'title' => 'Still open', 'status' => 'in_progress', 'changed_at' => $cr_from + 90000 ),
-			array( 'title' => 'Done last month', 'status' => 'resolved', 'changed_at' => $cr_from - 100 ),
+			array( 'title' => 'Change the footer phone number', 'status' => 'resolved', 'changed_at' => $cr_from + 600000, 'customer' => 61 ),
+			array( 'title' => 'Website down: client.example.com', 'status' => 'closed', 'changed_at' => $cr_from + 90000, 'customer' => 61 ),
+			array( 'title' => 'Still open', 'status' => 'in_progress', 'changed_at' => $cr_from + 90000, 'customer' => 61 ),
+			array( 'title' => 'Done last month', 'status' => 'resolved', 'changed_at' => $cr_from - 100, 'customer' => 61 ),
 		);
 	};
 };
 $cr_filters = isset( $GLOBALS['rw_filters'] ) ? $GLOBALS['rw_filters'] : array();
 $GLOBALS['rw_filters']['rw_portal_report_tickets'] = $cr_tickets();
-$cr_t = RW_Portal_Reports::tickets( 4, $cr_from, $cr_to );
+$cr_t = RW_Portal_Reports::tickets( 4, $cr_from, $cr_to, 61 );
 rw_test( 'P3-08 tickets: only those completed in the month count', 'measured' === $cr_t['state'] && 2 === $cr_t['completed'] && 'Change the footer phone number' === $cr_t['items'][0]['title'] );
 $cr_report = RW_Portal_Reports::compose( $cr_site, '2026-11', $cr_tz, $cr_data, $cr_t, $cr_now );
 rw_contract_sample( 'report.v1', 'month', $cr_report );
@@ -92,7 +92,8 @@ foreach ( $cr_ev['sections'] as $cr_x ) {
 rw_test( 'P3-08 unknown stays unknown in the report', 'Unknown' === $cr_e['Uptime']['value'] && 'Unknown' === $cr_e['Backups']['value'] && 'Not run yet' === $cr_e['Restore test']['value'] && 'Unknown' === $cr_e['Support']['value'] && 'Not measured yet' === $cr_e['Updates']['value'] && 'Not measured yet' === $cr_e['Speed']['value'] );
 
 // Storage and access.
-RW_Portal_Reports::save( $cr_report, 61 );
+$cr_report['owner'] = array( 'customer' => 61, 'subscription' => 9101 );
+RW_Portal_Reports::save( $cr_report );
 rw_test( 'P3-08 reports are stored per site and month, newest first', null !== RW_Portal_Reports::get( 4, '2026-11' ) && array( '2026-11' ) === RW_Portal_Reports::months( 4 ) && null === RW_Portal_Reports::get( 5, '2026-11' ) );
 $cr_links = RW_Portal_Reports::links( $cr_site, 9101, 61 );
 rw_test( 'P3-08 My Account links each month to its page and print page', 1 === count( $cr_links ) && 'November 2026' === $cr_links[0]['month'] && false !== strpos( $cr_links[0]['view'], 'rw_report=2026-11' ) && false !== strpos( $cr_links[0]['print'], 'rw_report_print=1' ) );
@@ -114,54 +115,73 @@ $cr_open = static function ( $site, $ym, $user ) {
 	unset( $_GET['rw_report'] );
 	return null !== $r;
 };
-$cr_old = (object) array_merge( (array) $cr_site, array( 'id' => 44 ) );
-$cr_new = (object) array_merge( (array) $cr_old, array( 'user_id' => 71 ) );
-$cr_mk  = static function ( $ym, $customer = 0 ) use ( $cr_report ) {
+$cr_mk = static function ( $site, $ym, $customer = null ) use ( $cr_report ) {
 	$r                    = $cr_report;
-	$r['site']['id']      = 44;
+	$r['site']['id']      = (int) $site->id;
 	$r['period']['month'] = $ym;
-	RW_Portal_Reports::save( $r, $customer );
-};
-RW_Audit::$changed_customer = false;
-$cr_mk( '2026-09' ); // Built before the customer was recorded.
-$cr_mk( '2026-10', 61 );
-rw_test( 'report isolation: the customer sees recorded and older unrecorded reports', $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && 2 === count( RW_Portal_Reports::links( $cr_old, 9101, 61 ) ) );
-$cr_unrec = array();
-foreach ( array( true, null ) as $cr_state ) {
-	RW_Audit::$changed_customer = $cr_state;
-	$cr_unrec[]                 = $cr_open( $cr_new, '2026-09', 71 );
-}
-rw_test( 'report isolation: an unrecorded report is hidden after a customer change, or when that cannot be read', array( false, false ) === $cr_unrec );
-RW_Audit::$changed_customer = false;
-rw_test( 'report isolation: a viewer who is not the recorded owner of an unrecorded report cannot open it', ! $cr_open( $cr_old, '2026-09', 71 ) );
-RW_Portal_Reports::keep_for_current_customer( $cr_old );
-$cr_mk( '2026-11', 71 );
-rw_test( 'report isolation: after the move the new customer sees only reports made for them, by link or address', ! $cr_open( $cr_new, '2026-09', 71 ) && ! $cr_open( $cr_new, '2026-10', 71 ) && $cr_open( $cr_new, '2026-11', 71 ) && array( 'November 2026' ) === array_column( RW_Portal_Reports::links( $cr_new, 9101, 71 ), 'month' ) );
-RW_Portal_Reports::keep_for_current_customer( $cr_new );
-rw_test( 'report isolation: a second move does not reassign earlier reports, and a returning customer finds their own', ! $cr_open( $cr_new, '2026-09', 71 ) && $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && ! $cr_open( $cr_old, '2026-11', 61 ) );
-// Reports older than the records: recorded once, and never guessed.
-$cr_legacy = static function ( $id, $owner ) use ( $cr_site, $cr_report ) {
-	$r                    = $cr_report;
-	$r['site']['id']      = $id;
-	$r['period']['month'] = '2026-09';
+	$r['owner']           = array( 'customer' => $customer, 'subscription' => 9101 );
+	if ( null === $customer ) {
+		unset( $r['owner'] ); // As 0.5.50 stored it.
+	}
 	RW_Portal_Reports::save( $r );
-	return (object) array_merge( (array) $cr_site, array( 'id' => $id, 'user_id' => $owner ) );
 };
-$cr_a = $cr_legacy( 45, 61 );
-RW_Audit::$changed_customer = true;
-RW_Portal_Reports::keep_for_current_customer( (object) array_merge( (array) $cr_a, array( 'user_id' => 71 ) ) );
-RW_Audit::$changed_customer = false;
-rw_test( "report isolation: a second move does not record the first customer's older report as the second's", array() === get_option( 'rw_portal_report_customers_45', array() ) );
-$cr_keep_sites   = RW_Sites::$sites;
-RW_Sites::$sites = array( $cr_a );
-$cr_once         = RW_Portal_Reports::record_existing();
-$cr_b            = $cr_legacy( 46, 61 );
-RW_Sites::$sites = array( $cr_a, $cr_b );
-RW_Portal_Reports::record_existing();
+$cr_owner = static function ( $site, $ym ) {
+	$r = RW_Portal_Reports::get( (int) $site->id, $ym );
+	return isset( $r['owner'] ) ? $r['owner']['customer'] : 'none';
+};
+$cr_as = static function ( $site, $user ) {
+	return (object) array_merge( (array) $site, array( 'user_id' => $user ) );
+};
+$cr_log = static function ( $only ) { // The log shows only this customer on the site.
+	RW_Audit::$only_customer = static function ( $site, $sub, $user, $by ) use ( $only ) {
+		unset( $site, $sub, $by );
+		return null === $only ? null : $user === $only;
+	};
+};
+$cr_old = $cr_as( array_merge( (array) $cr_site, array( 'id' => 44 ) ), 61 );
+$cr_new = $cr_as( $cr_old, 71 );
+$cr_mk( $cr_old, '2026-09' );
+$cr_mk( $cr_old, '2026-10', 61 );
+$cr_log( 61 );
+rw_test( 'report isolation: the customer sees their reports, and older ones the log shows are theirs', $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && 2 === count( RW_Portal_Reports::links( $cr_old, 9101, 61 ) ) );
+rw_test( 'report isolation: before anything is recorded, a change made with no event or log entry shows the new customer nothing', array() === RW_Portal_Reports::links( $cr_new, 9101, 71 ) && ! $cr_open( $cr_new, '2026-09', 71 ) && ! $cr_open( $cr_new, '2026-10', 71 ) );
+$cr_unsure = array();
+foreach ( array( 0, null ) as $cr_state ) { // No evidence; log not readable.
+	$cr_log( $cr_state );
+	$cr_unsure[] = $cr_open( $cr_old, '2026-09', 61 ) || $cr_open( $cr_new, '2026-09', 71 );
+}
+rw_test( 'report isolation: with no evidence, or no log, an older report is shown to nobody', array( false, false ) === $cr_unsure );
+rw_test( 'report isolation: an unreadable log records nothing, so it can be tried again', false === RW_Portal_Reports::record_owners( $cr_old ) && 'none' === $cr_owner( $cr_old, '2026-09' ) );
+$cr_log( 61 );
+RW_Portal_Reports::record_owners( $cr_old );
+$cr_mk( $cr_new, '2026-11', 71 );
+RW_Audit::$only_customer = true; // Even a log that would now say yes changes nothing stored.
+RW_Portal_Reports::record_owners( $cr_new );
+rw_test( 'report isolation: after a move the new customer sees only reports made for them, by link or address', ! $cr_open( $cr_new, '2026-09', 71 ) && ! $cr_open( $cr_new, '2026-10', 71 ) && $cr_open( $cr_new, '2026-11', 71 ) && array( 'November 2026' ) === array_column( RW_Portal_Reports::links( $cr_new, 9101, 71 ), 'month' ) );
+rw_test( 'report isolation: a returning customer finds their own and not the other\'s', $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && ! $cr_open( $cr_old, '2026-11', 61 ) );
+
+// Once after an update: a few sites per run, unknown ones kept but hidden.
+$cr_keep_sites = RW_Sites::$sites;
+$cr_many       = array();
+for ( $cr_i = 1; $cr_i <= 51; $cr_i++ ) {
+	$cr_many[] = $cr_as( array_merge( (array) $cr_site, array( 'id' => 1000 + $cr_i ) ), 51 === $cr_i ? 72 : 61 );
+	$cr_mk( $cr_many[ $cr_i - 1 ], '2026-09' );
+}
+RW_Sites::$sites  = $cr_many;
+RW_Audit::$events = array();
+$cr_log( null );
+RW_Portal_Reports::record_existing_owners();
+$cr_wait = 'none' === $cr_owner( $cr_many[0], '2026-09' ) && 'done' !== get_option( RW_Portal_Reports::CURSOR );
+$cr_log( 61 );
+RW_Portal_Reports::record_existing_owners();
+$cr_first = array( $cr_owner( $cr_many[49], '2026-09' ), $cr_owner( $cr_many[50], '2026-09' ) );
+RW_Portal_Reports::record_existing_owners();
+RW_Portal_Reports::record_existing_owners();
+RW_Portal_Reports::record_existing_owners();
 RW_Sites::$sites = $cr_keep_sites;
-rw_test( 'report isolation: after an update older reports are recorded, once', $cr_once && array( '2026-09' => 61 ) === get_option( 'rw_portal_report_customers_45' ) && array() === get_option( 'rw_portal_report_customers_46', array() ) );
-$cr_direct = (object) array_merge( (array) $cr_a, array( 'user_id' => 71 ) );
-rw_test( 'report isolation: a later change with no event and no log entry does not move an older report', ! $cr_open( $cr_direct, '2026-09', 71 ) && array() === RW_Portal_Reports::links( $cr_direct, 9101, 71 ) && $cr_open( $cr_a, '2026-09', 61 ) );
+rw_test( 'report isolation: older reports are recorded 50 sites at a time, waiting while the log cannot be read', $cr_wait && array( 61, 'none' ) === $cr_first && 'done' === get_option( RW_Portal_Reports::CURSOR ) );
+rw_test( 'report isolation: a report of unknown customer is kept, hidden and noted once for staff', 0 === $cr_owner( $cr_many[50], '2026-09' ) && ! $cr_open( $cr_many[50], '2026-09', 72 ) && array( 'report_customer_unknown' ) === array_column( RW_Audit::$events, 'event' ) && array( 'managed_site_id' => 1051, 'reports' => 1 ) === RW_Audit::$events[0]['context'] );
+
 $GLOBALS['rw_filters']['rw_portal_report_tickets'] = static function () use ( $cr_from ) {
 	return array(
 		array( 'title' => 'Old customer', 'status' => 'resolved', 'changed_at' => $cr_from + 10, 'customer' => 61 ),
@@ -170,7 +190,56 @@ $GLOBALS['rw_filters']['rw_portal_report_tickets'] = static function () use ( $c
 	);
 };
 $cr_iso = RW_Portal_Reports::tickets( 44, $cr_from, $cr_to, 71 );
-rw_test( "report isolation: a new report leaves out the previous customer's tickets", 2 === $cr_iso['completed'] && array( 'New customer', 'No customer recorded' ) === array_column( $cr_iso['items'], 'title' ) );
+rw_test( "report isolation: a report uses only tickets recorded for its customer", 1 === $cr_iso['completed'] && array( 'New customer' ) === array_column( $cr_iso['items'], 'title' ) );
+
+// Building: one certain customer from start to finish, or no report.
+$cr_site8 = $cr_as( array_merge( (array) $cr_site, array( 'id' => 48, 'subscription_id' => 9108 ) ), 71 );
+$cr_month = gmmktime( 9, 0, 0, 12, 2, 2026 );
+$cr_run   = static function ( $sub_owner, $during = null ) use ( $cr_site8, $cr_data, $cr_month ) {
+	RW_Sites::$sites                  = array( clone $cr_site8 );
+	$GLOBALS['rw_sub_owner'][9108]    = $sub_owner;
+	$GLOBALS['rw_post_handler']       = static function () use ( $cr_data, $during ) {
+		if ( $during ) {
+			$during();
+		}
+		return array( 'response' => array( 'code' => 200 ), 'body' => wp_json_encode( $cr_data ) );
+	};
+	delete_option( 'rw_portal_report_index_48' );
+	delete_option( 'rw_portal_report_48_2026-11' );
+	$out = RW_Portal_Reports::catch_up( $cr_month );
+	unset( $GLOBALS['rw_post_handler'] );
+	return array( $out['built'], $out['failed'], $out['held'], null !== RW_Portal_Reports::get( 48, '2026-11' ) );
+};
+$cr_maint_url = get_option( 'rw_portal_maint_url' );
+update_option( 'rw_portal_maint_url', 'https://maint.example.com' );
+$cr_maint_key = get_option( 'rw_portal_maint_secret' );
+update_option( 'rw_portal_maint_secret', 'test-secret' );
+RW_Audit::$changed_customer = false;
+$cr_good = $cr_run( 71 );
+$cr_got  = RW_Portal_Reports::get( 48, '2026-11' );
+rw_test( 'report isolation: a new report carries its customer and subscription', array( 1, 0, 0, true ) === $cr_good && array( 'customer' => 71, 'subscription' => 9108 ) === $cr_got['owner'] );
+rw_test( 'report isolation: no report while the site and its subscription name different customers', array( 0, 0, 1, false ) === $cr_run( 61 ) );
+$cr_moved = $cr_run( 71, static function () {
+	RW_Sites::$sites[0]->user_id   = 72;
+	$GLOBALS['rw_sub_owner'][9108] = 72;
+} );
+$cr_half  = $cr_run( 71, static function () {
+	$GLOBALS['rw_sub_owner'][9108] = 72;
+} );
+rw_test( 'report isolation: a change while the figures are being fetched stores nothing', array( 0, 0, 1, false ) === $cr_moved && array( 0, 0, 1, false ) === $cr_half );
+$cr_part = array();
+foreach ( array( true, null ) as $cr_state ) {
+	RW_Audit::$changed_customer = $cr_state;
+	$cr_part[]                  = $cr_run( 71 );
+}
+RW_Audit::$changed_customer = false;
+rw_test( 'report isolation: no report for a month the site changed customer in, or when that cannot be read', array( array( 0, 0, 1, false ), array( 0, 0, 1, false ) ) === $cr_part );
+$GLOBALS['rw_sub_owner'] = array( 9108 => 72, 9101 => 61 );
+rw_test( 'report isolation: no customer email while the two disagree or the subscription cannot be read', '' === RW_Maintenance_Emails::recipient_for( $cr_site8 ) && '' === RW_Maintenance_Emails::recipient_for( (object) array_merge( (array) $cr_site8, array( 'subscription_id' => 9199 ) ) ) && 'owner@client.example.com' === RW_Maintenance_Emails::recipient_for( $cr_site ) );
+RW_Sites::$sites = $cr_keep_sites;
+update_option( 'rw_portal_maint_url', $cr_maint_url );
+update_option( 'rw_portal_maint_secret', $cr_maint_key );
+$GLOBALS['rw_sub_owner'] = array( 9101 => 61 );
 $GLOBALS['rw_filters']['rw_portal_report_tickets'] = $cr_tickets();
 
 // Email: off by default; a summary and a link, branded, no MainWP.
@@ -190,6 +259,7 @@ update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '' );
 delete_option( RW_Portal_Reports::EMAIL_OPTION );
 $GLOBALS['rw_mail']      = array();
 $GLOBALS['rw_mail_fail'] = $cr_mail_fail;
+unset( $GLOBALS['rw_sub_owner'] );
 
 // Templates: page and print page, escaped, sourced, no MainWP.
 $rw_report = $cr_v;
@@ -208,7 +278,7 @@ $cr_old_hub    = $cr_data;
 $cr_old_hub['uptime']['source'] = 'ReactWoo uptime checks (every 5 minutes), hub monitoring'; // A hub still on the previous bridge.
 update_user_meta( 61, RW_Agency_Branding::ENABLED_META, '1' );
 update_user_meta( 61, RW_Agency_Branding::PROFILE_META, array( 'name' => 'Acme Web', 'support_name' => 'Acme Support' ) );
-$cr_agency     = RW_Portal_Reports::compose( $cr_sub, '2026-11', $cr_tz, $cr_old_hub, RW_Portal_Reports::tickets( 4, $cr_from, $cr_to ), $cr_now );
+$cr_agency     = RW_Portal_Reports::compose( $cr_sub, '2026-11', $cr_tz, $cr_old_hub, RW_Portal_Reports::tickets( 4, $cr_from, $cr_to, 61 ), $cr_now );
 rw_contract_sample( 'report.v1', 'agency-subdirectory', $cr_agency );
 $rw_report     = RW_Portal_Reports::view( $cr_agency );
 ob_start();

@@ -67,7 +67,7 @@ class RW_Portal_Identity_Sync {
 		if ( class_exists( 'RW_Portal_Reports' ) ) {
 			foreach ( (array) RW_Sites::get_sites_by_subscription( $subscription_id ) as $site ) {
 				if ( (int) $site->user_id !== $new_user_id ) {
-					RW_Portal_Reports::keep_for_current_customer( $site );
+					RW_Portal_Reports::record_owners( $site );
 				}
 			}
 		}
@@ -93,11 +93,23 @@ class RW_Portal_Identity_Sync {
 			return;
 		}
 
-		$sites = RW_Sites::get_sites_by_user( $user_id );
-		self::sync_sites( $sites, $user_id, $trigger );
+		// A site whose subscription names another customer is not this user's
+		// to update. The hub updates all of a customer's sites at once, so it
+		// is not told while any of them is in doubt.
+		$sites = array();
+		$held  = false;
+		foreach ( (array) RW_Sites::get_sites_by_user( $user_id ) as $site ) {
+			if ( RW_Site_Customer::current( $site ) === $user_id ) {
+				$sites[] = $site;
+			} elseif ( ! isset( $site->status ) || 'disconnected' !== $site->status ) {
+				RW_Site_Customer::flag( $site, 'profile_sync' );
+				$held = true;
+			}
+		}
+		self::sync_sites( $sites, $user_id, $trigger, 0, ! $held );
 	}
 
-	private static function sync_sites( $sites, $user_id, $trigger, $subscription_id = 0 ) {
+	private static function sync_sites( $sites, $user_id, $trigger, $subscription_id = 0, $tell_hub = true ) {
 		if ( empty( $sites ) ) {
 			return;
 		}
@@ -148,7 +160,7 @@ class RW_Portal_Identity_Sync {
 			}
 		}
 
-		if ( ! $relink ) {
+		if ( ! $relink && $tell_hub ) {
 			$maint_result = RW_Maint_Client::update_client( $user_id, $identity );
 			if ( is_wp_error( $maint_result ) ) {
 				$maint_failed++;

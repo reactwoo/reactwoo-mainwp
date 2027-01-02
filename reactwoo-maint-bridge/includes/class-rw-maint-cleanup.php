@@ -39,6 +39,9 @@ class RW_Maint_Cleanup {
 
 		foreach ( $sites as $site ) {
 			do_action( 'rw_maint_before_purge', $site );
+			if ( ! empty( $site->mainwp_site_id ) && RW_Maint_MainWP_Client::removal_refused() ) {
+				continue; // Its MainWP entry could not be checked: tomorrow.
+			}
 
 			$deleted = $wpdb->delete( $table, array( 'id' => (int) $site->id ), array( '%d' ) );
 			if ( $deleted ) {

@@ -34,6 +34,22 @@ if ( ! class_exists( 'RW_Maint_Sites' ) ) {
 	class RW_Maint_Sites {
 		public static $site    = null;
 		public static $updates = array();
+		public static $shared  = false;
+		public static $busy    = false;
+		public static $locks   = 0;
+		public static function entry_in_use_elsewhere( $mainwp_site_id, $row_id ) {
+			unset( $mainwp_site_id, $row_id );
+			return self::$shared;
+		}
+		public static function lock_website( $site_url, $wait = 10 ) {
+			unset( $site_url, $wait );
+			self::$locks += self::$busy ? 0 : 1;
+			return ! self::$busy;
+		}
+		public static function unlock_website( $site_url ) {
+			unset( $site_url );
+			--self::$locks;
+		}
 		public static $refuse  = false;
 		public static function get_by_portal_site_id( $id ) {
 			return ( self::$site && (int) self::$site->portal_site_id === (int) $id ) ? self::$site : null;

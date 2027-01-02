@@ -269,7 +269,17 @@ class RW_Maint_Rest_Controller {
 			return $replay;
 		}
 
-		return RW_Maint_Idempotency::finish( $request, self::enroll_site( $request ) );
+		// Not while the same website is being removed for another record.
+		$payload = (array) $request->get_json_params();
+		$url     = isset( $payload['site_url'] ) ? esc_url_raw( (string) $payload['site_url'] ) : '';
+		if ( ! RW_Maint_Sites::lock_website( $url ) ) {
+			return RW_Maint_Idempotency::finish( $request, new WP_Error( 'rw_maint_update_failed', 'Another change to this site is still running. Try again.', array( 'status' => 503 ) ) );
+		}
+		try {
+			return RW_Maint_Idempotency::finish( $request, self::enroll_site( $request ) );
+		} finally {
+			RW_Maint_Sites::unlock_website( $url );
+		}
 	}
 
 	private static function enroll_site( WP_REST_Request $request ) {
@@ -527,7 +537,11 @@ class RW_Maint_Rest_Controller {
 			)
 		);
 
+		$had_entry = $site && ! empty( $site->mainwp_site_id );
 		do_action( 'rw_maint_site_disconnected', $portal_site_id, $site );
+		if ( $had_entry && RW_Maint_MainWP_Client::removal_refused() ) {
+			return new WP_Error( 'rw_maint_disconnect_unfinished', 'The site is disconnected, but its maintenance record could not be checked. Try again.', array( 'status' => 503 ) );
+		}
 
 		return rest_ensure_response(
 			array(

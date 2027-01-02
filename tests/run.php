@@ -209,6 +209,8 @@ class RW_Test_Wpdb {
 		return null;
 	}
 	public $keys      = array();
+	public $mainwp_32  = null;
+	public $last_error = '';
 	public function delete( $table, $where, $formats = array() ) {
 		unset( $formats );
 		if ( 'rw_maint_idempotency' === $table && isset( $this->keys[ $where['idempotency_key'] ] ) && (int) $this->keys[ $where['idempotency_key'] ]->http_status === (int) $where['http_status'] ) {
@@ -280,6 +282,11 @@ class RW_Test_Wpdb {
 		}
 		if ( preg_match( "/FROM rw_maint_idempotency WHERE idempotency_key = '([^']*)'/", $sql, $match ) ) {
 			return isset( $this->keys[ $match[1] ] ) ? $this->keys[ $match[1] ] : null;
+		}
+		if ( preg_match( '/^SELECT id, url FROM mainwp_wp WHERE id = (32|33|34)$/', $sql, $match ) ) {
+			$url              = '32' === $match[1] ? $this->mainwp_32 : null;
+			$this->last_error = 'error' === $url ? 'lost connection' : '';
+			return $url && 'error' !== $url ? (object) array( 'id' => 32, 'url' => $url ) : null;
 		}
 		if ( 'SELECT id, url FROM mainwp_wp WHERE id = 99' === $sql ) {
 			return null; // A MainWP entry that no longer exists.

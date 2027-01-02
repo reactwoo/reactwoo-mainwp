@@ -1,5 +1,5 @@
 === ReactWoo Support Portal ===
-Stable tag: 0.5.50
+Stable tag: 0.5.51
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
@@ -8,6 +8,12 @@ License: GPLv2 or later
 Customer maintenance account, support minutes, and the website each plan or pack covers.
 
 == Changelog ==
+
+= 0.5.51 =
+* Each monthly report is kept with the customer it was made for. Older reports stay hidden if their customer cannot be confirmed.
+* Customer emails and profile updates wait when a website and its subscription name different customers.
+* A monthly report is emailed only after it has been stored.
+* No database change (portal DB 1.9). Works with bridge 0.9.15.
 
 = 0.5.50 =
 * Maintenance plans are detected even when their products are not among the newest 20 in the catalogue (#98).

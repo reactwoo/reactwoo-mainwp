@@ -124,13 +124,12 @@ class RW_Site_Switch {
 
 		$stop = self::check( $p );
 		if ( ! $stop ) {
-			$site = RW_Sites::get_site( $new_id );
-			$stop = self::handed_over( $p, RW_Maint_Client::hand_over_site( self::payload( $p, $site ) ) );
+			$stop = self::handed_over( $p, RW_Maint_Client::hand_over_site( self::payload( $p, RW_Sites::get_site( $new_id ) ) ) );
 		}
 		$stop   = $stop ? $stop : self::check( $p );
 		$enroll = array();
 		if ( ! $stop ) {
-			$enroll = RW_Maint_Client::enroll_site( $site, $extra, 'switch-' . $new_id . '-' . (int) $p->tries . '-' . substr( $token, 0, 8 ) );
+			$enroll = RW_Maint_Client::enroll_site( RW_Sites::get_site( $new_id ), $extra, 'switch-' . $new_id . '-' . (int) $p->tries . '-' . substr( $token, 0, 8 ) );
 			if ( is_wp_error( $enroll ) ) {
 				$stop = array( 'retry', 'enrol_failed' );
 			} elseif ( empty( $enroll['management_connected'] ) || empty( $enroll['initial_check'] ) || empty( $enroll['initial_sync'] ) ) {

@@ -98,6 +98,29 @@ RW_Maint_Sites::$refuse = true;
 $ug_lost                = $ug_enrol( array( 'client_name' => 'Second' ), 9 );
 RW_Maint_Sites::$refuse = false;
 rw_test( 'an enrolment that was not saved is an error and is not recorded as done', is_wp_error( $ug_lost[0] ) && 503 === $ug_lost[0]->get_error_data()['status'] && array() === $ug_lost[2] && 4 === RW_Maint_Sites::$site->user_id );
+RW_Maint_Sites::$refuse = true;
+$ug_noop = $ug_enrol( array( 'client_name' => 'First Renamed' ), 4 );
+rw_test( 'when there is nothing to change, that is a success', ! is_wp_error( $ug_noop[0] ) && in_array( 'site_reenrolled', $ug_noop[2], true ) );
+$ug_bad = array();
+foreach ( array( 'client_name' => 'Other', 'client_email' => 'other@customer.example', 'client_company' => 'Other Ltd', 'client_locale' => 'de_DE', 'report_email' => 'other@customer.example', 'report_enabled' => 0 ) as $ug_k => $ug_val ) {
+	$ug_r = $ug_enrol( array( $ug_k => $ug_val ), 4 );
+	if ( ! is_wp_error( $ug_r[0] ) || array() !== $ug_r[2] ) {
+		$ug_bad[] = $ug_k;
+	}
+}
+foreach ( array( 'status' => 'disconnected', 'mainwp_site_id' => 99 ) as $ug_k => $ug_val ) {
+	$ug_had                        = RW_Maint_Sites::$site->$ug_k;
+	RW_Maint_Sites::$site->$ug_k = $ug_val;
+	$ug_r                          = $ug_enrol( array(), 4 );
+	RW_Maint_Sites::$site->$ug_k = $ug_had;
+	if ( ! is_wp_error( $ug_r[0] ) || array() !== $ug_r[2] ) {
+		$ug_bad[] = $ug_k;
+	}
+}
+RW_Maint_Sites::$refuse = false;
+rw_test( 'a failed save for the same customer is an error too, whichever detail it left behind: ' . ( $ug_bad ? implode( ', ', $ug_bad ) : 'all 8' ), array() === $ug_bad );
+$ug_long = $ug_enrol( array( 'client_name' => str_repeat( 'é', 200 ) ), 4 );
+rw_test( 'a name longer than the column is shortened, not refused', ! is_wp_error( $ug_long[0] ) && str_repeat( 'é', 190 ) === RW_Maint_Sites::$site->client_name );
 $ug_next = $ug_enrol( array( 'client_name' => 'Second' ), 9 );
 rw_test( "enrolling for another customer records them and keeps none of the first one's details", 9 === $ug_next[1]['user_id'] && 'Second' === $ug_next[1]['client_name'] && array( '', '', '', '', 0 ) === array( $ug_next[1]['client_email'], $ug_next[1]['client_company'], $ug_next[1]['client_locale'], $ug_next[1]['report_email'], $ug_next[1]['report_enabled'] ) && ! is_wp_error( $ug_next[0] ) );
 RW_Maint_Sites::$site = $ug_was;

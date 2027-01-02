@@ -26,7 +26,10 @@ class RW_Sites {
 			return 0;
 		}
 
-		return (int) $wpdb->insert_id;
+		$id = (int) $wpdb->insert_id;
+		RW_Site_Customer::record_contact( $id );
+
+		return $id;
 	}
 
 	public static function get_site( $site_id ) {
@@ -146,6 +149,22 @@ class RW_Sites {
 		);
 	}
 
+	/**
+	 * Sites in id order, for working through all of them in small steps.
+	 *
+	 * @param int $after Last id already handled.
+	 * @param int $limit Sites.
+	 * @return object[]|null Null when they cannot be read.
+	 */
+	public static function sites_after( $after, $limit ) {
+		global $wpdb;
+
+		$table = RW_DB::table( 'managed_sites' );
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE id > %d ORDER BY id ASC LIMIT %d", (int) $after, (int) $limit ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
+
+		return is_array( $rows ) && '' === (string) $wpdb->last_error ? $rows : null;
+	}
+
 	public static function query_sites( array $filters, $limit, $offset ) {
 		global $wpdb;
 
@@ -195,13 +214,18 @@ class RW_Sites {
 		$data['updated_at'] = current_time( 'mysql', true );
 		$formats            = self::build_formats( $data );
 
-		return (bool) $wpdb->update(
+		$ok = (bool) $wpdb->update(
 			$table,
 			$data,
 			array( 'id' => $site_id ),
 			$formats,
 			array( '%d' )
 		);
+		if ( $ok && ( isset( $data['report_email'] ) || isset( $data['client_email'] ) ) ) {
+			RW_Site_Customer::record_contact( (int) $site_id );
+		}
+
+		return $ok;
 	}
 
 	public static function update_status_by_subscription( $subscription_id, $status, array $exclude_statuses = array( 'disconnected' ) ) {

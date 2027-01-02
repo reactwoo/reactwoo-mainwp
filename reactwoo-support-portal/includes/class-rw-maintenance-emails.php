@@ -135,7 +135,8 @@ class RW_Maintenance_Emails {
 
 	/**
 	 * Who gets customer emails about a site: its report email, its client
-	 * email, or the account owner.
+	 * email, or the account owner. Nobody, while the site and its subscription
+	 * name different customers.
 	 *
 	 * @param object|null $site Managed site.
 	 * @return string
@@ -148,6 +149,11 @@ class RW_Maintenance_Emails {
 		if ( ! $site ) {
 			return '';
 		}
+		if ( ! RW_Site_Customer::current( $site ) ) {
+			RW_Site_Customer::flag( $site, 'email' );
+			return '';
+		}
+		$site = RW_Site_Customer::with_own_contact( $site );
 		if ( ! empty( $site->report_email ) && is_email( $site->report_email ) ) {
 			return $site->report_email;
 		}

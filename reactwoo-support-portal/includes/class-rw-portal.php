@@ -81,6 +81,7 @@ final class RW_Portal {
 		require_once RW_PORTAL_DIR . 'includes/class-rw-hub-events.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-agency-branding.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-email-sender.php';
+		require_once RW_PORTAL_DIR . 'includes/class-rw-site-customer.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-backup-destination.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-site-entitlement.php';
 		require_once RW_PORTAL_DIR . 'includes/class-rw-tokens.php';

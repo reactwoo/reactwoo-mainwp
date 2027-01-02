@@ -300,6 +300,7 @@ class RW_Maint_Rest_Controller {
 					'status'          => 'active',
 					'site_url'        => $site_url,
 					'subscription_id' => $subscription_id,
+					'user_id'         => $user_id,
 					'mainwp_site_id'  => $reuse_id,
 					'client_name'     => isset( $client['client_name'] ) ? sanitize_text_field( $client['client_name'] ) : $existing->client_name,
 					'client_email'    => isset( $client['client_email'] ) ? sanitize_email( $client['client_email'] ) : $existing->client_email,

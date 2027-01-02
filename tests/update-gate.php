@@ -37,6 +37,9 @@ if ( ! class_exists( 'RW_Maint_Sites' ) ) {
 		public static function get_by_portal_site_id( $id ) {
 			return ( self::$site && (int) self::$site->portal_site_id === (int) $id ) ? self::$site : null;
 		}
+		public static function get_site( $id ) {
+			return ( self::$site && (int) self::$site->id === (int) $id ) ? self::$site : null;
+		}
 		public static function update_site( $id, array $data ) {
 			self::$updates[] = array( 'id' => (int) $id, 'data' => $data );
 			return true;
@@ -63,6 +66,18 @@ rw_test(
 		&& 1 === count( RW_Maint_Sites::$updates )
 		&& $ug_ref === RW_Maint_Sites::$updates[0]['data']['last_backup_ref']
 );
+
+// ---- Hub enrolment ----
+if ( ! function_exists( 'rest_ensure_response' ) ) {
+	function rest_ensure_response( $response ) {
+		return $response;
+	}
+}
+RW_Maint_Sites::$updates = array();
+$ug_enrol                = new ReflectionMethod( 'RW_Maint_Rest_Controller', 'enroll_site' );
+$ug_enrol->setAccessible( true );
+$ug_enrol->invoke( null, new WP_REST_Request( '{"portal_site_id":70,"subscription_id":3,"user_id":9,"site_url":"https://customer.example","client":{"client_name":"New Owner"}}', array(), 'POST', '/reactwoo-maint/v1/enroll' ) );
+rw_test( "enrolling a site again updates the hub's customer with the other details", 9 === RW_Maint_Sites::$updates[0]['data']['user_id'] && 'New Owner' === RW_Maint_Sites::$updates[0]['data']['client_name'] );
 
 // ---- Portal chain ----
 $ug_site = (object) array( 'id' => 88, 'user_id' => 4, 'subscription_id' => 3, 'site_url' => 'https://customer.example', 'status' => 'active' );

@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 PLUGINS = {
-    "reactwoo-support-portal": ("0.5.50", "RW_PORTAL_VERSION"),
+    "reactwoo-support-portal": ("0.5.51", "RW_PORTAL_VERSION"),
     "reactwoo-maint-bridge": ("0.9.15", "RW_MAINT_VERSION"),
 }
 FIXED_DATE = (1980, 1, 1, 0, 0, 0)

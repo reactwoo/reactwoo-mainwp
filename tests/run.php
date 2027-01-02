@@ -115,6 +115,15 @@ class WP_REST_Response {
 }
 
 class RW_DB {
+	/** @var bool Another request wrote the option first, or the write failed. */
+	public static $refuse_once = false;
+	public static function subscription_customer( $subscription_id ) {
+		$sub = wcs_get_subscription( $subscription_id );
+		return $sub ? $sub->get_user_id() : 0;
+	}
+	public static function add_option_once( $name, $value ) {
+		return ! self::$refuse_once && add_option( $name, $value );
+	}
 	public static function table( $name ) {
 		return 'rw_' . $name;
 	}
@@ -135,6 +144,17 @@ class RW_Maint_DB {
 }
 
 class RW_Audit {
+	/** @var bool|null Result of subscription_changed_customer_since(). */
+	public static $changed_customer = false;
+	public static function subscription_changed_customer_since( $subscription_id, $since ) {
+		unset( $subscription_id, $since );
+		return self::$changed_customer;
+	}
+	/** @var bool|null|callable Result of only_customer_of_site(). */
+	public static $only_customer = false;
+	public static function only_customer_of_site( $site_id, $subscription_id, $user_id, $by ) {
+		return is_callable( self::$only_customer ) ? call_user_func( self::$only_customer, $site_id, $subscription_id, $user_id, $by ) : self::$only_customer;
+	}
 	public static $events = array();
 	public static function log( $event, $context = array() ) {
 		self::$events[] = array( 'event' => $event, 'context' => $context );
@@ -1667,7 +1687,7 @@ rw_test(
 	is_array( $maintenance_style )
 		&& false !== strpos( (string) $maintenance_style['src'], 'assets/css/account-maintenance.css' )
 		&& (string) filemtime( __DIR__ . '/../reactwoo-support-portal/assets/css/account-maintenance.css' ) === (string) $maintenance_style['ver']
-		&& '0.5.50' === RW_PORTAL_VERSION
+		&& '0.5.51' === RW_PORTAL_VERSION
 		&& false !== strpos( $portal_main, 'Version: ' . RW_PORTAL_VERSION )
 );
 
@@ -3151,6 +3171,9 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 	function wp_remote_post( $url, $args = array() ) {
 		global $rw_requests;
 		$rw_requests[] = array( 'url' => $url, 'args' => $args );
+		if ( isset( $GLOBALS['rw_post_handler'] ) ) {
+			return call_user_func( $GLOBALS['rw_post_handler'], $url, $args );
+		}
 		return array(
 			'response' => array( 'code' => 200 ),
 			'body'     => '{"mainwp_client_id":5,"matched_by":"email"}',
@@ -3160,7 +3183,33 @@ if ( ! function_exists( 'wp_remote_post' ) ) {
 
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-identity.php';
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-maint-client.php';
+require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-site-customer.php';
 require_once __DIR__ . '/../reactwoo-support-portal/includes/class-rw-portal-identity-sync.php';
+if ( ! function_exists( 'wcs_get_subscription' ) ) {
+	/** Customer per subscription: $GLOBALS['rw_sub_owner'], or the site's own. */
+	function wcs_get_subscription( $id ) {
+		if ( isset( $GLOBALS['rw_sub_owner'][ (int) $id ] ) ) {
+			$owner = $GLOBALS['rw_sub_owner'][ (int) $id ];
+		} else {
+			$owner = 0;
+			foreach ( RW_Sites::$sites as $site ) {
+				$owner = (int) $site->subscription_id === (int) $id ? (int) $site->user_id : $owner;
+			}
+		}
+		if ( ! $owner ) {
+			return false;
+		}
+		return new class( (int) $owner ) {
+			private $owner;
+			public function __construct( $owner ) {
+				$this->owner = $owner;
+			}
+			public function get_user_id() {
+				return $this->owner;
+			}
+		};
+	}
+}
 require_once __DIR__ . '/../reactwoo-maint-bridge/includes/class-rw-maint-mainwp-clients.php';
 
 if ( ! class_exists( 'RW_Sites' ) ) {
@@ -3177,11 +3226,37 @@ if ( ! class_exists( 'RW_Sites' ) ) {
 			return $found;
 		}
 
+		public static function query_sites( array $filters, $limit, $offset ) {
+			unset( $filters );
+			return array( array_slice( self::$sites, $offset, $limit ), count( self::$sites ) );
+		}
+		public static function sites_after( $after, $limit ) {
+			$rows = array_filter( self::$sites, static function ( $s ) use ( $after ) {
+				return (int) $s->id > (int) $after;
+			} );
+			usort( $rows, static function ( $a, $b ) {
+				return (int) $a->id - (int) $b->id;
+			} );
+			return array_slice( $rows, 0, $limit );
+		}
+		public static function get_sites_by_subscription( $subscription_id ) {
+			return array_values( array_filter( self::$sites, static function ( $s ) use ( $subscription_id ) {
+				return (int) $s->subscription_id === (int) $subscription_id;
+			} ) );
+		}
+		public static function update_user_by_subscription( $subscription_id, $user_id ) {
+			foreach ( self::get_sites_by_subscription( $subscription_id ) as $s ) {
+				$s->user_id = (int) $user_id;
+			}
+		}
 		public static function update_identity( $site_id, array $identity ) {
 			foreach ( self::$sites as $site ) {
 				if ( (int) $site->id === (int) $site_id ) {
 					foreach ( $identity as $key => $value ) {
 						$site->$key = $value;
+					}
+					if ( isset( $identity['report_email'] ) || isset( $identity['client_email'] ) ) {
+						RW_Site_Customer::record_contact( $site_id ); // As the real class does.
 					}
 				}
 			}
@@ -3337,6 +3412,21 @@ rw_test(
 		&& 42 === $profile_body['client']['customer_id']
 		&& ! array_key_exists( 'client_phone', $profile_body['client'] )
 );
+// A subscription that moves to another customer.
+$GLOBALS['rw_user_meta'][43] = array( 'billing_first_name' => 'Grace', 'billing_last_name' => 'Hopper', 'billing_email' => 'grace@example.com' );
+RW_Sites::$sites[0]->report_email = 'custom@old-customer.example.com';
+RW_Portal_Identity_Sync::handle_profile_update( 42 );
+rw_test( 'a custom report address survives an ordinary profile update', 'custom@old-customer.example.com' === RW_Sites::$sites[0]->report_email );
+$GLOBALS['rw_sub_owner'][9] = 43; // The subscription has moved; the site record has not.
+RW_Sites::$sites[0]->client_name = 'Unchanged';
+$rw_posts         = count( (array) $GLOBALS['rw_requests'] );
+RW_Audit::$events = array();
+RW_Portal_Identity_Sync::handle_profile_update( 42 );
+rw_test( "after a move the previous customer's profile changes reach neither the site nor the hub", 'Unchanged' === RW_Sites::$sites[0]->client_name && count( (array) $GLOBALS['rw_requests'] ) === $rw_posts && in_array( 'site_customer_mismatch', array_column( RW_Audit::$events, 'event' ), true ) );
+RW_Portal_Identity_Sync::handle_subscription_owner_change( 9, 43, 42 );
+unset( $GLOBALS['rw_sub_owner'] );
+rw_test( 'the site record moves to the new customer', 43 === RW_Sites::$sites[0]->user_id );
+rw_test( "a new customer does not keep the previous customer's report address", 'grace@example.com' === RW_Sites::$sites[0]->report_email );
 RW_Portal_Identity_Sync::register();
 $registered_hooks = array();
 foreach ( $GLOBALS['rw_actions'] as $action ) {

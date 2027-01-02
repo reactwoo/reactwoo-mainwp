@@ -21,7 +21,7 @@ jobs:
           sha256sum -c SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: maintenance-portal-0.5.50-bridge-0.9.15
+          name: maintenance-portal-0.5.51-bridge-0.9.15
           path: ${{ runner.temp }}/maintenance-a/*
           if-no-files-found: error
           retention-days: 30

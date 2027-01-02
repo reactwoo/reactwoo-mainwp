@@ -13,7 +13,7 @@ class RW_Maint_Client {
 			return new WP_Error( 'rw_maint_missing_site', 'Managed site is required.' );
 		}
 
-		return self::post( 'enroll', self::enrol_payload( $site, $extra ), $idempotency_key );
+		return self::post( 'enroll', self::enrol_payload( RW_Site_Customer::with_own_contact( $site ), $extra ), $idempotency_key );
 	}
 
 	/**

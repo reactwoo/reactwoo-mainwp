@@ -189,6 +189,50 @@ class RW_DB {
 		);
 	}
 
+	/**
+	 * The customer a subscription has in the database at this moment.
+	 *
+	 * Read directly, because WooCommerce and WordPress keep order data in
+	 * memory: a change made by another request would not be seen.
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @return int 0 when there is none, or it cannot be read.
+	 */
+	public static function subscription_customer( $subscription_id ) {
+		global $wpdb;
+
+		$util = 'Automattic\\WooCommerce\\Utilities\\OrderUtil';
+		if ( class_exists( $util ) && method_exists( $util, 'custom_orders_table_usage_is_enabled' ) && $util::custom_orders_table_usage_is_enabled() ) {
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT customer_id FROM {$wpdb->prefix}wc_orders WHERE id = %d", (int) $subscription_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- must not be cached.
+		} else {
+			$found = $wpdb->get_col( $wpdb->prepare( "SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = '_customer_user'", (int) $subscription_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- must not be cached; by post id.
+		}
+
+		return is_array( $found ) && 1 === count( $found ) ? (int) $found[0] : 0;
+	}
+
+	/**
+	 * Store an option only if it does not exist, in one statement, so two
+	 * requests can never both believe they wrote it. Not autoloaded.
+	 *
+	 * @param string $name  Option.
+	 * @param mixed  $value Value.
+	 * @return bool Whether this call stored it.
+	 */
+	public static function add_option_once( $name, $value ) {
+		global $wpdb;
+
+		$n = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $name, maybe_serialize( $value ) ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- see above.
+		wp_cache_delete( $name, 'options' );
+		$missing = wp_cache_get( 'notoptions', 'options' );
+		if ( is_array( $missing ) && isset( $missing[ $name ] ) ) {
+			unset( $missing[ $name ] );
+			wp_cache_set( 'notoptions', $missing, 'options' );
+		}
+
+		return 1 === $n;
+	}
+
 	public static function table_exists( $table ) {
 		global $wpdb;
 

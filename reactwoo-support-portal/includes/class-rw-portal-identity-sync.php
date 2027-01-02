@@ -64,6 +64,14 @@ class RW_Portal_Identity_Sync {
 			return;
 		}
 
+		if ( class_exists( 'RW_Portal_Reports' ) ) {
+			foreach ( (array) RW_Sites::get_sites_by_subscription( $subscription_id ) as $site ) {
+				if ( (int) $site->user_id !== $new_user_id ) {
+					RW_Portal_Reports::record_owners( $site );
+				}
+			}
+		}
+
 		RW_Sites::update_user_by_subscription( $subscription_id, $new_user_id );
 
 		$sites = RW_Sites::get_sites_by_subscription( $subscription_id );
@@ -85,11 +93,23 @@ class RW_Portal_Identity_Sync {
 			return;
 		}
 
-		$sites = RW_Sites::get_sites_by_user( $user_id );
-		self::sync_sites( $sites, $user_id, $trigger );
+		// A site whose subscription names another customer is not this user's
+		// to update. The hub updates all of a customer's sites at once, so it
+		// is not told while any of them is in doubt.
+		$sites = array();
+		$held  = false;
+		foreach ( (array) RW_Sites::get_sites_by_user( $user_id ) as $site ) {
+			if ( RW_Site_Customer::current( $site ) === $user_id ) {
+				$sites[] = $site;
+			} elseif ( ! isset( $site->status ) || 'disconnected' !== $site->status ) {
+				RW_Site_Customer::flag( $site, 'profile_sync' );
+				$held = true;
+			}
+		}
+		self::sync_sites( $sites, $user_id, $trigger, 0, ! $held );
 	}
 
-	private static function sync_sites( $sites, $user_id, $trigger, $subscription_id = 0 ) {
+	private static function sync_sites( $sites, $user_id, $trigger, $subscription_id = 0, $tell_hub = true ) {
 		if ( empty( $sites ) ) {
 			return;
 		}
@@ -100,7 +120,8 @@ class RW_Portal_Identity_Sync {
 		$relink       = ( 'subscription_owner_change' === $trigger );
 
 		foreach ( $sites as $site ) {
-			$report_email = self::resolve_report_email( $site, $identity );
+			// A new customer never keeps the previous one's report address.
+			$report_email = $relink ? $identity['report_email'] : self::resolve_report_email( $site, $identity );
 
 			RW_Sites::update_identity(
 				(int) $site->id,
@@ -139,7 +160,7 @@ class RW_Portal_Identity_Sync {
 			}
 		}
 
-		if ( ! $relink ) {
+		if ( ! $relink && $tell_hub ) {
 			$maint_result = RW_Maint_Client::update_client( $user_id, $identity );
 			if ( is_wp_error( $maint_result ) ) {
 				$maint_failed++;
@@ -167,7 +188,7 @@ class RW_Portal_Identity_Sync {
 	}
 
 	private static function resolve_report_email( $site, array $identity ) {
-		if ( ! empty( $site->report_email ) && $site->report_email !== $site->client_email ) {
+		if ( ! empty( $site->report_email ) && $site->report_email !== $site->client_email && RW_Site_Customer::contact_is_theirs( $site ) ) {
 			return $site->report_email;
 		}
 

@@ -72,6 +72,8 @@ $iv_expected = array(
 	'class-rw-portal-settings.php RW_Portal_Settings::register_settings',
 	'class-rw-security-assessments.php RW_Security_Assessments::write_settings',
 	'class-rw-site-profile.php RW_Site_Profile::store',
+	'class-rw-site-replacement.php RW_Site_Replacement::drop',
+	'class-rw-site-replacement.php RW_Site_Replacement::prepare',
 	'class-rw-sites.php RW_Sites::create_pending_site',
 	'class-rw-sites.php RW_Sites::update_site',
 	'class-rw-sites.php RW_Sites::update_status_by_subscription',

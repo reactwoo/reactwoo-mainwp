@@ -57,6 +57,7 @@ final class RW_Authority_Publisher {
 		'transitions'  => array( 'token', 'scope', 'site_id', 'owner', 'phase', 'started_at' ),
 		'generations'  => array( 'generation', 'first_used' ),
 		'events'       => array( 'id', 'subscription_id', 'site_id', 'code', 'created_at' ),
+		'site_tenants' => array( 'site_id', 'tenant_id', 'granted_at', 'retired_at' ),
 	);
 
 	/** Writable columns per typed writer (D1: fixed, typed T2 implementations). */
@@ -94,7 +95,7 @@ final class RW_Authority_Publisher {
 	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer', 'not_maintenance' );
 
 	/** Bounded codes recorded in rw_authority_events for Woo saves. */
-	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished', 'action_deferred', 'defer_failed', 'defer_exhausted' );
+	const EVENTS = array( 't1_failed', 'lease_failed', 'token_cancelled', 'lease_lost', 'close_failed', 'save_unfinished', 'action_deferred', 'defer_failed', 'defer_exhausted', 'site_retired' );
 
 	/** Owner prefix of tokens held by a WooCommerce save (an unfenced writer). */
 	const WOO_OWNER = 'woo-save:';
@@ -129,6 +130,7 @@ final class RW_Authority_Publisher {
 			"CREATE TABLE {$prefix}rw_authority_generations (generation char(32) {$a} NOT NULL, first_used datetime NOT NULL, PRIMARY KEY (generation)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_events (id bigint unsigned NOT NULL AUTO_INCREMENT, subscription_id bigint unsigned NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, code varchar(32) {$a} NOT NULL, created_at datetime NOT NULL, PRIMARY KEY (id), KEY subscription_id (subscription_id)) ENGINE=InnoDB",
 			"CREATE TABLE {$prefix}rw_authority_marker_outbox (id bigint unsigned NOT NULL AUTO_INCREMENT, scope varchar(12) {$a} NOT NULL, site_id bigint unsigned NOT NULL DEFAULT 0, state varchar(6) {$a} NOT NULL, payload text {$a} NOT NULL, created_at datetime NOT NULL, PRIMARY KEY (id)) ENGINE=InnoDB",
+			"CREATE TABLE {$prefix}rw_authority_site_tenants (site_id bigint unsigned NOT NULL, tenant_id bigint unsigned NOT NULL, granted_at datetime NOT NULL, retired_at datetime NULL, PRIMARY KEY (site_id)) ENGINE=InnoDB",
 		);
 	}
 
@@ -207,7 +209,7 @@ final class RW_Authority_Publisher {
 			return false; // Only known managed-site columns.
 		}
 		$table = self::wp_table( 'managed_sites' );
-		return self::fenced_update( array( 'type' => 'site', 'site_id' => $site_id ), $table, $data, 'id', $site_id, false );
+		return self::fenced_update( array( 'type' => 'site', 'site_id' => $site_id ), $table, $data, 'id', $site_id, false, isset( $data['user_id'] ) ? (int) $data['user_id'] : 0 );
 	}
 
 	/**
@@ -981,15 +983,81 @@ final class RW_Authority_Publisher {
 			self::outbox( $db, 'site', $site_id );
 			return;
 		}
-		$allow = $facts['writes_allowed'] && $facts['security_enabled'] && ! $facts['paused']
+		$bound = self::bind_tenant( $db, $site_id, (int) $facts['tenant_id'], (int) $facts['subscription_id'] );
+		$allow = 'retired' !== $bound && $facts['writes_allowed'] && $facts['security_enabled'] && ! $facts['paused']
 			&& '1' === (string) $portal['ready'] && '0' === (string) $portal['paused'] && '1' === (string) $inst['enabled']
 			&& self::installation() === $facts['installation_id'] && hash_equals( (string) $inst['credential_generation'], self::key_generation() );
+		if ( 'retired' === $bound ) {
+			// Deny only. The new customer's identifiers never reach the old
+			// site id's authority row.
+			self::stmt( $db, "UPDATE {$s} SET site_epoch = ?, portal_epoch = ?, writes_allowed = 0 WHERE site_id = ?", array( $epoch, (int) $portal['portal_epoch'], $site_id ) );
+			self::outbox( $db, 'site', $site_id );
+			return;
+		}
+		if ( $allow && 'unbound' === $bound ) {
+			if ( (int) $facts['tenant_id'] <= 0 ) {
+				throw new RuntimeException( 'storage' ); // Never grant without a customer.
+			}
+			self::stmt( $db, 'INSERT INTO ' . self::table( 'site_tenants' ) . ' (site_id, tenant_id, granted_at, retired_at) VALUES (?, ?, UTC_TIMESTAMP(), NULL)', array( $site_id, (int) $facts['tenant_id'] ) );
+		}
 		self::stmt(
 			$db,
 			"UPDATE {$s} SET installation_id = ?, tenant_id = ?, subscription_id = ?, site_epoch = ?, portal_epoch = ?, credential_generation = ?, security_enabled = ?, writes_allowed = ?, fingerprint = ? WHERE site_id = ?",
 			array( self::installation(), (int) $facts['tenant_id'], (int) $facts['subscription_id'], $epoch, (int) $portal['portal_epoch'], (string) $inst['credential_generation'], $facts['security_enabled'] ? 1 : 0, $allow ? 1 : 0, (string) $facts['fingerprint'], $site_id )
 		);
 		self::outbox( $db, 'site', $site_id );
+	}
+
+	/**
+	 * Site ownership policy (vote RW-AUTH-2027-01-02-01, A and S1). The
+	 * first grant binds a managed-site id to its customer. Any other customer
+	 * retires the id for good, even if the first one returns: receipts,
+	 * checkpoints and findings are keyed by site id, so the new customer
+	 * needs a new managed-site record. Subscription changes for the same
+	 * customer are ordinary. An id that was never granted is not bound.
+	 *
+	 * @param PDO $db      Connection, in the caller's transaction.
+	 * @param int $site_id Site.
+	 * @param int $tenant  Current customer (0: none; never granted, not a change).
+	 * @param int $sub     Current subscription, for the event.
+	 * @return string unbound|bound|retired
+	 */
+	private static function bind_tenant( PDO $db, $site_id, $tenant, $sub ) {
+		$t   = self::table( 'site_tenants' );
+		$row = self::stmt( $db, "SELECT tenant_id, retired_at FROM {$t} WHERE site_id = ? FOR UPDATE", array( $site_id ) )->fetch( PDO::FETCH_ASSOC );
+		if ( ! is_array( $row ) ) {
+			return 'unbound';
+		}
+		if ( null !== $row['retired_at'] ) {
+			return 'retired';
+		}
+		if ( $tenant <= 0 || (int) $row['tenant_id'] === $tenant ) {
+			return 'bound';
+		}
+		self::stmt( $db, "UPDATE {$t} SET retired_at = UTC_TIMESTAMP() WHERE site_id = ? AND retired_at IS NULL", array( $site_id ) );
+		self::stmt( $db, 'INSERT INTO ' . self::table( 'events' ) . ' (subscription_id, site_id, code, created_at) VALUES (?, ?, ?, UTC_TIMESTAMP())', array( max( 0, $sub ), $site_id, 'site_retired' ) );
+		return 'retired';
+	}
+
+	/**
+	 * Whether a managed-site id is retired (its customer changed after a
+	 * grant). Read only, for operators.
+	 *
+	 * @param int $site_id Site.
+	 * @return bool|null Null when unavailable.
+	 */
+	public static function site_retired( $site_id ) {
+		$db = self::connection();
+		if ( null === $db ) {
+			return null;
+		}
+		try {
+			$v = self::stmt( $db, 'SELECT retired_at IS NOT NULL FROM ' . self::table( 'site_tenants' ) . ' WHERE site_id = ?', array( (int) $site_id ) )->fetchColumn();
+			return false !== $v && 1 === (int) $v;
+		} catch ( Throwable $e ) {
+			self::fail( $e );
+			return null;
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -1220,9 +1288,10 @@ final class RW_Authority_Publisher {
 	 * @param string              $key     Key column.
 	 * @param int                 $id      Key.
 	 * @param bool                $upsert  Insert when missing.
+	 * @param int                 $tenant  New customer of the site (0: not a customer write).
 	 * @return bool
 	 */
-	private static function fenced_update( array $scope, $table, array $data, $key, $id, $upsert ) {
+	private static function fenced_update( array $scope, $table, array $data, $key, $id, $upsert, $tenant = 0 ) {
 		if ( array() === $data || $id <= 0 ) {
 			return false;
 		}
@@ -1233,7 +1302,12 @@ final class RW_Authority_Publisher {
 		}
 		return self::mutate(
 			$scope,
-			static function ( PDO $db ) use ( $table, $data, $key, $id, $upsert ) {
+			static function ( PDO $db ) use ( $table, $data, $key, $id, $upsert, $tenant ) {
+				if ( $tenant > 0 ) {
+					// Retire with the change itself: overlapping A -> B -> A
+					// writes publish once, from A's facts, and would miss B.
+					self::bind_tenant( $db, $id, $tenant, 0 );
+				}
 				$set = implode( ', ', array_map( static function ( $c ) {
 					return "{$c} = ?";
 				}, array_keys( $data ) ) );
@@ -1428,7 +1502,7 @@ final class RW_Authority_Publisher {
 	 */
 	private static function table( $kind ) {
 		$prefix = self::prefix();
-		return in_array( $kind, array( 'transitions', 'generations', 'events', 'marker_outbox' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
+		return in_array( $kind, array( 'transitions', 'generations', 'events', 'marker_outbox', 'site_tenants' ), true ) ? $prefix . 'rw_authority_' . $kind : $prefix . 'rwf_sec_authority_' . $kind;
 	}
 
 	/**

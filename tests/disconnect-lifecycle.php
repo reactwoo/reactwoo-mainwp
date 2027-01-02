@@ -86,6 +86,47 @@ $dl_evs   = array_column( RW_Maint_Audit::$events, 'event' );
 rw_test( 'disconnect removes the site from MainWP', ! is_wp_error( $dl_res ) && array( 'DELETE sites/32/remove/' ) === $dl_mw_calls );
 rw_test( 'and forgets the MainWP id, so re-enrolment adds one fresh site', 0 === $dl_bsite->mainwp_site_id && in_array( 'mainwp_site_removed', $dl_evs, true ) );
 
+// The entry belongs to the website, not to the record.
+$dl_try = static function ( $how, array $set ) use ( &$dl_mw_calls ) {
+	$dl_mw_calls                  = array();
+	RW_Maint_Audit::$events       = array();
+	$row                          = (object) array_merge( array( 'id' => 8, 'portal_site_id' => 74, 'subscription_id' => 900, 'user_id' => 12, 'mainwp_site_id' => 32, 'site_url' => 'https://customer.example' ), isset( $set['row'] ) ? $set['row'] : array() );
+	$had                          = RW_Maint_Sites::$site;
+	RW_Maint_Sites::$site         = clone $row;
+	RW_Maint_Sites::$shared       = array_key_exists( 'shared', $set ) ? $set['shared'] : false;
+	RW_Maint_Sites::$busy         = ! empty( $set['busy'] );
+	RW_Maint_Sites::$refuse       = ! empty( $set['refuse'] );
+	$GLOBALS['wpdb']->mainwp_32   = isset( $set['record'] ) ? $set['record'] : 'https://customer.example/';
+	$GLOBALS['wpdb']->last_error  = '';
+	$r                            = RW_Maint_MainWP_Client::$how( $row );
+	$out                          = array( $dl_mw_calls, (int) RW_Maint_Sites::$site->mainwp_site_id, array_column( RW_Maint_Audit::$events, 'event' ), RW_Maint_MainWP_Client::removal_refused(), is_wp_error( $r ) );
+	RW_Maint_Sites::$site         = $had;
+	RW_Maint_Sites::$shared       = false;
+	RW_Maint_Sites::$busy         = false;
+	RW_Maint_Sites::$refuse       = false;
+	$GLOBALS['wpdb']->mainwp_32   = null;
+	$GLOBALS['wpdb']->last_error  = '';
+	return $out;
+};
+$dl_wpdb         = $GLOBALS['wpdb'];
+$GLOBALS['wpdb'] = new RW_Test_Wpdb();
+$dl_gone         = array( 'DELETE sites/32/remove/' );
+rw_test( 'the only record using an entry still removes it, on disconnect and in the daily clean-up', $dl_gone === $dl_try( 'disconnect_site', array() )[0] && $dl_gone === $dl_try( 'purge_site', array() )[0] );
+rw_test( 'an entry another record is working with is kept, and this record lets go', array( array(), 0, array( 'mainwp_site_kept' ), false, false ) === $dl_try( 'disconnect_site', array( 'shared' => true ) ) && array( array(), 0, array( 'mainwp_site_kept' ), false ) === array_slice( $dl_try( 'purge_site', array( 'shared' => true ) ), 0, 4 ) );
+rw_test( 'an entry that is now a different website is never removed', array( array(), 0, array( 'mainwp_site_kept' ), false, false ) === $dl_try( 'disconnect_site', array( 'record' => 'https://someone-else.example/' ) ) );
+$dl_unsure = array();
+foreach ( array( 'sharing unreadable' => array( 'shared' => null ), 'entry unreadable' => array( 'record' => 'error' ), 'another change running' => array( 'busy' => true ), 'letting go not saved' => array( 'shared' => true, 'refuse' => true ) ) as $dl_why => $dl_set ) {
+	foreach ( array( 'disconnect_site', 'purge_site' ) as $dl_how ) {
+		$dl_r = $dl_try( $dl_how, $dl_set );
+		if ( array( array(), 32, array(), true ) !== array_slice( $dl_r, 0, 4 ) ) {
+			$dl_unsure[] = $dl_why . ' (' . $dl_how . ')';
+		}
+	}
+}
+rw_test( 'when it cannot be sure, nothing is removed or changed, and it can be tried again: ' . ( $dl_unsure ? implode( ', ', $dl_unsure ) : 'all 8' ), array() === $dl_unsure );
+rw_test( 'every lock taken is given back', 0 === RW_Maint_Sites::$locks );
+$GLOBALS['wpdb'] = $dl_wpdb;
+
 $dl_mw_calls = array();
 $dl_mw_fail  = true;
 RW_Maint_Audit::$events = array();
@@ -105,7 +146,7 @@ $GLOBALS['rw_request_handler'] = static function ( $url, $args ) use ( &$dl_mw_c
 	$dl_mw_calls[] = $args['method'] . ' ' . preg_replace( '#^.*/mainwp/v2/#', '', strtok( $url, '?' ) );
 	return array( 'response' => array( 'code' => 200 ), 'headers' => array(), 'body' => '{"success":true}' );
 };
-$dl_psite = (object) array( 'id' => 7, 'portal_site_id' => 73, 'subscription_id' => 900, 'user_id' => 12, 'mainwp_site_id' => 34, 'site_url' => 'https://example.com' );
+$dl_psite = (object) array( 'id' => 17, 'portal_site_id' => 73, 'subscription_id' => 900, 'user_id' => 12, 'mainwp_site_id' => 34, 'site_url' => 'https://example.com' );
 $dl_blocked = array();
 foreach ( array( 'check', 'sync', 'reconnect', 'resume' ) as $dl_action ) {
 	$dl_m = new ReflectionMethod( 'RW_Maint_MainWP_Client', 'send_lifecycle_action' );

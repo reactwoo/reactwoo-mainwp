@@ -214,7 +214,99 @@ class RW_Maint_MainWP_Client {
 		self::disconnect_site( $site );
 	}
 
+	/** @var bool Whether the last removal was refused, and should be tried again. */
+	private static $refused = false;
+
+	/**
+	 * Whether the last removal was refused without doing anything.
+	 *
+	 * @return bool
+	 */
+	public static function removal_refused() {
+		return self::$refused;
+	}
+
+	/**
+	 * Remove a website's MainWP entry, but only if it is this record's to
+	 * remove. The entry belongs to the website: while another site record is
+	 * working with it, or it turns out to be a different website's, this
+	 * record only lets go. If that cannot be established, nothing is done.
+	 *
+	 * @param object   $site   Bridge site row.
+	 * @param callable $remove What removes it: fn( $site ).
+	 * @return array|WP_Error
+	 */
+	private static function remove_entry( $site, callable $remove ) {
+		self::$refused = false;
+		$entry         = ! empty( $site->mainwp_site_id ) ? (int) $site->mainwp_site_id : 0;
+		if ( ! $entry ) {
+			return call_user_func( $remove, $site );
+		}
+		$url = isset( $site->site_url ) ? (string) $site->site_url : '';
+		if ( ! RW_Maint_Sites::lock_website( $url ) ) {
+			return self::refuse();
+		}
+		try {
+			$row = RW_Maint_Sites::get_site( isset( $site->id ) ? (int) $site->id : 0 );
+			if ( $row && (int) $row->mainwp_site_id !== $entry ) {
+				return self::refuse(); // Changed while we waited.
+			}
+			$shared = RW_Maint_Sites::entry_in_use_elsewhere( $entry, isset( $site->id ) ? (int) $site->id : 0 );
+			$record = self::lookup_mainwp_site( $entry );
+			if ( null === $shared || ( ! $record && self::read_failed() ) ) {
+				return self::refuse();
+			}
+			if ( ! $shared && ( ! $record || ! isset( $record->url ) || '' === $url || RW_Maint_MainWP::urls_match( $record->url, $url ) ) ) {
+				return call_user_func( $remove, $site );
+			}
+
+			RW_Maint_Sites::update_site( (int) $site->id, array( 'mainwp_site_id' => 0 ) );
+			$row = RW_Maint_Sites::get_site( (int) $site->id );
+			if ( ! $row || 0 !== (int) $row->mainwp_site_id ) {
+				return self::refuse();
+			}
+			$site->mainwp_site_id = 0;
+			RW_Maint_Audit::log(
+				'mainwp_site_kept',
+				array(
+					'portal_site_id' => isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0,
+					'user_id'        => isset( $site->user_id ) ? (int) $site->user_id : 0,
+					'mainwp_site_id' => $entry,
+					'reason'         => $shared ? 'in_use' : 'other_website',
+				)
+			);
+
+			return array( 'kept' => true );
+		} finally {
+			RW_Maint_Sites::unlock_website( $url );
+		}
+	}
+
+	/** @return WP_Error */
+	private static function refuse() {
+		self::$refused = true;
+
+		return new WP_Error( 'rw_mainwp_removal_refused', 'The site could not be checked. Try again.', array( 'status' => 503 ) );
+	}
+
+	/** @return bool Whether the last database read failed, rather than found nothing. */
+	private static function read_failed() {
+		global $wpdb;
+
+		return is_object( $wpdb ) && isset( $wpdb->last_error ) && '' !== (string) $wpdb->last_error;
+	}
+
 	public static function disconnect_site( $site ) {
+		return self::remove_entry( $site, array( __CLASS__, 'remove_or_disconnect' ) );
+	}
+
+	/**
+	 * Only through disconnect_site(), which checks that it may.
+	 *
+	 * @param object $site Bridge site row.
+	 * @return array|WP_Error
+	 */
+	private static function remove_or_disconnect( $site ) {
 		$mainwp_site_id = ! empty( $site->mainwp_site_id ) ? (int) $site->mainwp_site_id : 0;
 		$portal_site_id = isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0;
 		$user_id        = isset( $site->user_id ) ? (int) $site->user_id : 0;
@@ -268,7 +360,12 @@ class RW_Maint_MainWP_Client {
 	}
 
 	public static function purge_site( $site ) {
-		self::send_lifecycle_action( $site, 'purge' );
+		self::remove_entry(
+			$site,
+			static function ( $site ) {
+				return self::send_lifecycle_action( $site, 'purge' );
+			}
+		);
 	}
 
 	public static function backup_site( $site ) {

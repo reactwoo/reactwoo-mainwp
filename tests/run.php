@@ -229,6 +229,16 @@ class RW_Test_Wpdb {
 		return null;
 	}
 	public $keys      = array();
+	public $mainwp_32  = null;
+	public $last_error = '';
+	public function delete( $table, $where, $formats = array() ) {
+		unset( $formats );
+		if ( 'rw_maint_idempotency' === $table && isset( $this->keys[ $where['idempotency_key'] ] ) && (int) $this->keys[ $where['idempotency_key'] ]->http_status === (int) $where['http_status'] ) {
+			unset( $this->keys[ $where['idempotency_key'] ] );
+			return 1;
+		}
+		return 0;
+	}
 
 	public function insert( $table, $data, $format = array() ) {
 		unset( $format );
@@ -292,6 +302,14 @@ class RW_Test_Wpdb {
 		}
 		if ( preg_match( "/FROM rw_maint_idempotency WHERE idempotency_key = '([^']*)'/", $sql, $match ) ) {
 			return isset( $this->keys[ $match[1] ] ) ? $this->keys[ $match[1] ] : null;
+		}
+		if ( preg_match( '/^SELECT id, url FROM mainwp_wp WHERE id = (32|33|34)$/', $sql, $match ) ) {
+			$url              = '32' === $match[1] ? $this->mainwp_32 : null;
+			$this->last_error = 'error' === $url ? 'lost connection' : '';
+			return $url && 'error' !== $url ? (object) array( 'id' => 32, 'url' => $url ) : null;
+		}
+		if ( 'SELECT id, url FROM mainwp_wp WHERE id = 99' === $sql ) {
+			return null; // A MainWP entry that no longer exists.
 		}
 		throw new RuntimeException( 'Unexpected select: ' . $sql );
 	}
@@ -806,6 +824,13 @@ $conflict = RW_Maint_Idempotency::begin( $other );
 rw_test( 'same key with a different body conflicts', is_wp_error( $conflict ) && 409 === $conflict->get_error_data()['status'] );
 $bad_key = RW_Maint_Idempotency::begin( new WP_REST_Request( $body, array( 'x-rw-idempotency-key' => 'short' ) ) );
 rw_test( 'invalid idempotency key is rejected', is_wp_error( $bad_key ) );
+$retry_key = new WP_REST_Request( $body, array( 'x-rw-idempotency-key' => 'retry-me-1' ) );
+RW_Maint_Idempotency::begin( $retry_key );
+RW_Maint_Idempotency::finish( $retry_key, new WP_Error( 'rw_maint_update_failed', 'x', array( 'status' => 503 ) ) );
+rw_test( 'after a save that failed, the same key may try again', null === RW_Maint_Idempotency::begin( $retry_key ) );
+RW_Maint_Idempotency::finish( $retry_key, new WP_Error( 'rw_maint_request_failed', 'x', array( 'status' => 502 ) ) );
+$retry_again = RW_Maint_Idempotency::begin( $retry_key );
+rw_test( 'any other failure is still answered once and not repeated', $retry_again instanceof WP_REST_Response && 502 === (int) $retry_again->get_status() );
 rw_test( 'missing idempotency key is not required', null === RW_Maint_Idempotency::begin( new WP_REST_Request( $body ) ) );
 
 function rw_last_body() {
@@ -3678,8 +3703,8 @@ RW_Maint_MainWP_Clients::use_directory( null );
 
 $bridge_php = file_get_contents( __DIR__ . '/../reactwoo-maint-bridge/reactwoo-maint-bridge.php' );
 rw_test(
-	'bridge version is 0.9.15',
-	false !== strpos( $bridge_php, 'Version: 0.9.15' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.15' )" )
+	'bridge version is 0.9.16',
+	false !== strpos( $bridge_php, 'Version: 0.9.16' ) && false !== strpos( $bridge_php, "define( 'RW_MAINT_VERSION', '0.9.16' )" )
 );
 $hardening_cmd    = escapeshellarg( PHP_BINARY ) . ' ' . escapeshellarg( __DIR__ . '/audit-hardening.php' );
 $hardening_output = array();

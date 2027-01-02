@@ -229,6 +229,14 @@ class RW_Test_Wpdb {
 		return null;
 	}
 	public $keys      = array();
+	public function delete( $table, $where, $formats = array() ) {
+		unset( $formats );
+		if ( 'rw_maint_idempotency' === $table && isset( $this->keys[ $where['idempotency_key'] ] ) && (int) $this->keys[ $where['idempotency_key'] ]->http_status === (int) $where['http_status'] ) {
+			unset( $this->keys[ $where['idempotency_key'] ] );
+			return 1;
+		}
+		return 0;
+	}
 
 	public function insert( $table, $data, $format = array() ) {
 		unset( $format );
@@ -292,6 +300,9 @@ class RW_Test_Wpdb {
 		}
 		if ( preg_match( "/FROM rw_maint_idempotency WHERE idempotency_key = '([^']*)'/", $sql, $match ) ) {
 			return isset( $this->keys[ $match[1] ] ) ? $this->keys[ $match[1] ] : null;
+		}
+		if ( 'SELECT id, url FROM mainwp_wp WHERE id = 99' === $sql ) {
+			return null; // A MainWP entry that no longer exists.
 		}
 		throw new RuntimeException( 'Unexpected select: ' . $sql );
 	}
@@ -806,6 +817,13 @@ $conflict = RW_Maint_Idempotency::begin( $other );
 rw_test( 'same key with a different body conflicts', is_wp_error( $conflict ) && 409 === $conflict->get_error_data()['status'] );
 $bad_key = RW_Maint_Idempotency::begin( new WP_REST_Request( $body, array( 'x-rw-idempotency-key' => 'short' ) ) );
 rw_test( 'invalid idempotency key is rejected', is_wp_error( $bad_key ) );
+$retry_key = new WP_REST_Request( $body, array( 'x-rw-idempotency-key' => 'retry-me-1' ) );
+RW_Maint_Idempotency::begin( $retry_key );
+RW_Maint_Idempotency::finish( $retry_key, new WP_Error( 'rw_maint_update_failed', 'x', array( 'status' => 503 ) ) );
+rw_test( 'after a save that failed, the same key may try again', null === RW_Maint_Idempotency::begin( $retry_key ) );
+RW_Maint_Idempotency::finish( $retry_key, new WP_Error( 'rw_maint_request_failed', 'x', array( 'status' => 502 ) ) );
+$retry_again = RW_Maint_Idempotency::begin( $retry_key );
+rw_test( 'any other failure is still answered once and not repeated', $retry_again instanceof WP_REST_Response && 502 === (int) $retry_again->get_status() );
 rw_test( 'missing idempotency key is not required', null === RW_Maint_Idempotency::begin( new WP_REST_Request( $body ) ) );
 
 function rw_last_body() {

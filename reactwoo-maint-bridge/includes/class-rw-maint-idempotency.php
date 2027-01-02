@@ -81,6 +81,20 @@ class RW_Maint_Idempotency {
 			return $result;
 		}
 
+		// Nothing was done: let the same key try again, rather than repeat this
+		// answer. Any other failure may have done something, so it stays.
+		if ( is_wp_error( $result ) && 'rw_maint_update_failed' === $result->get_error_code() ) {
+			$wpdb->delete(
+				RW_Maint_DB::table( 'idempotency' ),
+				array(
+					'idempotency_key' => $key,
+					'http_status'     => 0,
+				),
+				array( '%s', '%d' )
+			);
+			return $result;
+		}
+
 		if ( is_wp_error( $result ) ) {
 			$status = 500;
 			$data   = $result->get_error_data();

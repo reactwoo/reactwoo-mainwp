@@ -294,21 +294,44 @@ class RW_Maint_Rest_Controller {
 			$target     = RW_Maint_MainWP::resolve_reenroll_target( $stored_id, $record_url, $site_url, $match_id );
 			$reuse_id   = ( ! empty( $target['reuse_id'] ) && (int) $target['reuse_id'] !== (int) $target['blocked_id'] ) ? (int) $target['reuse_id'] : 0;
 
-			RW_Maint_Sites::update_site(
-				(int) $existing->id,
-				array(
-					'status'          => 'active',
-					'site_url'        => $site_url,
-					'subscription_id' => $subscription_id,
-					'mainwp_site_id'  => $reuse_id,
-					'client_name'     => isset( $client['client_name'] ) ? sanitize_text_field( $client['client_name'] ) : $existing->client_name,
-					'client_email'    => isset( $client['client_email'] ) ? sanitize_email( $client['client_email'] ) : $existing->client_email,
-					'client_company'  => isset( $client['client_company'] ) ? sanitize_text_field( $client['client_company'] ) : $existing->client_company,
-					'client_locale'   => isset( $client['client_locale'] ) ? sanitize_text_field( $client['client_locale'] ) : $existing->client_locale,
-					'report_email'    => isset( $client['report_email'] ) ? sanitize_email( $client['report_email'] ) : $existing->report_email,
-					'report_enabled'  => isset( $client['report_enabled'] ) ? (int) (bool) $client['report_enabled'] : (int) $existing->report_enabled,
-				)
+			// Details left out of the request are kept for the same customer
+			// only. Another customer's are never carried over.
+			$kept = (int) $existing->user_id === $user_id ? $existing : (object) array(
+				'client_name'    => '',
+				'client_email'   => '',
+				'client_company' => '',
+				'client_locale'  => '',
+				'report_email'   => '',
+				'report_enabled' => 0,
 			);
+
+			$want = array(
+				'status'          => 'active',
+				'site_url'        => $site_url,
+				'subscription_id' => $subscription_id,
+				'user_id'         => $user_id,
+				'mainwp_site_id'  => $reuse_id,
+				'client_name'     => isset( $client['client_name'] ) ? sanitize_text_field( $client['client_name'] ) : $kept->client_name,
+				'client_email'    => isset( $client['client_email'] ) ? sanitize_email( $client['client_email'] ) : $kept->client_email,
+				'client_company'  => isset( $client['client_company'] ) ? sanitize_text_field( $client['client_company'] ) : $kept->client_company,
+				'client_locale'   => isset( $client['client_locale'] ) ? sanitize_text_field( $client['client_locale'] ) : $kept->client_locale,
+				'report_email'    => isset( $client['report_email'] ) ? sanitize_email( $client['report_email'] ) : $kept->report_email,
+				'report_enabled'  => isset( $client['report_enabled'] ) ? (int) (bool) $client['report_enabled'] : (int) $kept->report_enabled,
+			);
+			// No longer than the columns, so what is saved can be compared.
+			foreach ( array( 'site_url' => 255, 'client_name' => 190, 'client_email' => 190, 'client_company' => 190, 'client_locale' => 10, 'report_email' => 190 ) as $field => $max ) {
+				$want[ $field ] = mb_substr( (string) $want[ $field ], 0, $max );
+			}
+			RW_Maint_Sites::update_site( (int) $existing->id, $want );
+
+			// Say so, and go no further, unless every field was saved. Nothing
+			// to change is fine: the record already holds it all.
+			$saved = RW_Maint_Sites::get_site( (int) $existing->id );
+			foreach ( $want as $field => $value ) {
+				if ( ! $saved || ! property_exists( $saved, $field ) || (string) $saved->$field !== (string) $value ) {
+					return new WP_Error( 'rw_maint_update_failed', 'Unable to update the site. Try again.', array( 'status' => 503 ) );
+				}
+			}
 
 			RW_Maint_Audit::log(
 				'site_reenrolled',

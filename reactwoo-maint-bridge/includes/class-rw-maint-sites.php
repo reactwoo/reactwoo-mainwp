@@ -106,6 +106,25 @@ class RW_Maint_Sites {
 		);
 	}
 
+	/**
+	 * Whether another site record is working with the same MainWP entry.
+	 *
+	 * @param int $mainwp_site_id MainWP id.
+	 * @param int $row_id         This record.
+	 * @return bool|null Null when that cannot be read.
+	 */
+	public static function entry_in_use_elsewhere( $mainwp_site_id, $row_id ) {
+		global $wpdb;
+
+		if ( (int) $mainwp_site_id <= 0 ) {
+			return false;
+		}
+		$table = RW_Maint_DB::table( 'sites' );
+		$n     = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE mainwp_site_id = %d AND id <> %d AND status <> 'disconnected'", (int) $mainwp_site_id, (int) $row_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
+
+		return is_numeric( $n ) ? (int) $n > 0 : null;
+	}
+
 	public static function update_status( $portal_site_id, $status ) {
 		$site = self::get_by_portal_site_id( $portal_site_id );
 		if ( ! $site ) {

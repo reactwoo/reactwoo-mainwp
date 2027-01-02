@@ -34,6 +34,11 @@ if ( ! class_exists( 'RW_Maint_Sites' ) ) {
 	class RW_Maint_Sites {
 		public static $site    = null;
 		public static $updates = array();
+		public static $shared  = false;
+		public static function entry_in_use_elsewhere( $mainwp_site_id, $row_id ) {
+			unset( $mainwp_site_id, $row_id );
+			return self::$shared;
+		}
 		public static function get_by_portal_site_id( $id ) {
 			return ( self::$site && (int) self::$site->portal_site_id === (int) $id ) ? self::$site : null;
 		}

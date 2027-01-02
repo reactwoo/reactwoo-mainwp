@@ -219,6 +219,25 @@ class RW_Maint_MainWP_Client {
 		$portal_site_id = isset( $site->portal_site_id ) ? (int) $site->portal_site_id : 0;
 		$user_id        = isset( $site->user_id ) ? (int) $site->user_id : 0;
 		$row_id         = isset( $site->id ) ? (int) $site->id : 0;
+		// The entry belongs to the website, not to this id. While another id is
+		// working with it, only this id lets go.
+		$shared = RW_Maint_Sites::entry_in_use_elsewhere( $mainwp_site_id, $row_id );
+		if ( null === $shared ) {
+			return new WP_Error( 'rw_mainwp_shared_unknown', 'The site could not be checked. Try again.', array( 'status' => 503 ) );
+		}
+		if ( $shared ) {
+			RW_Maint_Sites::update_site( $row_id, array( 'mainwp_site_id' => 0 ) );
+			$site->mainwp_site_id = 0;
+			RW_Maint_Audit::log(
+				'mainwp_site_kept',
+				array(
+					'portal_site_id' => $portal_site_id,
+					'user_id'        => $user_id,
+					'mainwp_site_id' => $mainwp_site_id,
+				)
+			);
+			return array( 'kept' => true );
+		}
 		$removed        = self::send_lifecycle_action( $site, 'purge' );
 		if ( ! is_wp_error( $removed ) ) {
 			RW_Maint_Sites::update_site( $row_id, array( 'mainwp_site_id' => 0 ) );

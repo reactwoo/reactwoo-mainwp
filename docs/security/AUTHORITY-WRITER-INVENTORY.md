@@ -53,3 +53,4 @@ API receipts and Flow findings are keyed by managed-site id, so an id must never
 - **Not covered:** direct SQL that changes a customer and back again within one maintenance window leaves no trace to detect.
 - **Needs the table:** if `rw_authority_site_tenants` is missing, every publisher write is refused. Only the test fixture creates it. Any grant that already exists when the table is added binds to the site's customer at its next publication, so create it before the first grant.
 - **No customer-facing step yet:** nothing in the portal prompts for the new site record.
+- **Retirement marker:** once an id is retired, every marker for it is a `security.authority-site-retirement/v1` record with state `retire`, no stamp and no customer identifiers. It has its own schema on purpose: an API that does not know it refuses the batch and the queue waits, so a retirement is never applied as an ordinary revoke. It needs API #75 or later.

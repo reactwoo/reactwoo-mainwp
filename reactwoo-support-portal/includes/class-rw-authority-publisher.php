@@ -91,6 +91,13 @@ final class RW_Authority_Publisher {
 	/** Marker outbox row schema (decision RW-AUTH-2027-01-01-02, piece 1). */
 	const MARKER_SCHEMA = 'security.authority-marker/v1';
 
+	/**
+	 * Irreversible site retirement (ChatGPT decision on API #74). A schema of
+	 * its own: an API that does not know it refuses the batch, and never
+	 * mistakes a retirement for an ordinary revoke.
+	 */
+	const RETIREMENT_SCHEMA = 'security.authority-site-retirement/v1';
+
 	/** Bounded error codes for $last_error (never raw driver messages). */
 	const ERRORS = array( 'connection', 'unprovisioned', 'lock_timeout', 'deadlock', 'implicit_commit', 'source_failed', 'released', 'already_closed', 'exhausted', 'historical_key', 'key_mismatch', 'storage', 'unfenced_writer', 'not_maintenance' );
 
@@ -1119,12 +1126,17 @@ final class RW_Authority_Publisher {
 			$grant = '1' === (string) $row['writes_allowed'] && '1' === (string) $row['security_enabled'] && $portal_ok && '1' === (string) $inst['enabled']
 				&& (int) $row['tenant_id'] > 0 && (int) $row['subscription_id'] > 0 && self::installation() === $row['installation_id']
 				&& hash_equals( (string) $inst['credential_generation'], (string) $row['credential_generation'] ) && (string) $row['portal_epoch'] === (string) $portal['portal_epoch'];
-			$state = $grant ? 'grant' : 'revoke';
+			$state   = $grant ? 'grant' : 'revoke';
+			$retired = self::stmt( $db, 'SELECT retired_at IS NOT NULL FROM ' . self::table( 'site_tenants' ) . ' WHERE site_id = ?', array( (int) $site_id ) )->fetchColumn();
+			if ( false !== $retired && 1 === (int) $retired ) {
+				$grant = false; // Never both, whatever the row says.
+				$state = 'retire';
+			}
 			// A grant is exact (its portal_epoch equals the current one). A
 			// revoke carries the CURRENT portal epoch, not the row's possibly
 			// stale one (a site not yet re-published after a portal change),
 			// so a strict API never refuses a revoke as stale.
-			$payload = array( 'schema' => self::MARKER_SCHEMA, 'seq' => $seq, 'scope' => 'site', 'state' => $state, 'installation_id' => self::installation(), 'portal_site_id' => (int) $row['site_id'], 'site_epoch' => (int) $row['site_epoch'], 'portal_epoch' => $grant ? (int) $row['portal_epoch'] : (int) $portal['portal_epoch'], 'stamp' => $grant ? self::canonical_stamp( $row ) : null );
+			$payload = array( 'schema' => 'retire' === $state ? self::RETIREMENT_SCHEMA : self::MARKER_SCHEMA, 'seq' => $seq, 'scope' => 'site', 'state' => $state, 'installation_id' => self::installation(), 'portal_site_id' => (int) $row['site_id'], 'site_epoch' => (int) $row['site_epoch'], 'portal_epoch' => $grant ? (int) $row['portal_epoch'] : (int) $portal['portal_epoch'], 'stamp' => $grant ? self::canonical_stamp( $row ) : null );
 		}
 		$json = json_encode( $payload, JSON_UNESCAPED_SLASHES );
 		if ( ! is_string( $json ) || strlen( $json ) > 2048 ) {

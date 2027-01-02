@@ -52,7 +52,7 @@ class RW_Audit {
 		}
 		$n = $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$table} WHERE event_type = 'subscription_owner_changed' AND subscription_id = %d AND created_at >= %s",
+				"SELECT COUNT(*) FROM {$table} WHERE event_type = 'subscription_owner_changed' AND subscription_id = %d AND created_at >= %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
 				(int) $subscription_id,
 				gmdate( 'Y-m-d H:i:s', (int) $since )
 			)

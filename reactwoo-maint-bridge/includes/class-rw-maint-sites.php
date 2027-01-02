@@ -106,6 +106,57 @@ class RW_Maint_Sites {
 		);
 	}
 
+	/**
+	 * Whether another site record is working with the same MainWP entry.
+	 *
+	 * @param int $mainwp_site_id MainWP id.
+	 * @param int $row_id         This record.
+	 * @return bool|null Null when that cannot be read.
+	 */
+	public static function entry_in_use_elsewhere( $mainwp_site_id, $row_id ) {
+		global $wpdb;
+
+		if ( (int) $mainwp_site_id <= 0 ) {
+			return false;
+		}
+		$table = RW_Maint_DB::table( 'sites' );
+		$n     = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$table} WHERE mainwp_site_id = %d AND id <> %d AND status <> 'disconnected'", (int) $mainwp_site_id, (int) $row_id ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- own table name.
+
+		return is_numeric( $n ) ? (int) $n > 0 : null;
+	}
+
+	/**
+	 * Let one request at a time attach or remove a website's MainWP entry.
+	 * The database gives the lock back by itself if the request dies.
+	 *
+	 * @param string $site_url Website.
+	 * @param int    $wait     Seconds to wait for it.
+	 * @return bool
+	 */
+	public static function lock_website( $site_url, $wait = 10 ) {
+		global $wpdb;
+
+		return '1' === (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', self::website_lock( $site_url ), (int) $wait ) );
+	}
+
+	/**
+	 * @param string $site_url Website.
+	 * @return void
+	 */
+	public static function unlock_website( $site_url ) {
+		global $wpdb;
+
+		$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::website_lock( $site_url ) ) );
+	}
+
+	/**
+	 * @param string $site_url Website.
+	 * @return string
+	 */
+	private static function website_lock( $site_url ) {
+		return 'rw_maint_' . md5( ( defined( 'DB_NAME' ) ? DB_NAME : '' ) . '|' . RW_Maint_DB::table( 'sites' ) . '|' . RW_Maint_MainWP::url_key( $site_url ) );
+	}
+
 	public static function update_status( $portal_site_id, $status ) {
 		$site = self::get_by_portal_site_id( $portal_site_id );
 		if ( ! $site ) {

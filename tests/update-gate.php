@@ -34,11 +34,37 @@ if ( ! class_exists( 'RW_Maint_Sites' ) ) {
 	class RW_Maint_Sites {
 		public static $site    = null;
 		public static $updates = array();
+		public static $shared  = false;
+		public static $busy    = false;
+		public static $locks   = 0;
+		public static function entry_in_use_elsewhere( $mainwp_site_id, $row_id ) {
+			unset( $mainwp_site_id, $row_id );
+			return self::$shared;
+		}
+		public static function lock_website( $site_url, $wait = 10 ) {
+			unset( $site_url, $wait );
+			self::$locks += self::$busy ? 0 : 1;
+			return ! self::$busy;
+		}
+		public static function unlock_website( $site_url ) {
+			unset( $site_url );
+			--self::$locks;
+		}
+		public static $refuse  = false;
 		public static function get_by_portal_site_id( $id ) {
 			return ( self::$site && (int) self::$site->portal_site_id === (int) $id ) ? self::$site : null;
 		}
+		public static function get_site( $id ) {
+			return ( self::$site && (int) self::$site->id === (int) $id ) ? self::$site : null;
+		}
 		public static function update_site( $id, array $data ) {
 			self::$updates[] = array( 'id' => (int) $id, 'data' => $data );
+			if ( self::$refuse ) {
+				return false;
+			}
+			foreach ( self::$site && (int) self::$site->id === (int) $id ? $data : array() as $k => $v ) {
+				self::$site->$k = $v;
+			}
 			return true;
 		}
 	}
@@ -63,6 +89,57 @@ rw_test(
 		&& 1 === count( RW_Maint_Sites::$updates )
 		&& $ug_ref === RW_Maint_Sites::$updates[0]['data']['last_backup_ref']
 );
+
+// ---- Hub enrolment ----
+if ( ! function_exists( 'rest_ensure_response' ) ) {
+	function rest_ensure_response( $response ) {
+		return $response;
+	}
+}
+$ug_enrol = static function ( array $client, $user ) {
+	$m = new ReflectionMethod( 'RW_Maint_Rest_Controller', 'enroll_site' );
+	$m->setAccessible( true );
+	RW_Maint_Sites::$updates = array();
+	RW_Maint_Audit::$events  = array();
+	$r = $m->invoke( null, new WP_REST_Request( wp_json_encode( array( 'portal_site_id' => 70, 'subscription_id' => 3, 'user_id' => $user, 'site_url' => 'https://customer.example', 'client' => $client ) ), array(), 'POST', '/reactwoo-maint/v1/enroll' ) );
+	return array( $r, RW_Maint_Sites::$updates[0]['data'], array_column( RW_Maint_Audit::$events, 'event' ) );
+};
+$ug_was = clone RW_Maint_Sites::$site;
+foreach ( array( 'client_name' => 'First', 'client_email' => 'first@customer.example', 'client_company' => 'First Ltd', 'client_locale' => 'en_GB', 'report_email' => 'reports@customer.example', 'report_enabled' => 1 ) as $ug_k => $ug_val ) {
+	RW_Maint_Sites::$site->$ug_k = $ug_val;
+}
+$ug_same = $ug_enrol( array( 'client_name' => 'First Renamed' ), 4 );
+rw_test( 'enrolling again for the same customer keeps details the request leaves out', 4 === $ug_same[1]['user_id'] && 'First Renamed' === $ug_same[1]['client_name'] && 'reports@customer.example' === $ug_same[1]['report_email'] && in_array( 'site_reenrolled', $ug_same[2], true ) );
+RW_Maint_Sites::$refuse = true;
+$ug_lost                = $ug_enrol( array( 'client_name' => 'Second' ), 9 );
+RW_Maint_Sites::$refuse = false;
+rw_test( 'an enrolment that was not saved is an error and is not recorded as done', is_wp_error( $ug_lost[0] ) && 503 === $ug_lost[0]->get_error_data()['status'] && array() === $ug_lost[2] && 4 === RW_Maint_Sites::$site->user_id );
+RW_Maint_Sites::$refuse = true;
+$ug_noop = $ug_enrol( array( 'client_name' => 'First Renamed' ), 4 );
+rw_test( 'when there is nothing to change, that is a success', ! is_wp_error( $ug_noop[0] ) && in_array( 'site_reenrolled', $ug_noop[2], true ) );
+$ug_bad = array();
+foreach ( array( 'client_name' => 'Other', 'client_email' => 'other@customer.example', 'client_company' => 'Other Ltd', 'client_locale' => 'de_DE', 'report_email' => 'other@customer.example', 'report_enabled' => 0 ) as $ug_k => $ug_val ) {
+	$ug_r = $ug_enrol( array( $ug_k => $ug_val ), 4 );
+	if ( ! is_wp_error( $ug_r[0] ) || array() !== $ug_r[2] ) {
+		$ug_bad[] = $ug_k;
+	}
+}
+foreach ( array( 'status' => 'disconnected', 'mainwp_site_id' => 99 ) as $ug_k => $ug_val ) {
+	$ug_had                        = RW_Maint_Sites::$site->$ug_k;
+	RW_Maint_Sites::$site->$ug_k = $ug_val;
+	$ug_r                          = $ug_enrol( array(), 4 );
+	RW_Maint_Sites::$site->$ug_k = $ug_had;
+	if ( ! is_wp_error( $ug_r[0] ) || array() !== $ug_r[2] ) {
+		$ug_bad[] = $ug_k;
+	}
+}
+RW_Maint_Sites::$refuse = false;
+rw_test( 'a failed save for the same customer is an error too, whichever detail it left behind: ' . ( $ug_bad ? implode( ', ', $ug_bad ) : 'all 8' ), array() === $ug_bad );
+$ug_long = $ug_enrol( array( 'client_name' => str_repeat( 'é', 200 ) ), 4 );
+rw_test( 'a name longer than the column is shortened, not refused', ! is_wp_error( $ug_long[0] ) && str_repeat( 'é', 190 ) === RW_Maint_Sites::$site->client_name );
+$ug_next = $ug_enrol( array( 'client_name' => 'Second' ), 9 );
+rw_test( "enrolling for another customer records them and keeps none of the first one's details", 9 === $ug_next[1]['user_id'] && 'Second' === $ug_next[1]['client_name'] && array( '', '', '', '', 0 ) === array( $ug_next[1]['client_email'], $ug_next[1]['client_company'], $ug_next[1]['client_locale'], $ug_next[1]['report_email'], $ug_next[1]['report_enabled'] ) && ! is_wp_error( $ug_next[0] ) );
+RW_Maint_Sites::$site = $ug_was;
 
 // ---- Portal chain ----
 $ug_site = (object) array( 'id' => 88, 'user_id' => 4, 'subscription_id' => 3, 'site_url' => 'https://customer.example', 'status' => 'active' );

@@ -244,7 +244,7 @@ class RW_Maint_MainWP {
 	 * @param string $url Site URL.
 	 * @return string
 	 */
-	private static function url_key( $url ) {
+	public static function url_key( $url ) {
 		$parts = wp_parse_url( trim( (string) $url ) );
 		if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
 			return '';

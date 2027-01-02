@@ -35,6 +35,32 @@ class RW_Audit {
 		);
 	}
 
+	/**
+	 * Whether a subscription was recorded as moving to another customer at or
+	 * after a time.
+	 *
+	 * @param int $subscription_id Subscription.
+	 * @param int $since           Unix time.
+	 * @return bool|null Null when the log cannot be read.
+	 */
+	public static function subscription_changed_customer_since( $subscription_id, $since ) {
+		global $wpdb;
+
+		$table = RW_DB::table( 'audit_log' );
+		if ( (int) $since <= 0 || ! RW_DB::table_exists( $table ) ) {
+			return null;
+		}
+		$n = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT COUNT(*) FROM {$table} WHERE event_type = 'subscription_owner_changed' AND subscription_id = %d AND created_at >= %s",
+				(int) $subscription_id,
+				gmdate( 'Y-m-d H:i:s', (int) $since )
+			)
+		);
+
+		return is_numeric( $n ) ? (int) $n > 0 : null;
+	}
+
 	public static function get_recent( $limit = 10 ) {
 		global $wpdb;
 

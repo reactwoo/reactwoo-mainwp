@@ -92,9 +92,9 @@ foreach ( $cr_ev['sections'] as $cr_x ) {
 rw_test( 'P3-08 unknown stays unknown in the report', 'Unknown' === $cr_e['Uptime']['value'] && 'Unknown' === $cr_e['Backups']['value'] && 'Not run yet' === $cr_e['Restore test']['value'] && 'Unknown' === $cr_e['Support']['value'] && 'Not measured yet' === $cr_e['Updates']['value'] && 'Not measured yet' === $cr_e['Speed']['value'] );
 
 // Storage and access.
-RW_Portal_Reports::save( $cr_report );
+RW_Portal_Reports::save( $cr_report, 61 );
 rw_test( 'P3-08 reports are stored per site and month, newest first', null !== RW_Portal_Reports::get( 4, '2026-11' ) && array( '2026-11' ) === RW_Portal_Reports::months( 4 ) && null === RW_Portal_Reports::get( 5, '2026-11' ) );
-$cr_links = RW_Portal_Reports::links( 4, 9101 );
+$cr_links = RW_Portal_Reports::links( $cr_site, 9101, 61 );
 rw_test( 'P3-08 My Account links each month to its page and print page', 1 === count( $cr_links ) && 'November 2026' === $cr_links[0]['month'] && false !== strpos( $cr_links[0]['view'], 'rw_report=2026-11' ) && false !== strpos( $cr_links[0]['print'], 'rw_report_print=1' ) );
 rw_test( "P3-08 only the site's owner can open a report", RW_Portal_Reports::can_view( $cr_site, 61 ) && ! RW_Portal_Reports::can_view( $cr_site, 62 ) && ! RW_Portal_Reports::can_view( $cr_site, 0 ) );
 for ( $cr_m = 1; $cr_m <= 14; $cr_m++ ) {
@@ -106,6 +106,49 @@ for ( $cr_m = 1; $cr_m <= 14; $cr_m++ ) {
 	RW_Portal_Reports::save( $cr_r );
 }
 rw_test( 'P3-08 13 months are kept', 13 === count( RW_Portal_Reports::months( 4 ) ) && null === RW_Portal_Reports::get( 4, '2025-01' ) && '2026-11' === RW_Portal_Reports::months( 4 )[0] );
+
+// A site that moves to another customer: earlier reports stay with the first.
+$cr_open = static function ( $site, $ym, $user ) {
+	$_GET['rw_report'] = $ym;
+	$r                 = RW_Portal_Reports::requested( $site, $user );
+	unset( $_GET['rw_report'] );
+	return null !== $r;
+};
+$cr_old = (object) array_merge( (array) $cr_site, array( 'id' => 44 ) );
+$cr_new = (object) array_merge( (array) $cr_old, array( 'user_id' => 71 ) );
+$cr_mk  = static function ( $ym, $customer = 0 ) use ( $cr_report ) {
+	$r                    = $cr_report;
+	$r['site']['id']      = 44;
+	$r['period']['month'] = $ym;
+	RW_Portal_Reports::save( $r, $customer );
+};
+RW_Audit::$changed_customer = false;
+$cr_mk( '2026-09' ); // Built before the customer was recorded.
+$cr_mk( '2026-10', 61 );
+rw_test( 'report isolation: the customer sees recorded and older unrecorded reports', $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && 2 === count( RW_Portal_Reports::links( $cr_old, 9101, 61 ) ) );
+$cr_unrec = array();
+foreach ( array( true, null ) as $cr_state ) {
+	RW_Audit::$changed_customer = $cr_state;
+	$cr_unrec[]                 = $cr_open( $cr_new, '2026-09', 71 );
+}
+rw_test( 'report isolation: an unrecorded report is hidden after a customer change, or when that cannot be read', array( false, false ) === $cr_unrec );
+RW_Audit::$changed_customer = false;
+rw_test( 'report isolation: a viewer who is not the recorded owner of an unrecorded report cannot open it', ! $cr_open( $cr_old, '2026-09', 71 ) );
+RW_Portal_Reports::keep_for_current_customer( $cr_old );
+$cr_mk( '2026-11', 71 );
+rw_test( 'report isolation: after the move the new customer sees only reports made for them, by link or address', ! $cr_open( $cr_new, '2026-09', 71 ) && ! $cr_open( $cr_new, '2026-10', 71 ) && $cr_open( $cr_new, '2026-11', 71 ) && array( 'November 2026' ) === array_column( RW_Portal_Reports::links( $cr_new, 9101, 71 ), 'month' ) );
+RW_Portal_Reports::keep_for_current_customer( $cr_new );
+rw_test( 'report isolation: a second move does not reassign earlier reports, and a returning customer finds their own', ! $cr_open( $cr_new, '2026-09', 71 ) && $cr_open( $cr_old, '2026-09', 61 ) && $cr_open( $cr_old, '2026-10', 61 ) && ! $cr_open( $cr_old, '2026-11', 61 ) );
+$GLOBALS['rw_filters']['rw_portal_report_tickets'] = static function () use ( $cr_from ) {
+	return array(
+		array( 'title' => 'Old customer', 'status' => 'resolved', 'changed_at' => $cr_from + 10, 'customer' => 61 ),
+		array( 'title' => 'New customer', 'status' => 'resolved', 'changed_at' => $cr_from + 20, 'customer' => 71 ),
+		array( 'title' => 'No customer recorded', 'status' => 'resolved', 'changed_at' => $cr_from + 30 ),
+	);
+};
+$cr_iso = RW_Portal_Reports::tickets( 44, $cr_from, $cr_to, 71 );
+rw_test( "report isolation: a new report leaves out the previous customer's tickets", 2 === $cr_iso['completed'] && array( 'New customer', 'No customer recorded' ) === array_column( $cr_iso['items'], 'title' ) );
+$GLOBALS['rw_filters']['rw_portal_report_tickets'] = $cr_tickets();
 
 // Email: off by default; a summary and a link, branded, no MainWP.
 $GLOBALS['rw_mail']      = array();

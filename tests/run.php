@@ -135,6 +135,12 @@ class RW_Maint_DB {
 }
 
 class RW_Audit {
+	/** @var bool|null Result of subscription_changed_customer_since(). */
+	public static $changed_customer = false;
+	public static function subscription_changed_customer_since( $subscription_id, $since ) {
+		unset( $subscription_id, $since );
+		return self::$changed_customer;
+	}
 	public static $events = array();
 	public static function log( $event, $context = array() ) {
 		self::$events[] = array( 'event' => $event, 'context' => $context );
@@ -3177,6 +3183,16 @@ if ( ! class_exists( 'RW_Sites' ) ) {
 			return $found;
 		}
 
+		public static function get_sites_by_subscription( $subscription_id ) {
+			return array_values( array_filter( self::$sites, static function ( $s ) use ( $subscription_id ) {
+				return (int) $s->subscription_id === (int) $subscription_id;
+			} ) );
+		}
+		public static function update_user_by_subscription( $subscription_id, $user_id ) {
+			foreach ( self::get_sites_by_subscription( $subscription_id ) as $s ) {
+				$s->user_id = (int) $user_id;
+			}
+		}
 		public static function update_identity( $site_id, array $identity ) {
 			foreach ( self::$sites as $site ) {
 				if ( (int) $site->id === (int) $site_id ) {
@@ -3337,6 +3353,14 @@ rw_test(
 		&& 42 === $profile_body['client']['customer_id']
 		&& ! array_key_exists( 'client_phone', $profile_body['client'] )
 );
+// A subscription that moves to another customer.
+$GLOBALS['rw_user_meta'][43] = array( 'billing_first_name' => 'Grace', 'billing_last_name' => 'Hopper', 'billing_email' => 'grace@example.com' );
+RW_Sites::$sites[0]->report_email = 'custom@old-customer.example.com';
+RW_Portal_Identity_Sync::handle_profile_update( 42 );
+rw_test( 'a custom report address survives an ordinary profile update', 'custom@old-customer.example.com' === RW_Sites::$sites[0]->report_email );
+RW_Portal_Identity_Sync::handle_subscription_owner_change( 9, 43, 42 );
+rw_test( 'the site record moves to the new customer', 43 === RW_Sites::$sites[0]->user_id );
+rw_test( "a new customer does not keep the previous customer's report address", 'grace@example.com' === RW_Sites::$sites[0]->report_email );
 RW_Portal_Identity_Sync::register();
 $registered_hooks = array();
 foreach ( $GLOBALS['rw_actions'] as $action ) {

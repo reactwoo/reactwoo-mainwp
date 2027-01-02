@@ -64,6 +64,14 @@ class RW_Portal_Identity_Sync {
 			return;
 		}
 
+		if ( class_exists( 'RW_Portal_Reports' ) ) {
+			foreach ( (array) RW_Sites::get_sites_by_subscription( $subscription_id ) as $site ) {
+				if ( (int) $site->user_id !== $new_user_id ) {
+					RW_Portal_Reports::keep_for_current_customer( $site );
+				}
+			}
+		}
+
 		RW_Sites::update_user_by_subscription( $subscription_id, $new_user_id );
 
 		$sites = RW_Sites::get_sites_by_subscription( $subscription_id );
@@ -100,7 +108,8 @@ class RW_Portal_Identity_Sync {
 		$relink       = ( 'subscription_owner_change' === $trigger );
 
 		foreach ( $sites as $site ) {
-			$report_email = self::resolve_report_email( $site, $identity );
+			// A new customer never keeps the previous one's report address.
+			$report_email = $relink ? $identity['report_email'] : self::resolve_report_email( $site, $identity );
 
 			RW_Sites::update_identity(
 				(int) $site->id,
